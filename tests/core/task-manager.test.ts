@@ -8,68 +8,9 @@ import { TaskError, TaskManager } from '../../src/core/task-manager.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { EventStore } from '../../src/store/event-store.js';
 import { RegistryStore } from '../../src/store/registry-store.js';
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from '../../src/adapters/adapter.js';
 import type { HubEvent, HubConfig } from '../../src/shared/types.js';
+import { FakeAdapter } from '../fakes.js';
 import { makeTempDir } from '../helpers.js';
-
-class FakeHandle implements RunningSessionHandle {
-  public sent: string[] = [];
-  public interrupted = 0;
-  public closed = 0;
-  public killed = 0;
-  public expected = false;
-  public failSend = false;
-  constructor(
-    public readonly generation: number,
-    public readonly cb: AdapterCallbacks,
-    public readonly opts: StartSessionOpts,
-  ) {}
-  get pid() {
-    return 1000 + this.generation;
-  }
-  markExpectedExit() {
-    this.expected = true;
-  }
-  async sendTurn(prompt: string) {
-    if (this.failSend) throw new Error('EPIPE');
-    this.sent.push(prompt);
-  }
-  async interrupt() {
-    this.interrupted += 1;
-  }
-  async closeGracefully() {
-    this.closed += 1;
-    this.expected = true;
-    this.cb.onProcessExited(this.generation, 1, true);
-  }
-  async forceKill() {
-    this.killed += 1;
-    this.cb.onProcessExited(this.generation, null, this.expected);
-  }
-}
-
-class FakeAdapter implements HarnessAdapter {
-  public readonly harness = 'claude' as const;
-  public readonly supportsMultiProfile = true;
-  public handles: FakeHandle[] = [];
-  public failStart: string | null = null;
-  async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks) {
-    if (this.failStart) throw new Error(this.failStart);
-    const h = new FakeHandle(generation, cb, opts);
-    h.sent.push(opts.initialPrompt);
-    this.handles.push(h);
-    return h;
-  }
-  async readHistory() {
-    return [];
-  }
-  buildAttachSpec(): never {
-    throw new Error('not used');
-  }
-  get last(): FakeHandle {
-    return this.handles.at(-1)!;
-  }
-}
 
 interface Harness {
   tm: TaskManager;
@@ -356,6 +297,121 @@ test('发送失败（stdin 已断）：强杀进程交给退出回调 → turn_f
   assert.equal(hd.killed, 1);
   assert.equal(h.registry.getTask('1')!.state, 'idle');
   assert.deepEqual(h.eventsOf('1').map((e) => e.type), ['turn_completed', 'turn_failed']);
+});
+
+test('claim：随时可认领；不传 owner_token 则新发一个；claimed 事件写给【原】归属方，新归属方才能 reply', async (t) => {
+  const h = await setup(t);
+  const { ownerToken: oldOwner } = await spawnWorking(h);
+  h.adapter.last.cb.onTurnCompleted(h.adapter.last.generation, 'ok');
+  await h.settle();
+  const c = await h.tm.claim('#1', undefined, '新对话');
+  assert.match(c.ownerToken, /^own_/);
+  assert.notEqual(c.ownerToken, oldOwner);
+  assert.equal(h.registry.getTask('1')!.ownerLabel, '新对话');
+  const forOld = h.events.query({ ownerToken: oldOwner, afterSeq: 0 });
+  assert.deepEqual(forOld.status === 'ok' && forOld.events.map((e) => e.type), ['turn_completed', 'claimed']);
+  await assert.rejects(h.tm.reply('1', oldOwner, 'x'), /归属不匹配/);
+  assert.equal((await h.tm.reply('1', c.ownerToken, 'x')).state, 'working');
+  const same = await h.tm.claim('1', c.ownerToken);
+  assert.equal(same.ownerToken, c.ownerToken);
+  assert.equal(h.eventsOf('1').filter((e) => e.type === 'claimed').length, 1, '认领给自己不重复发事件');
+});
+
+test('transcript：走适配器 readHistory 分页；无会话时报错', async (t) => {
+  const h = await setup(t);
+  await h.tm.spawn({ harness: 'claude', cwd: CWD, prompt: 'x' });
+  await assert.rejects(h.tm.transcript('1'), /尚未建立会话/);
+  h.adapter.last.cb.onSessionReady(h.adapter.last.generation, 'sess-1');
+  await h.settle();
+  h.adapter.readHistory = async () =>
+    Array.from({ length: 5 }, (_, i) => ({ role: 'assistant' as const, blocks: [{ type: 'text' as const, text: `m${i}` }] }));
+  const page = await h.tm.transcript('#1', 3, 10);
+  assert.equal(page.total, 5);
+  assert.deepEqual(page.messages.map((m) => (m.blocks[0] as { text: string }).text), ['m3', 'm4']);
+});
+
+test('重启恢复：working → idle + interrupted_by_restart；starting 无会话 → failed；idle 不变', async (t) => {
+  const h = await setup(t);
+  await spawnWorking(h); // #1 working
+  await h.tm.spawn({ harness: 'claude', cwd: CWD, prompt: 'x' }); // #2 starting
+  await spawnWorking(h); // #3 → idle
+  h.adapter.last.cb.onTurnCompleted(h.adapter.last.generation, 'done');
+  await h.settle('3');
+  // 模拟 Daemon 重启：同一份磁盘数据，换一个全新的 TaskManager
+  const tm2 = new TaskManager({ registry: h.registry, events: h.events, config: h.config, getAdapter: () => h.adapter });
+  t.after(() => tm2.clearAllTimers());
+  await tm2.recoverAfterRestart();
+  assert.equal(h.registry.getTask('1')!.state, 'idle');
+  assert.equal(h.registry.getTask('2')!.state, 'failed');
+  assert.equal(h.registry.getTask('3')!.state, 'idle');
+  assert.deepEqual(h.eventsOf('1').map((e) => e.type), ['interrupted_by_restart']);
+  assert.deepEqual(h.eventsOf('2').map((e) => e.type), ['failed']);
+  assert.deepEqual(h.eventsOf('3').map((e) => e.type), ['turn_completed']);
+});
+
+test('gracefulStopAll：关闭全部后台进程并统计；working → idle + interrupted_by_stop；迟到回调被丢弃', async (t) => {
+  const h = await setup(t);
+  await spawnWorking(h); // #1 working
+  await spawnWorking(h); // #2 → idle（进程仍在，待回收）
+  const second = h.adapter.last;
+  second.cb.onTurnCompleted(second.generation, 'ok');
+  await h.settle('2');
+  const report = await h.tm.gracefulStopAll();
+  assert.deepEqual(report, { gracefulClosed: 2, forceKilled: 0, remainingPids: [] });
+  assert.ok(h.adapter.handles.every((x) => x.closed === 1 && x.expected));
+  assert.equal(h.registry.getTask('1')!.state, 'idle');
+  assert.equal(h.registry.getTask('2')!.state, 'idle');
+  assert.deepEqual(h.eventsOf('1').map((e) => e.type), ['interrupted_by_stop']);
+  assert.deepEqual(h.eventsOf('2').map((e) => e.type), ['turn_completed'], 'idle 任务不发停机事件');
+  h.adapter.handles[0]!.cb.onTurnCompleted(h.adapter.handles[0]!.generation, '迟到');
+  await h.settle();
+  assert.deepEqual(h.eventsOf('1').map((e) => e.type), ['interrupted_by_stop']);
+});
+
+test('重启恢复与停机：离开 working 时清掉看门狗告警标记', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await setup(t, { watchdogMinutes: 5 });
+  await spawnWorking(h); // #1
+  await spawnWorking(h); // #2
+  t.mock.timers.tick(5 * 60_000);
+  await h.settle('1');
+  await h.settle('2');
+  assert.equal(h.registry.getTask('1')!.stalledWarning, true);
+  assert.equal(h.registry.getTask('2')!.stalledWarning, true);
+  const tm2 = new TaskManager({ registry: h.registry, events: h.events, config: h.config, getAdapter: () => h.adapter });
+  t.after(() => tm2.clearAllTimers());
+  await tm2.recoverAfterRestart();
+  assert.equal(h.registry.getTask('1')!.state, 'idle');
+  assert.equal(h.registry.getTask('1')!.stalledWarning, false, '重启后不残留告警');
+  // 再造一个卡住的 working 任务，验证停机路径
+  const tm3 = new TaskManager({ registry: h.registry, events: h.events, config: h.config, getAdapter: () => h.adapter });
+  t.after(() => tm3.clearAllTimers());
+  const r = await tm3.spawn({ harness: 'claude', cwd: CWD, prompt: 'x' });
+  h.adapter.last.cb.onSessionReady(h.adapter.last.generation, 's3');
+  await tm3.drain(r.taskId);
+  await new Promise((res) => setImmediate(res));
+  await tm3.drain(r.taskId);
+  t.mock.timers.tick(5 * 60_000);
+  for (let i = 0; i < 5; i++) {
+    await new Promise((res) => setImmediate(res));
+    await tm3.drain(r.taskId);
+  }
+  assert.equal(h.registry.getTask(r.taskId)!.stalledWarning, true);
+  t.mock.timers.reset();
+  await tm3.gracefulStopAll();
+  assert.equal(h.registry.getTask(r.taskId)!.state, 'idle');
+  assert.equal(h.registry.getTask(r.taskId)!.stalledWarning, false, '停机后不残留告警');
+});
+
+test('gracefulStopAll：优雅关闭超时的进程经 forceKill 强杀并计入 forceKilled', async (t) => {
+  const h = await setup(t);
+  await spawnWorking(h);
+  const hd = h.adapter.last;
+  hd.closeGracefully = () => new Promise<void>(() => undefined); // 永不结束
+  const report = await h.tm.gracefulStopAll();
+  assert.equal(report.forceKilled, 1);
+  assert.equal(report.gracefulClosed, 0);
+  assert.equal(hd.killed, 1);
 });
 
 test('锁内串行：对同一 idle 任务并发 reply，恰好一个成功，其余因“运行中”被拒', async (t) => {

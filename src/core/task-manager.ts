@@ -17,6 +17,7 @@ import {
   type HubEvent,
   type TaskRecord,
   type TaskState,
+  type TranscriptMessage,
   type UiStreamMessage,
 } from '../shared/types.js';
 import { normalizeTaskId, normalizeWinPath, ValidationError } from '../shared/paths.js';
@@ -29,6 +30,9 @@ import { getAdapter as defaultGetAdapter } from '../adapters/index.js';
 import { transition, type StateAction } from './state-machine.js';
 
 const SUMMARY_CHARS = 200;
+const MAX_TRANSCRIPT_PAGE = 200;
+/** agenthub stop 时每个后台进程的优雅关闭时限，超时即经 Job Object 强杀。 */
+const STOP_GRACE_MS = 3000;
 const MAX_NAME_CHARS = 64;
 const MAX_OWNER_TOKEN_CHARS = 128;
 
@@ -64,6 +68,12 @@ export interface SpawnResult {
   ownerToken: string;
   state: TaskState;
   latestSeq: number;
+}
+
+export interface StopReport {
+  gracefulClosed: number;
+  forceKilled: number;
+  remainingPids: number[];
 }
 
 export interface TaskManagerDeps {
@@ -228,6 +238,142 @@ export class TaskManager {
       if (task.state === 'failed') await this.emit(task, 'failed', { error: '主控取消了尚未完成的启动' });
       return { taskId: id, state: task.state };
     });
+  }
+
+  /** 随时允许认领（AgentHub 不猜原对话是否关闭）；认领成功后向【原】归属方写入 claimed 事件。 */
+  public async claim(
+    rawTaskId: string,
+    ownerToken?: string,
+    ownerLabel?: string,
+  ): Promise<{ taskId: string; ownerToken: string; state: TaskState }> {
+    const id = parseTaskId(rawTaskId);
+    const next = ownerToken === undefined || ownerToken === '' ? newOwnerToken() : parseOwnerToken(ownerToken);
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      const prevOwner = task.ownerToken;
+      if (ownerLabel !== undefined) task.ownerLabel = truncateText(ownerLabel.trim(), MAX_NAME_CHARS).text;
+      if (prevOwner === next) {
+        if (ownerLabel !== undefined) await this.save(task);
+        return { taskId: id, ownerToken: next, state: task.state };
+      }
+      task.ownerToken = next;
+      task.lastActivityAt = this.iso();
+      await this.save(task);
+      await this.emit(task, 'claimed', {}, prevOwner);
+      return { taskId: id, ownerToken: next, state: task.state };
+    });
+  }
+
+  /** 分页读完整历史（走官方接口）。只读、要等外部 I/O，所以不进锁。 */
+  public async transcript(
+    rawTaskId: string,
+    offset = 0,
+    limit = 50,
+  ): Promise<{ taskId: string; total: number; offset: number; messages: TranscriptMessage[] }> {
+    const id = parseTaskId(rawTaskId);
+    const task = this.loadTask(id);
+    if (!task.sessionId) throw new TaskError('invalid_state', `任务 #${id} 尚未建立会话，没有历史可读`);
+    const profileDir = this.deps.config.get().profiles[task.harness][task.profile]?.configDir;
+    const all = await this.getAdapter(task.harness).readHistory({
+      cwd: task.cwd,
+      sessionId: task.sessionId,
+      ...(profileDir ? { profileDir } : {}),
+    });
+    const from = Math.max(0, Math.floor(offset));
+    const size = Math.min(Math.max(1, Math.floor(limit)), MAX_TRANSCRIPT_PAGE);
+    return { taskId: id, total: all.length, offset: from, messages: all.slice(from, from + size) };
+  }
+
+  /**
+   * Daemon 启动时调用（requirements §4「Daemon 重启后的状态恢复规则」）：
+   * working → idle + interrupted_by_restart；starting → 有会话 idle + interrupted_by_restart / 无会话 failed + failed；
+   * handing_off → 按 detachMode 转 takeover_done / detached（无会话 failed）；takeover → 进入重连窗口，超时按 detachMode 落位。
+   */
+  public async recoverAfterRestart(): Promise<void> {
+    for (const snapshot of this.allTasks()) {
+      await this.withTaskLock(snapshot.id, async () => {
+        const task = this.loadTask(snapshot.id);
+        const prev = task.state;
+        const r = transition(prev, 'daemon_restart', { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+        if (!r.ok) return;
+        const rt = this.runtime(task.id);
+        if (prev === 'takeover') {
+          rt.inRestartReconnectWindow = true;
+          rt.handoffEpoch += 1;
+          this.armAttachReconnectTimeout(task.id, rt);
+          return;
+        }
+        if (r.nextState === prev) return;
+        task.state = r.nextState;
+        task.stalledWarning = false; // 离开 working 后不残留看门狗告警
+        task.lastActivityAt = this.iso();
+        if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = 'Daemon 重启打断了接手，可在状态页重试接手';
+        await this.save(task);
+        if (r.nextState === 'idle') await this.emit(task, 'interrupted_by_restart', { error: '最后一轮因 Daemon 重启未完成' });
+        else if (r.nextState === 'failed') await this.emit(task, 'failed', { error: 'Daemon 重启时任务尚未建立会话' });
+      });
+    }
+  }
+
+  /**
+   * agenthub stop（decisions 第 38 行）：清定时器 → 退役全部后台进程并发优雅关闭（超时强杀）→
+   * 逐个进锁把 working / starting 落位并写事件 → 核对后台进程零残留 → 返回统计。接手中的原生终端不受影响。
+   */
+  public async gracefulStopAll(): Promise<StopReport> {
+    this.clearAllTimers();
+    const closing: RunningSessionHandle[] = [];
+    for (const [id, rt] of this.runtimes) {
+      await this.withTaskLock(id, async () => {
+        if (!rt.handle) return;
+        const h = rt.handle;
+        rt.handle = null;
+        rt.generation += 1; // 旧进程的一切回调从此作废
+        h.markExpectedExit();
+        closing.push(h);
+      });
+    }
+    closing.push(...this.retiring.values());
+    this.retiring.clear();
+
+    const outcomes = await Promise.all(
+      closing.map(async (h) => {
+        let timer: NodeJS.Timeout | undefined;
+        const graceful = await Promise.race([
+          h.closeGracefully().then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((r) => (timer = setTimeout(() => r(false), STOP_GRACE_MS))),
+        ]);
+        clearTimeout(timer);
+        if (graceful) return 'graceful' as const;
+        await h.forceKill().catch(() => undefined);
+        return 'forced' as const;
+      }),
+    );
+
+    for (const snapshot of this.allTasks()) {
+      await this.withTaskLock(snapshot.id, async () => {
+        const task = this.loadTask(snapshot.id);
+        const prev = task.state;
+        const r = transition(prev, 'daemon_stop', { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+        if (!r.ok || r.nextState === prev) return;
+        task.state = r.nextState;
+        task.stalledWarning = false; // 离开 working 后不残留看门狗告警
+        task.lastActivityAt = this.iso();
+        await this.save(task);
+        if (r.nextState === 'idle') await this.emit(task, 'interrupted_by_stop', { error: '当前回合因 agenthub stop 被中止' });
+        else if (r.nextState === 'failed') await this.emit(task, 'failed', { error: 'agenthub stop 时任务尚未建立会话' });
+      });
+    }
+    this.clearAllTimers();
+
+    const remainingPids = closing.map((h) => h.pid).filter((pid): pid is number => pid !== undefined && isPidAlive(pid));
+    return {
+      gracefulClosed: outcomes.filter((o) => o === 'graceful').length,
+      forceKilled: outcomes.filter((o) => o === 'forced').length,
+      remainingPids,
+    };
   }
 
   /** 测试与 S5 停机用：等某任务锁上排队的操作全部结束。 */
@@ -441,6 +587,20 @@ export class TaskManager {
     });
   }
 
+  /** 重启后 takeover 的重连窗口：超时仍无 attach 连上，按 detachMode 转 takeover_done / detached（不重复发 user_detached）。 */
+  private armAttachReconnectTimeout(taskId: string, rt: TaskRuntime): void {
+    clearTimeout(rt.attachWaitTimer);
+    const ms = this.deps.config.get().attachConnectTimeoutSec * 1000;
+    rt.attachWaitTimer = this.scheduleGuardedTimer(taskId, ms, rt, async () => {
+      const task = this.loadTask(taskId);
+      if (task.state !== 'takeover' || rt.attachConnId !== null) return;
+      rt.inRestartReconnectWindow = false;
+      this.apply(task, 'attach_failed_or_timeout');
+      task.lastActivityAt = this.iso();
+      await this.save(task);
+    });
+  }
+
   /** 定时器工厂：创建时捕获 {generation, handoffEpoch}，触发进锁后先校验，不一致直接丢弃。 */
   private scheduleGuardedTimer(taskId: string, delayMs: number, rt: TaskRuntime, fn: () => Promise<void>): NodeJS.Timeout {
     const expected: TimerGuard = { generation: rt.generation, handoffEpoch: rt.handoffEpoch };
@@ -521,9 +681,21 @@ export class TaskManager {
     this.uiBroadcast({ kind: 'task_updated', task: structuredClone(task) });
   }
 
-  private async emit(task: TaskRecord, type: HubEventType, extra: Partial<HubEvent> = {}): Promise<void> {
-    const event = await this.deps.events.append({ ...extra, taskId: task.id, ownerToken: task.ownerToken, type });
+  /** 写事件；ownerOverride 用于 claimed——通知的是【原】归属方。 */
+  private async emit(task: TaskRecord, type: HubEventType, extra: Partial<HubEvent> = {}, ownerOverride?: string): Promise<void> {
+    const event = await this.deps.events.append({ ...extra, taskId: task.id, ownerToken: ownerOverride ?? task.ownerToken, type });
     this.uiBroadcast({ kind: 'hub_event', event });
+  }
+
+  private allTasks(): TaskRecord[] {
+    const out: TaskRecord[] = [];
+    let before: string | undefined;
+    for (;;) {
+      const page = this.deps.registry.listTasks(before === undefined ? { limit: 200 } : { limit: 200, before });
+      out.push(...page.tasks);
+      if (page.nextBefore === null) return out;
+      before = page.nextBefore;
+    }
   }
 
   private iso(): string {
@@ -564,6 +736,15 @@ function parseOwnerToken(raw: string): string {
     throw new TaskError('invalid_input', 'owner_token 格式不对（只允许字母、数字、下划线、点、连字符）');
   }
   return raw;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 function newOwnerToken(): string {

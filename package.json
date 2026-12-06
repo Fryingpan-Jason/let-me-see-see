@@ -11,7 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "build:web": "tsc -p tsconfig.web.json",
     "build:test": "tsc -p tsconfig.test.json",
-    "test": "tsc -p tsconfig.test.json && node --test \"dist-tests/tests/**/*.test.js\""
+    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node --test \"dist-tests/tests/**/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "22.20.7",

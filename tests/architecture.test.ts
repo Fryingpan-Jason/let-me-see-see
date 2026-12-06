@@ -64,7 +64,9 @@ const WHITELIST: Record<string, string[]> = {
     ...STORES,
     'src/core/task-manager.ts',
   ],
+  // src/infra/atomic-fs.ts 为 S5 新增（写 daemon.log），待 agy 同步进 blueprint #22
   'src/daemon/main.ts': [
+    'src/infra/atomic-fs.ts',
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
     'src/infra/security.ts',
