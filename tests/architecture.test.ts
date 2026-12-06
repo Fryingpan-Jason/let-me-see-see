@@ -82,7 +82,9 @@ const WHITELIST: Record<string, string[]> = {
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
   ],
+  // src/shared/protocol-utils.ts 为 S6 新增（attach 用 buildCleanChildEnv 构造原生 CLI 环境），待 agy 同步进 blueprint #24
   'src/cli/index.ts': [
+    'src/shared/protocol-utils.ts',
     'node:child_process',
     'ws',
     'src/shared/types.ts',

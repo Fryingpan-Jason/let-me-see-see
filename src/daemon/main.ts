@@ -101,6 +101,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   function finalize(): Promise<void> {
     return (finalized ??= (async () => {
       await stopTasks();
+      server.closeWebSockets(); // attach 端收到 1001 后在后台重连、不打扰原生 CLI；状态页显示“已断开”
       await new Promise<void>((r) => {
         server.close(() => r());
         server.closeAllConnections();

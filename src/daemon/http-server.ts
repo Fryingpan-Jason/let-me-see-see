@@ -1,15 +1,18 @@
-// 蓝图 #21 · Layer 5：只听 127.0.0.1 的本地门面——鉴权、静态网页、REST API（S6 再加两路 WebSocket）。
+// 蓝图 #21 · Layer 5：只听 127.0.0.1 的本地门面——鉴权、静态网页、REST API、两路 WebSocket（/ws/ui、/ws/attach/:id）。
 // 允许导入：node:http、node:fs、node:path、node:crypto、ws、../shared/*、../infra/security.js、../store/*、
 //           ../core/task-manager.js。
 //
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager。
 // - 每个请求先校验 Host 白名单；Bearer 路由只检 Host + Bearer；Cookie 路由对非 GET/HEAD 强检 Origin，GET 带了 Origin 也检。
 // - 对外 JSON 一律 snake_case；任务视图不含 owner_token（列表可经 Cookie 读，避免泄露归属令牌）。
+// - WebSocket 实例只留在本层（attachWsMap），核心层只认字符串 connId；推给浏览器的消息一律经 taskView / eventView 脱敏。
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { HubEvent, TaskRecord } from '../shared/types.js';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { HubEvent, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { ValidationError, normalizeTaskId } from '../shared/paths.js';
 import type { LocalAuthGuard } from '../infra/security.js';
 import { ConfigError, type ConfigStore } from '../store/config-store.js';
@@ -20,6 +23,10 @@ import { TaskError, type StopReport, type TaskManager } from '../core/task-manag
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_WAIT_SEC = 600;
 const DEFAULT_LIST_LIMIT = 20;
+const MAX_TASK_EVENTS = 500;
+const WS_PING_MS = 30_000;
+/** 停机关闭 attach 长连接用的关闭码：attach 端据此知道是 Daemon 停了，继续后台重连、不打扰原生 CLI。 */
+export const WS_CLOSE_DAEMON_STOPPING = 1001;
 
 /** 状态页静态资源白名单（S6 落地 web/ 后由 tsc 编到 dist/web/）。 */
 const STATIC_FILES: Record<string, string> = {
@@ -51,6 +58,9 @@ export interface HttpServerDeps {
   log: (message: string) => void;
 }
 
+/** createHttpServer 的返回：HTTP 服务本体 + 停机时关闭全部 WebSocket 的方法。 */
+export type AgentHubHttpServer = http.Server & { closeWebSockets(): void };
+
 class HttpError extends Error {
   constructor(
     public readonly status: number,
@@ -81,8 +91,19 @@ export function statusUrl(port: number): string {
   return `http://127.0.0.1:${port}/`;
 }
 
-export function createHttpServer(deps: HttpServerDeps): http.Server {
+export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   const { tm, registry, events, config, guard } = deps;
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const uiClients = new Set<WebSocket>();
+  const attachWsMap = new Map<string, WebSocket>(); // connId -> WebSocket（核心层只认 connId）
+  let stopping = false;
+
+  tm.setUiBroadcast((msg) => {
+    if (uiClients.size === 0) return;
+    const text = JSON.stringify(uiView(msg));
+    for (const ws of uiClients) if (ws.readyState === ws.OPEN) ws.send(text);
+  });
+  tm.setDisconnectAttachConn((connId) => attachWsMap.get(connId)?.close(4000, 'disconnected by daemon'));
 
   const routes: Route[] = [
     {
@@ -258,6 +279,78 @@ export function createHttpServer(deps: HttpServerDeps): http.Server {
     },
     {
       method: 'GET',
+      pattern: /^\/api\/tasks\/(\d+)\/events$/,
+      auth: 'either',
+      handler: async ({ url, res, params }) => {
+        // 状态页折叠事件流的历史部分：该任务最近 N 条事件（新事件走 WS /ws/ui 实时推送）
+        const id = normalizeTaskId(params[0]!);
+        const limit = Math.min(intParam(url.searchParams.get('limit'), 200), MAX_TASK_EVENTS);
+        const r = events.query({ taskIds: [id], afterSeq: 0, limit: 1_000_000 });
+        const list = r.status === 'ok' ? r.events.slice(-limit) : [];
+        sendJson(res, 200, { task_id: id, events: list.map(eventView), latest_seq: events.getLatestSeq() });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/api\/tasks\/(\d+)\/attach-spec$/,
+      auth: 'bearer',
+      handler: async ({ res, params }) => {
+        const spec = await tm.getAttachSpec(params[0]!);
+        sendJson(res, 200, { task_id: spec.taskId, cwd: spec.cwd, exe: spec.exe, args: spec.args, env_extra: spec.envExtra });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/handoff$/,
+      auth: 'cookie',
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        const r = await tm.handoff(params[0]!, b.detach === true);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state, detach_mode: r.detachMode });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/handback$/,
+      auth: 'cookie',
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
+          throw new HttpError(400, 'human_note 必须是字符串');
+        }
+        const r = await tm.handback(params[0]!, typeof b.human_note === 'string' ? b.human_note : undefined);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/resume-limit$/,
+      auth: 'cookie',
+      handler: async ({ res, params }) => {
+        const r = await tm.resumeRoundLimit(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/retry$/,
+      auth: 'cookie',
+      handler: async ({ res, params }) => {
+        const r = await tm.retryQuota(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/abort$/,
+      auth: 'cookie',
+      handler: async ({ res, params }) => {
+        const r = await tm.abort(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      },
+    },
+    {
+      method: 'GET',
       pattern: /^\/api\/config$/,
       auth: 'cookie',
       handler: async ({ res }) => sendJson(res, 200, config.get()),
@@ -278,7 +371,91 @@ export function createHttpServer(deps: HttpServerDeps): http.Server {
     });
   });
   server.requestTimeout = 0; // wait 长轮询最长 MAX_WAIT_SEC，由路由自己控时
-  return server;
+
+  server.on('upgrade', (req, socket, head) => {
+    void handleUpgrade(req, socket, head).catch((err: Error) => {
+      deps.log(`WebSocket 升级异常：${err.stack ?? err.message}`);
+      rejectUpgrade(socket, 500, 'Internal Server Error');
+    });
+  });
+
+  // 心跳：清理半开的 WebSocket（浏览器睡眠、网线拔掉之类），避免泄漏
+  const alive = new WeakMap<WebSocket, boolean>();
+  const pinger = setInterval(() => {
+    for (const ws of [...uiClients, ...attachWsMap.values()]) {
+      if (alive.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      alive.set(ws, false);
+      ws.ping();
+    }
+  }, WS_PING_MS);
+  pinger.unref();
+  const track = (ws: WebSocket): void => {
+    alive.set(ws, true);
+    ws.on('pong', () => alive.set(ws, true));
+  };
+
+  const result = server as AgentHubHttpServer;
+  result.closeWebSockets = () => {
+    stopping = true; // 停机期间 attach 断开不改任务状态：原生终端仍在，下次启动进入重连窗口
+    clearInterval(pinger);
+    for (const ws of uiClients) ws.close(WS_CLOSE_DAEMON_STOPPING, 'daemon stopping');
+    for (const ws of attachWsMap.values()) ws.close(WS_CLOSE_DAEMON_STOPPING, 'daemon stopping');
+  };
+  return result;
+
+  async function handleUpgrade(req: http.IncomingMessage, socket: Parameters<typeof wss.handleUpgrade>[1], head: Buffer): Promise<void> {
+    const host = req.headers.host;
+    if (!guard.validateHostHeader(host)) return rejectUpgrade(socket, 403, 'Forbidden');
+    const pathname = new URL(req.url ?? '/', `http://${host}`).pathname;
+    if (stopping) return rejectUpgrade(socket, 503, 'Service Unavailable');
+
+    if (pathname === '/ws/ui') {
+      // 浏览器通道：Host + Cookie + 强检 Origin（防跨站 WebSocket 劫持）
+      if (!guard.verifyCookieRequest(host, req.headers.origin, req.headers.cookie, true)) return rejectUpgrade(socket, 401, 'Unauthorized');
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        uiClients.add(ws);
+        track(ws);
+        ws.on('close', () => uiClients.delete(ws));
+        ws.on('error', () => ws.terminate());
+        ws.on('message', () => undefined); // 浏览器只收不发
+      });
+      return;
+    }
+
+    const m = /^\/ws\/attach\/(\d+)$/.exec(pathname);
+    if (m) {
+      if (!guard.verifyBearerRequest(host, req.headers.authorization)) return rejectUpgrade(socket, 401, 'Unauthorized');
+      const taskId = m[1]!;
+      if (!(await tm.canAcceptAttach(taskId).catch(() => false))) return rejectUpgrade(socket, 409, 'Conflict');
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const connId = randomUUID();
+        track(ws);
+        ws.on('error', () => ws.terminate());
+        tm.onAttachConnected(taskId, connId).then(
+          () => {
+            // 竞态：等待落盘的几毫秒里客户端已断开，此后 'close' 不会再触发——就地补一次断开处理，防 attachConnId 泄漏
+            if (ws.readyState !== ws.OPEN) {
+              if (!stopping) void tm.onAttachDisconnected(taskId, connId).catch((e: Error) => deps.log(`attach 断开处理出错：${e.message}`));
+              return;
+            }
+            attachWsMap.set(connId, ws);
+            ws.on('close', () => {
+              attachWsMap.delete(connId);
+              if (!stopping) void tm.onAttachDisconnected(taskId, connId).catch((e: Error) => deps.log(`attach 断开处理出错：${e.message}`));
+            });
+            // 确认帧：attach 端收到后才允许启动原生 CLI（防双开同写会话）
+            ws.send(JSON.stringify({ type: 'accepted', task_id: taskId }));
+          },
+          (e: Error) => ws.close(4409, truncateReason(e.message)),
+        );
+      });
+      return;
+    }
+    rejectUpgrade(socket, 404, 'Not Found');
+  }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const host = req.headers.host;
@@ -331,7 +508,7 @@ export function createHttpServer(deps: HttpServerDeps): http.Server {
         sendHtml(res, 200, page('请先登录', '请在终端运行 <code>agenthub ui</code>，它会在浏览器里打开并登录本状态页。'));
         return;
       }
-      serveStatic(res, deps.webRoot, STATIC_FILES[url.pathname]!);
+      serveStatic(res, deps.webRoot, STATIC_FILES[url.pathname]!, deps.port);
       return;
     }
     sendJson(res, 404, { error: '没有这个地址' });
@@ -391,12 +568,46 @@ export function eventView(e: HubEvent): Record<string, unknown> {
   };
 }
 
+/** 推给浏览器的状态页消息：task_updated / hub_event 一律经视图脱敏（绝不带 owner_token）。 */
+export function uiView(msg: UiStreamMessage): Record<string, unknown> {
+  switch (msg.kind) {
+    case 'task_updated':
+      return { kind: 'task_updated', task: taskView(msg.task) };
+    case 'hub_event':
+      return { kind: 'hub_event', event: eventView(msg.event) };
+    case 'activity':
+      return {
+        kind: 'activity',
+        task_id: msg.taskId,
+        summary: msg.summary,
+        tool_name: msg.toolName ?? null,
+        status: msg.status ?? null,
+        detail: msg.detail ?? null,
+        timestamp: msg.timestamp,
+      };
+    case 'text_delta':
+      return { kind: 'text_delta', task_id: msg.taskId, text: msg.text };
+  }
+}
+
 // ───────────────────────────── 小工具 ─────────────────────────────
+
+/** 拒绝 WebSocket 升级：用 end() 把状态行完整送达客户端再关（write + destroy 会在客户端读到之前就重置连接）。 */
+function rejectUpgrade(socket: { end(s: string): unknown }, status: number, text: string): void {
+  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
+/** WebSocket 关闭原因最长 123 字节（UTF-8）。 */
+function truncateReason(reason: string): string {
+  let r = reason;
+  while (Buffer.byteLength(r) > 120) r = r.slice(0, -1);
+  return r;
+}
 
 function toHttpError(err: unknown): { status: number; message: string } {
   if (err instanceof HttpError) return { status: err.status, message: err.message };
   if (err instanceof TaskError) {
-    const status = { not_found: 404, owner_mismatch: 403, invalid_state: 409, invalid_input: 400 }[err.code];
+    const status = { not_found: 404, owner_mismatch: 403, invalid_state: 409, invalid_input: 400, readback_failed: 502 }[err.code];
     return { status, message: err.message };
   }
   if (err instanceof ValidationError || err instanceof ConfigError || err instanceof RegistryError || err instanceof RangeError) {
@@ -478,7 +689,7 @@ function page(title: string, bodyHtml: string): string {
 </head><body><h1>${title}</h1><p>${bodyHtml}</p></body></html>`;
 }
 
-function serveStatic(res: http.ServerResponse, webRoot: string, file: string): void {
+function serveStatic(res: http.ServerResponse, webRoot: string, file: string, port: number): void {
   const full = path.join(webRoot, file);
   let body: Buffer;
   try {
@@ -494,7 +705,7 @@ function serveStatic(res: http.ServerResponse, webRoot: string, file: string): v
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream',
-    'Content-Security-Policy': "default-src 'self'; connect-src 'self'",
+    'Content-Security-Policy': `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; img-src 'self' data:`,
   });
   res.end(body);
 }

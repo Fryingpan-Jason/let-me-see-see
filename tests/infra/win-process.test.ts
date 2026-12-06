@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ExeNotFoundError, resolveRealExe, unwrapScoopShim } from '../../src/infra/win-process.js';
+import { ExeNotFoundError, launchAttachTerminal, openConsoleStdio, resolveRealExe, unwrapScoopShim } from '../../src/infra/win-process.js';
 import { makeTempDir } from '../helpers.js';
 
 const skip = process.platform !== 'win32';
@@ -46,6 +46,47 @@ test('resolveRealExe：PATH 找不到时 claude 退回 %USERPROFILE%\\.local\\bi
   fs.writeFileSync(claude, '');
   assert.equal(resolveRealExe('claude', { PATH: '', USERPROFILE: home }), claude);
   assert.throws(() => resolveRealExe('agy', { PATH: '' }), ExeNotFoundError);
+});
+
+test('launchAttachTerminal：优先 wt 真身（参数 -- node cli attach id）；任一参数含 ";" 或无 wt 时走新控制台兜底；非法 id 拒绝', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const realWt = path.join(dir, 'wt-app', 'wt.exe');
+  fs.mkdirSync(path.dirname(realWt));
+  fs.writeFileSync(realWt, '');
+  const shims = path.join(dir, 'shims');
+  fs.mkdirSync(shims);
+  fs.writeFileSync(path.join(shims, 'wt.exe'), '');
+  fs.writeFileSync(path.join(shims, 'wt.shim'), `path = "${realWt}"\n`);
+  const calls: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
+  const fakeSpawn = ((cmd: string, args: string[], opts: Record<string, unknown>) => {
+    calls.push({ cmd, args, opts });
+    return { unref: () => undefined };
+  }) as unknown as typeof import('node:child_process').spawn;
+
+  assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\AgentHub\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'wt');
+  assert.deepEqual(calls[0], {
+    cmd: realWt,
+    args: ['--', 'C:\\node\\node.exe', 'D:\\AgentHub\\dist\\cli\\index.js', 'attach', '7'],
+    opts: { detached: true, stdio: 'ignore' },
+  });
+
+  assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\a;b\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'new-console');
+  assert.equal(calls[1]!.cmd, 'C:\\node\\node.exe', '含分号时绝不经 wt（wt 会把 ; 当作子命令分隔符）');
+  assert.equal(calls[1]!.opts.detached, undefined, '兜底不能 detached（否则没有控制台）');
+
+  assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\cli.js', '7', { PATH: '' }, fakeSpawn), 'new-console');
+  assert.deepEqual(calls[2]!.args, ['D:\\cli.js', 'attach', '7']);
+  assert.throws(() => launchAttachTerminal('C:\\node\\node.exe', 'D:\\cli.js', '7 & calc', { PATH: '' }, fakeSpawn), /非法任务编号/);
+  assert.equal(calls.length, 3);
+});
+
+test('openConsoleStdio：已是 TTY 直接 inherit；没有控制台时退回 inherit 不抛错', () => {
+  assert.equal(openConsoleStdio(true, true), 'inherit');
+  const r = openConsoleStdio(false, false);
+  if (r !== 'inherit') {
+    for (const fd of new Set(r)) fs.closeSync(fd);
+  }
+  assert.ok(r === 'inherit' || (Array.isArray(r) && r.length === 3));
 });
 
 test('本机实测：三家都解析到真实存在的 .exe（不是 .cmd、不是 Scoop 转发壳）', { skip }, (t) => {

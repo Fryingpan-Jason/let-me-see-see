@@ -1,18 +1,24 @@
 // 蓝图 #24 · Layer 5：给人在终端敲的 agenthub 命令。
-// 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../infra/runtime-file.js、../infra/win-process.js
-// （绝不导入 registry-store 或 adapters）。
+// 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../shared/protocol-utils.js（S6 新增，评审包已注明）、
+//           ../infra/runtime-file.js、../infra/win-process.js（绝不导入 registry-store 或 adapters）。
 //
 // 第一件事先查 AGENTHUB_CHILD=1：是子代理就拦下除 --version / --help 外的全部子命令（decisions 第 19 行）。
 // S5：start / stop / ui；S6：attach / watch。
 
+import { spawn } from 'node:child_process';
+import WebSocket from 'ws';
 import type { RuntimeInfo } from '../shared/types.js';
-import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
+import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
+import { buildCleanChildEnv } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
-import { openUrlInBrowser, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
+import { openConsoleStdio, openUrlInBrowser, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
 
 export const CLI_VERSION = '0.1.0';
 const START_WAIT_MS = 15_000;
 const STOP_WAIT_MS = 10_000;
+const ATTACH_ACCEPT_TIMEOUT_MS = 10_000;
+const ATTACH_RECONNECT_MS = 2000;
+const WATCH_POLL_SEC = 45;
 
 const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
 
@@ -20,8 +26,9 @@ const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
   agenthub start          启动后台 Daemon（唯一启动入口；已在运行则提示）
   agenthub stop           优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
   agenthub ui             在默认浏览器登录并打开本地状态页
-  agenthub attach <id>    （S6）接手任务：拉起官方原生 CLI
-  agenthub watch ...      （S6）阻塞监听事件
+  agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由状态页 [接手] 自动弹出，无需手敲）
+  agenthub watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
+                          阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
   agenthub --version | --help`;
 
 export interface CliIo {
@@ -58,9 +65,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
       case 'ui':
         return await ui(io);
       case 'attach':
+        return await attach(argv.slice(1), io);
       case 'watch':
-        io.err(`agenthub ${cmd} 将在阶段 4 切片 S6 实现。`);
-        return 2;
+        return await watch(argv.slice(1), io);
       default:
         io.err(`未知命令：${cmd}\n\n${HELP}`);
         return 2;
@@ -123,6 +130,190 @@ async function ui(io: CliIo): Promise<number> {
   openUrlInBrowser(`http://127.0.0.1:${rt.port}/auth/callback?code=${encodeURIComponent(code)}`);
   io.out(`已在默认浏览器打开状态页：http://127.0.0.1:${rt.port}/（登录有效期到 Daemon 下次重启）`);
   return 0;
+}
+
+class AttachRejected extends Error {}
+
+/**
+ * agenthub attach <id>：attach-spec（409 即退出）→ 连 WS /ws/attach/:id 并【等到 accepted 确认帧】→
+ * 在 spec.cwd 下注入 AGENTHUB_CHILD=1 以继承 stdio 启动真实 .exe 原生 CLI → 断连后台自动重连（绝不干扰原生 CLI）→
+ * 原生 CLI 退出后关闭长连接并以其退出码安静退出。
+ */
+async function attach(args: string[], io: CliIo): Promise<number> {
+  if (!args[0]) {
+    io.err('用法：agenthub attach <task_id>');
+    return 2;
+  }
+  const id = normalizeTaskId(args[0]);
+  const rt = await liveRuntime();
+  if (!rt) {
+    io.err('AgentHub 未运行，请先执行 agenthub start');
+    return 1;
+  }
+  const specRes = await fetch(`http://127.0.0.1:${rt.port}/api/tasks/${id}/attach-spec`, {
+    headers: { Authorization: `Bearer ${rt.masterToken}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const spec = (await specRes.json().catch(() => ({}))) as {
+    error?: string;
+    cwd?: string;
+    exe?: string;
+    args?: string[];
+    env_extra?: Record<string, string>;
+  };
+  if (!specRes.ok) {
+    io.err(`无法接手 #${id}：${spec.error ?? `HTTP ${specRes.status}`}`);
+    return 1;
+  }
+  if (!spec.exe || !/^([a-zA-Z]:[\\/]|\\\\).+\.exe$/i.test(spec.exe) || !spec.cwd || !Array.isArray(spec.args)) {
+    io.err('Daemon 下发的接手参数不合法（必须是真实 .exe 绝对路径）');
+    return 1;
+  }
+
+  let conn: WebSocket;
+  try {
+    conn = await connectAttach(rt, id);
+  } catch (err) {
+    io.err(`无法接手 #${id}：${(err as Error).message}`);
+    return 1;
+  }
+
+  let childExited = false;
+  let gaveUp = false;
+  let reconnectTimer: NodeJS.Timeout | undefined;
+  const scheduleReconnect = (): void => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(reconnect, ATTACH_RECONNECT_MS);
+  };
+  const keepConnected = (ws: WebSocket): void => {
+    ws.on('close', () => {
+      if (!childExited && !gaveUp) scheduleReconnect();
+    });
+  };
+  // Daemon 重启 / 停机：后台安静重连（每次现读 runtime.json，端口与令牌可能已变），绝不往原生 CLI 的终端里打印
+  const reconnect = async (): Promise<void> => {
+    if (childExited || gaveUp) return;
+    try {
+      const cur = await readRuntimeInfo();
+      if (!cur) throw new Error('not running');
+      conn = await connectAttach(cur, id);
+      keepConnected(conn);
+    } catch (err) {
+      if (err instanceof AttachRejected) gaveUp = true; // 重连窗口已过或已被别处接管：不再打扰
+      else if (!childExited) scheduleReconnect();
+    }
+  };
+  keepConnected(conn);
+
+  process.on('SIGINT', () => undefined); // Ctrl+C 交给原生 CLI 处理，attach 本身不退出
+  const child = spawn(spec.exe, spec.args, {
+    cwd: spec.cwd,
+    env: buildCleanChildEnv(process.env, spec.env_extra ?? {}),
+    stdio: openConsoleStdio(Boolean(process.stdin.isTTY), Boolean(process.stdout.isTTY)),
+    windowsHide: false,
+  });
+  const code = await new Promise<number>((resolve) => {
+    child.once('error', (err) => {
+      io.err(`启动原生 CLI 失败：${err.message}`);
+      resolve(1);
+    });
+    child.once('exit', (c) => resolve(c ?? 0));
+  });
+  childExited = true;
+  clearTimeout(reconnectTimer); // 原生 CLI 退出后不再等待重连定时器，attach 立刻退出
+  conn.close(1000, 'native cli exited');
+  return code;
+}
+
+/** 连 WS /ws/attach/:id，等到 {"type":"accepted"} 才算成功；被拒（409 / 4409）抛 AttachRejected。 */
+function connectAttach(rt: RuntimeInfo, id: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${rt.port}/ws/attach/${id}`, { headers: { Authorization: `Bearer ${rt.masterToken}` } });
+    let settled = false;
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.terminate();
+      reject(err);
+    };
+    const timer = setTimeout(() => fail(new Error('等待 Daemon 确认超时')), ATTACH_ACCEPT_TIMEOUT_MS);
+    ws.on('unexpected-response', (_req, res) => {
+      fail(res.statusCode === 409 ? new AttachRejected('任务当前不在接手中，或已有接手终端连着') : new Error(`HTTP ${res.statusCode}`));
+    });
+    ws.on('message', (data) => {
+      let msg: { type?: string } = {};
+      try {
+        msg = JSON.parse(String(data)) as { type?: string };
+      } catch {
+        /* 忽略非 JSON */
+      }
+      if (msg.type === 'accepted' && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(ws);
+      }
+    });
+    ws.on('close', (code, reason) => fail(code === 4409 ? new AttachRejected(String(reason)) : new Error(`连接被关闭（${code}）`)));
+    ws.on('error', (err) => fail(err));
+  });
+}
+
+/** agenthub watch：游标长轮询，收到事件打印 JSON 后退出 0；游标过期退出 3；超出 --timeout 退出 124。 */
+async function watch(args: string[], io: CliIo): Promise<number> {
+  let taskId: string | undefined;
+  let owner: string | undefined;
+  let afterSeq = 0;
+  let timeoutSec: number | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const next = (): string => {
+      const v = args[++i];
+      if (v === undefined) throw new Error(`${a} 缺少参数值`);
+      return v;
+    };
+    if (a === '--owner') owner = next();
+    else if (a === '--after-seq') afterSeq = nonNegInt(next(), '--after-seq');
+    else if (a === '--timeout') timeoutSec = nonNegInt(next(), '--timeout');
+    else if (!a.startsWith('--') && taskId === undefined) taskId = normalizeTaskId(a);
+    else throw new Error(`未知参数：${a}`);
+  }
+  if (!taskId && !owner) {
+    io.err('用法：agenthub watch <task_id> | --owner <token> [--after-seq <n>] [--timeout <秒>]');
+    return 2;
+  }
+  const deadline = timeoutSec === undefined ? Infinity : Date.now() + timeoutSec * 1000;
+  for (;;) {
+    const rt = await liveRuntime();
+    if (!rt) {
+      io.err('AgentHub 未运行，请先执行 agenthub start');
+      return 1;
+    }
+    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const q = new URLSearchParams({ after_seq: String(afterSeq), timeout_seconds: String(Math.min(WATCH_POLL_SEC, remaining)) });
+    if (taskId) q.set('task_ids', taskId);
+    if (owner) q.set('owner_token', owner);
+    const r = (await api(rt, 'GET', `/api/events/wait?${q.toString()}`)) as { status: string; last_seq?: number; events?: unknown[] };
+    if (r.status === 'ok') {
+      io.out(JSON.stringify(r));
+      return 0;
+    }
+    if (r.status === 'cursor_expired') {
+      io.out(JSON.stringify(r));
+      return 3;
+    }
+    afterSeq = r.last_seq ?? afterSeq;
+    if (Date.now() >= deadline) {
+      io.err('等待超时，没有新事件');
+      return 124;
+    }
+  }
+}
+
+function nonNegInt(raw: string, name: string): number {
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${name} 必须是非负整数：${raw}`);
+  return n;
 }
 
 /** runtime.json 存在且健康检查通过才算在运行。 */

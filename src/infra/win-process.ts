@@ -156,6 +156,65 @@ export function openUrlInBrowser(url: string): void {
   spawn(explorer, [url], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
 }
 
+export type AttachLaunchMode = 'wt' | 'new-console';
+
+/**
+ * 弹出原生 CLI 接手终端：命令行只放安装路径与纯数字 taskId（不传 cwd、绝不经 agenthub.cmd 或 cmd.exe /c start）；
+ * cwd 由 attach 从 attach-spec 取得。绝不绑定 Daemon 的 Job Object。
+ *
+ * C5 实测（2026-12-06）：
+ * - 优先真实 wt.exe（Scoop 转发壳先解析真身），['--', nodeExe, cliEntryJs, 'attach', id] 参数原样到达、是真 TTY、
+ *   attach 退出（码 0）后标签自动关闭。
+ * - wt 会把参数里的 ";" 当作自己的子命令分隔符（即使在 "--" 之后）——任何参数含 ";" 就不走 wt。
+ * - 兜底：非 detached + windowsHide:false 拉起。Daemon 自己没有控制台，系统会给子进程新分配一个控制台窗口；
+ *   （detached:true 会带 DETACHED_PROCESS，子进程没有任何控制台，原生 CLI 无法交互——实测 EBADF。）
+ *   此时子进程 stdio 指向 NUL，attach 经 openConsoleStdio() 重新打开 CONIN$ / CONOUT$ 交给原生 CLI。
+ */
+export function launchAttachTerminal(
+  nodeExe: string,
+  cliEntryJs: string,
+  taskId: string,
+  env: ExeLookupEnv = process.env,
+  spawnFn: typeof spawn = spawn, // 仅测试注入，确保测试绝不在屏幕上弹窗
+): AttachLaunchMode {
+  if (!/^[1-9][0-9]{0,14}$/.test(taskId)) throw new Error(`非法任务编号：${taskId}`);
+  const args = [nodeExe, cliEntryJs, 'attach', taskId];
+  const wt = findWindowsTerminal(env);
+  if (wt && !args.some((a) => a.includes(';'))) {
+    spawnFn(wt, ['--', ...args], { detached: true, stdio: 'ignore' }).unref();
+    return 'wt';
+  }
+  spawnFn(nodeExe, [cliEntryJs, 'attach', taskId], { windowsHide: false, stdio: 'ignore' }).unref();
+  return 'new-console';
+}
+
+function findWindowsTerminal(env: ExeLookupEnv): string | null {
+  const onPath = findOnPath(['wt.exe'], env);
+  if (!onPath) return null;
+  try {
+    return unwrapScoopShim(onPath);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * attach 用：自己的 stdin / stdout 已是控制台就直接 inherit；否则（兜底路径下 stdio 指向 NUL）重新打开本进程控制台的
+ * CONIN$ / CONOUT$，作为原生 CLI 的 stdio。完全没有控制台（CI、测试管道）时退回 inherit。
+ */
+export function openConsoleStdio(stdinIsTTY: boolean, stdoutIsTTY: boolean): 'inherit' | [number, number, number] {
+  if (stdinIsTTY && stdoutIsTTY) return 'inherit';
+  let fdIn: number | undefined;
+  try {
+    fdIn = fs.openSync('\\\\.\\CONIN$', 'r+');
+    const fdOut = fs.openSync('\\\\.\\CONOUT$', 'r+');
+    return [fdIn, fdOut, fdOut];
+  } catch {
+    if (fdIn !== undefined) fs.closeSync(fdIn);
+    return 'inherit';
+  }
+}
+
 function findOnPath(names: string[], env: ExeLookupEnv): string | null {
   for (const dir of pathDirs(env)) {
     for (const name of names) {
