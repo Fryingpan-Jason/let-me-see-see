@@ -12,6 +12,7 @@ export async function makeTempDir(t: TestContext, prefix = 'case-'): Promise<str
   const base = path.join(REPO_ROOT, '.local', 'test-tmp');
   await fs.mkdir(base, { recursive: true });
   const dir = await fs.mkdtemp(path.join(base, prefix));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  // 刚被杀的进程若以此目录为 cwd，Windows 会短暂占用目录（EBUSY），故带重试。
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   return dir;
 }

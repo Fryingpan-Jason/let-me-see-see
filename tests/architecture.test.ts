@@ -26,7 +26,8 @@ const WHITELIST: Record<string, string[]> = {
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/security.ts': ['node:crypto'],
-  'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs'],
+  // node:url 为 S2 新增（fileURLToPath 定位 bin/job-guard.exe），待 agy 同步进 blueprint #7
+  'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'src/shared/paths.ts'],
   // Layer 2

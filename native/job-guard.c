@@ -1,0 +1,330 @@
+/*
+ * 蓝图 #7 · native/job-guard.c：Windows 专属小看门人（纯 Win32 API，零第三方依赖）。
+ * 编译：scripts/build-job-guard.ps1（MSVC，/MT 静态链接 CRT）。
+ *
+ * 模式一（每任务进程笼子）：
+ *   job-guard.exe --parent-pid <pid> -- <real.exe> [args...]
+ *   1. 自检父进程：parentCreationTime < selfCreationTime（防 PID 复用），且父进程仍在运行；
+ *   2. 建不可继承的 Job Object（KILL_ON_JOB_CLOSE）；目标进程只继承三个 stdio 句柄（HANDLE_LIST 白名单）；
+ *   3. 只启动真实 .exe 绝对路径；按 MSVC 规则重新转义命令行；
+ *      CREATE_SUSPENDED | CREATE_NO_WINDOW -> AssignProcessToJobObject -> ResumeThread（零竞态窗口）；
+ *   4. 主线程等目标退出，结束 Job 内残余子孙后以目标的精确退出码退出；
+ *      监控线程等父 Daemon 退出，父进程一死立即结束整棵树并退出。
+ *
+ * 模式二（独立脱离启动 Daemon）：
+ *   job-guard.exe --detach-launch -- <node.exe> <daemon_entry.js>
+ *   1. 目标 stdin/stdout/stderr 全部指向 NUL；
+ *   2. 先带 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB 启动；
+ *   3. 若父 Job 不允许脱离（ERROR_ACCESS_DENIED），去掉 BREAKAWAY 重试并输出 DETACH_FALLBACK=1；
+ *   4. 输出 CHILD_PID=<pid> 后立即退出（退出码 0）。
+ *
+ * job-guard 自身出错：向 stderr 输出一行 "job-guard: ..." 并以 125 退出。
+ */
+
+#define WIN32_LEAN_AND_MEAN
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+#include <wctype.h>
+
+#define EXIT_GUARD_ERROR 125
+
+/* ---------------- 通用小工具 ---------------- */
+
+static __declspec(noreturn) void die(const char *msg, DWORD win32Error)
+{
+    if (win32Error != 0) {
+        fprintf(stderr, "job-guard: %s (Win32 error %lu)\n", msg, (unsigned long)win32Error);
+    } else {
+        fprintf(stderr, "job-guard: %s\n", msg);
+    }
+    fflush(stderr);
+    ExitProcess(EXIT_GUARD_ERROR);
+}
+
+typedef struct {
+    wchar_t *buf;
+    size_t len;
+    size_t cap;
+} WBuf;
+
+static void wb_push(WBuf *b, wchar_t c)
+{
+    if (b->len + 1 >= b->cap) {
+        size_t newCap = b->cap == 0 ? 256 : b->cap * 2;
+        wchar_t *p = (wchar_t *)realloc(b->buf, newCap * sizeof(wchar_t));
+        if (p == NULL) die("out of memory", 0);
+        b->buf = p;
+        b->cap = newCap;
+    }
+    b->buf[b->len++] = c;
+    b->buf[b->len] = L'\0';
+}
+
+static void wb_repeat(WBuf *b, wchar_t c, size_t n)
+{
+    for (size_t i = 0; i < n; i++) wb_push(b, c);
+}
+
+/*
+ * 按 MSVC CRT / CommandLineToArgvW 规则追加一个参数（与 src/shared/protocol-utils.ts 的 escapeWinMsvcArg 同一算法）：
+ * 不含空白和双引号的非空参数原样追加；否则整体加双引号，紧挨双引号的反斜杠加倍再加一个，末尾反斜杠加倍。
+ */
+static void append_quoted_arg(WBuf *b, const wchar_t *arg)
+{
+    if (arg[0] != L'\0' && wcspbrk(arg, L" \t\n\v\"") == NULL) {
+        for (const wchar_t *p = arg; *p; p++) wb_push(b, *p);
+        return;
+    }
+    wb_push(b, L'"');
+    size_t backslashes = 0;
+    for (const wchar_t *p = arg; *p; p++) {
+        if (*p == L'\\') {
+            backslashes++;
+            continue;
+        }
+        if (*p == L'"') {
+            wb_repeat(b, L'\\', backslashes * 2 + 1);
+        } else {
+            wb_repeat(b, L'\\', backslashes);
+        }
+        wb_push(b, *p);
+        backslashes = 0;
+    }
+    wb_repeat(b, L'\\', backslashes * 2);
+    wb_push(b, L'"');
+}
+
+/* 由 argv 组装目标命令行：程序路径 + 各参数，全部按 MSVC 规则转义。 */
+static wchar_t *build_command_line(wchar_t **targetArgv, int targetArgc)
+{
+    WBuf b = { NULL, 0, 0 };
+    for (int i = 0; i < targetArgc; i++) {
+        if (i > 0) wb_push(&b, L' ');
+        append_quoted_arg(&b, targetArgv[i]);
+    }
+    if (b.len >= 32767) die("command line too long (max 32767 chars)", 0);
+    return b.buf;
+}
+
+/* 只接受真实 .exe 的绝对路径，且文件存在（拒绝 .cmd/.bat 等，防 BatBadBut 注入）。 */
+static void require_real_exe(const wchar_t *path)
+{
+    size_t n = wcslen(path);
+    int absolute = (n >= 3 && iswalpha(path[0]) && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) ||
+                   (n >= 2 && path[0] == L'\\' && path[1] == L'\\');
+    if (!absolute) die("target must be an absolute path", 0);
+    if (n < 4 || _wcsicmp(path + n - 4, L".exe") != 0) die("target must be a real .exe (.cmd/.bat refused)", 0);
+    DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) die("target .exe not found", GetLastError());
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) die("target is a directory", 0);
+}
+
+/* 准备只含指定句柄的继承白名单；返回 NULL 表示无可继承句柄。调用方负责 free_attr_list。 */
+static LPPROC_THREAD_ATTRIBUTE_LIST make_handle_list_attr(HANDLE *handles, DWORD count)
+{
+    if (count == 0) return NULL;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
+    if (attr == NULL) die("out of memory", 0);
+    if (!InitializeProcThreadAttributeList(attr, 1, 0, &size)) die("InitializeProcThreadAttributeList failed", GetLastError());
+    if (!UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, count * sizeof(HANDLE), NULL, NULL)) {
+        die("UpdateProcThreadAttribute failed", GetLastError());
+    }
+    return attr;
+}
+
+static void free_attr_list(LPPROC_THREAD_ATTRIBUTE_LIST attr)
+{
+    if (attr == NULL) return;
+    DeleteProcThreadAttributeList(attr);
+    HeapFree(GetProcessHeap(), 0, attr);
+}
+
+/* 把句柄设为可继承并加入白名单（去重；控制台伪句柄等设不上的直接跳过）。 */
+static void add_inheritable(HANDLE h, HANDLE *list, DWORD *count)
+{
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return;
+    for (DWORD i = 0; i < *count; i++) {
+        if (list[i] == h) return;
+    }
+    if (!SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) return;
+    list[(*count)++] = h;
+}
+
+/* ---------------- 模式一：每任务进程笼子 ---------------- */
+
+typedef struct {
+    HANDLE parent;
+    HANDLE job;
+} WatchCtx;
+
+static DWORD WINAPI watch_parent(LPVOID param)
+{
+    WatchCtx *ctx = (WatchCtx *)param;
+    WaitForSingleObject(ctx->parent, INFINITE);
+    TerminateJobObject(ctx->job, 1);
+    ExitProcess(1);
+}
+
+static DWORD parse_pid(const wchar_t *s)
+{
+    if (s[0] == L'\0') die("--parent-pid needs a number", 0);
+    unsigned long long v = 0;
+    for (const wchar_t *p = s; *p; p++) {
+        if (*p < L'0' || *p > L'9') die("--parent-pid must be digits", 0);
+        v = v * 10 + (unsigned long long)(*p - L'0');
+        if (v > 0xFFFFFFFFull) die("--parent-pid out of range", 0);
+    }
+    if (v == 0) die("--parent-pid must be > 0", 0);
+    return (DWORD)v;
+}
+
+static int run_guarded(DWORD parentPid, wchar_t **targetArgv, int targetArgc)
+{
+    require_real_exe(targetArgv[0]);
+
+    /* 1. 父进程自检：仍在运行，且早于自身创建（PID 未被复用）。 */
+    HANDLE parent = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, parentPid);
+    if (parent == NULL) die("cannot open parent process", GetLastError());
+    FILETIME pc, pe, pk, pu, sc, se, sk, su;
+    if (!GetProcessTimes(parent, &pc, &pe, &pk, &pu)) die("GetProcessTimes(parent) failed", GetLastError());
+    if (!GetProcessTimes(GetCurrentProcess(), &sc, &se, &sk, &su)) die("GetProcessTimes(self) failed", GetLastError());
+    if (CompareFileTime(&pc, &sc) >= 0) die("parent pid was reused (parent created after job-guard)", 0);
+    if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) die("parent process already exited", 0);
+
+    /* 2. 不可继承的 Job：句柄只在本进程，job-guard 一死 Job 关闭，KILL_ON_JOB_CLOSE 必定触发。 */
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job == NULL) die("CreateJobObjectW failed", GetLastError());
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    ZeroMemory(&limits, sizeof(limits));
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        die("SetInformationJobObject failed", GetLastError());
+    }
+
+    /* 3. 目标只继承三个 stdio 句柄。 */
+    HANDLE stdHandles[3] = { GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE) };
+    HANDLE inheritList[3];
+    DWORD inheritCount = 0;
+    for (int i = 0; i < 3; i++) add_inheritable(stdHandles[i], inheritList, &inheritCount);
+
+    STARTUPINFOEXW si;
+    ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = stdHandles[0];
+    si.StartupInfo.hStdOutput = stdHandles[1];
+    si.StartupInfo.hStdError = stdHandles[2];
+    si.lpAttributeList = make_handle_list_attr(inheritList, inheritCount);
+
+    wchar_t *cmdLine = build_command_line(targetArgv, targetArgc);
+    DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | (si.lpAttributeList ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(targetArgv[0], cmdLine, NULL, NULL, inheritCount > 0, flags, NULL, NULL, &si.StartupInfo, &pi)) {
+        die("CreateProcessW(target) failed", GetLastError());
+    }
+    free_attr_list(si.lpAttributeList);
+    free(cmdLine);
+
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        DWORD err = GetLastError();
+        TerminateProcess(pi.hProcess, EXIT_GUARD_ERROR);
+        die("AssignProcessToJobObject failed", err);
+    }
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        DWORD err = GetLastError();
+        TerminateJobObject(job, EXIT_GUARD_ERROR);
+        die("ResumeThread failed", err);
+    }
+    CloseHandle(pi.hThread);
+
+    /* 4. 监控父进程；主线程等目标退出并透传退出码。 */
+    static WatchCtx ctx;
+    ctx.parent = parent;
+    ctx.job = job;
+    HANDLE watcher = CreateThread(NULL, 0, watch_parent, &ctx, 0, NULL);
+    if (watcher == NULL) {
+        DWORD err = GetLastError();
+        TerminateJobObject(job, EXIT_GUARD_ERROR);
+        die("CreateThread(watch_parent) failed", err);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exitCode = 1;
+    if (!GetExitCodeProcess(pi.hProcess, &exitCode)) exitCode = 1;
+    TerminateJobObject(job, exitCode); /* 目标已退出：清掉它留下的子孙 */
+    ExitProcess(exitCode);
+}
+
+/* ---------------- 模式二：独立脱离启动 ---------------- */
+
+static int run_detached(wchar_t **targetArgv, int targetArgc)
+{
+    require_real_exe(targetArgv[0]);
+
+    SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    HANDLE nulOut = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    if (nulIn == INVALID_HANDLE_VALUE || nulOut == INVALID_HANDLE_VALUE) die("cannot open NUL", GetLastError());
+
+    HANDLE inheritList[2] = { nulIn, nulOut };
+    STARTUPINFOEXW si;
+    ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nulIn;
+    si.StartupInfo.hStdOutput = nulOut;
+    si.StartupInfo.hStdError = nulOut;
+    si.lpAttributeList = make_handle_list_attr(inheritList, 2);
+
+    wchar_t *cmdLine = build_command_line(targetArgv, targetArgc);
+    DWORD baseFlags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    int fallback = 0;
+    BOOL ok = CreateProcessW(targetArgv[0], cmdLine, NULL, NULL, TRUE, baseFlags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL,
+                             &si.StartupInfo, &pi);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        fallback = 1;
+        ok = CreateProcessW(targetArgv[0], cmdLine, NULL, NULL, TRUE, baseFlags, NULL, NULL, &si.StartupInfo, &pi);
+    }
+    if (!ok) die("CreateProcessW(detached target) failed", GetLastError());
+    free_attr_list(si.lpAttributeList);
+    free(cmdLine);
+
+    if (fallback) printf("DETACH_FALLBACK=1\n");
+    printf("CHILD_PID=%lu\n", (unsigned long)pi.dwProcessId);
+    fflush(stdout);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
+/* ---------------- 入口 ---------------- */
+
+static __declspec(noreturn) void usage(void)
+{
+    die("usage: job-guard.exe --parent-pid <pid> -- <real.exe> [args...]  |  job-guard.exe --detach-launch -- <real.exe> [args...]", 0);
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    if (argc >= 4 && wcscmp(argv[1], L"--detach-launch") == 0 && wcscmp(argv[2], L"--") == 0) {
+        return run_detached(argv + 3, argc - 3);
+    }
+    if (argc >= 5 && wcscmp(argv[1], L"--parent-pid") == 0 && wcscmp(argv[3], L"--") == 0) {
+        return run_guarded(parse_pid(argv[2]), argv + 4, argc - 4);
+    }
+    usage();
+}
