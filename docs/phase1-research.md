@@ -1,6 +1,6 @@
 # 阶段 1：首批三家 CLI 官方接口调研与实测结论
 
-状态：驱动侧无头实测与开源竞品拆解均已完成，待 Claude 终审与 Aaron 确认过阶段 1 闸门（主控侧与交互式端到端实测移交第 4 阶段原型）· 更新 2026-12-06  
+状态：已审定（阶段 1 闸门已于 2026-12-06 通过；主控侧与交互式端到端实测移交第 4 阶段原型）· 更新 2026-12-06  
 原始实测脚本、日志与竞品出处版均保留在 `.local/`（不进 Git）：`.local/phase1-upgrade.log`、`.local/phase1-report.md`、`.local/phase1-round2-report.md`、`.local/sdk-probe-report.md`、`.local/codex-schema/`、`.local/reports/开源编码代理竞品调研.md`。
 
 ---

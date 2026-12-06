@@ -16,7 +16,7 @@
 **任意一家的 Harness 当主控，调度任意一家的 Harness 当子代理；每个子代理在做什么实时可见，用户随时能一键接手，会话结束后可凭短名称直接返工重激活。**
 
 最终形态（混合路线）：
-- **本机常驻后台程序（AgentHub Daemon）**：以普通用户进程常驻本机 Windows（非 Windows 系统服务，保证能拉起可见终端窗口），通过 Windows Job Object 绑定子进程防孤儿残留。
+- **本机常驻后台程序（AgentHub Daemon）**：由唯一入口 `agenthub start` 以普通用户独立进程启动常驻本机 Windows（非 Windows 系统服务，保证能拉起可见终端窗口）；Windows Job Object 仅绑定后台结构化子代理进程（排除 `attach` 弹出的原生接手终端）。
 - **主控唤醒入口（MCP 为主 + 可选精简路由 Skill）**：对外固定注册为 MCP 服务名 `agenthub`，提供 **7 个 MCP 工具（`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`）+ `attach` / `watch` 命令行**。任意支持 MCP 的主控开箱可见，无需用户口头提醒“去敲命令”；在支持后台命令自动唤醒的主控（如 Antigravity、Claude Code）中，后续可叠加 `agenthub watch` 增强实现零消耗休眠与自动唤醒。
 - **底层通信（官方结构化 JSON 协议）**：Agent ↔ Hub ↔ 子代理之间全部走各家官方结构化长连接接口（Claude Code `stream-json` + 官方 Agent SDK 读历史、Codex `app-server`、Antigravity `agy acp`），彻底放弃在网页终端里模拟敲键盘的脆弱做法。
 - **观测面（极简本地状态网页）**：参考 Antigravity 右侧子代理面板的紧凑分栏风格——状态分组列表（运行中 / 空闲待返工 / 接手中 / 额度用尽）+ 折叠式进度流 + 底部文件改动汇总条 + 顶部操作按钮（`[接手]` `[交还给主控]` `[彻底接管]` `[中止]`）。
@@ -38,15 +38,16 @@
 - **场景重心**：日常交互式多代理调度优先，同时保留本地接口/脚本调用能力，兼容新 Truant 等自动化流水线接入。
 - **核心护栏**：
   1. **权限与安全边界**：子代理以各家全自动模式启动，但首轮注入**限定范围的授权包装语**——仅授权当前工作目录内的读写与常规本地命令；凡涉及 git 提交/推送、安装/卸载软件、发布、付费或外部不可逆操作，一律停下回报主控等用户批准。包装语原文放在 AgentHub 配置中，网页可见且用户可改。
-  2. **防递归双锁（保留各家内置子代理）**：防递归**仅禁止子代理再次调用 AgentHub 造成跨层套娃**，明确允许并保留各家子代理自由使用其自家 Harness 内置的子代理与并行能力（例如 Claude 内置子代理、Grok/Codex/`agy` 原生并行子代理）。MCP 注册名固定为 `agenthub`；① 启动子代理时配置层剔除 `agenthub`（Claude 用 `--strict-mcp-config`，Codex 用 `-c mcp_servers.agenthub.enabled=false`）；② 启动子代理注入环境变量 `AGENTHUB_CHILD=1`（Codex 登记 MCP 时显式加 `env_vars = ["AGENTHUB_CHILD"]`），`agenthub` MCP Server 检测到该变量直接返回空工具列表并拒绝调用。
+  2. **防递归双锁（全面禁调 AgentHub、保留各家内置子代理）**：防递归**全面禁止子代理调用 AgentHub**（`AGENTHUB_CHILD=1` 时 MCP 返空工具列表、CLI 拒绝除 `--version`/`--help` 外所有子命令含只读，`attach` 拉起原生 CLI 同样注入），同时明确允许并保留各家子代理自由使用其自家 Harness 内置的子代理与并行能力（例如 Claude 内置子代理、Grok/Codex/`agy` 原生并行子代理）。MCP 注册名固定为 `agenthub`；① 启动子代理时配置层剔除 `agenthub`（Claude 用 `--strict-mcp-config`，Codex 用 `-c mcp_servers.agenthub.enabled=false`）；② 启动子代理注入环境变量 `AGENTHUB_CHILD=1`（Codex 登记 MCP 时显式加 `env_vars = ["AGENTHUB_CHILD"]`）。
   3. **防失控与防卡死**：AgentHub 不猜子代理是“做完”还是“提问”，统一回传回合结束由主控判断；无人值守连续自动往返设轮数软上限；运行中设无活动看门狗超时提醒；额度用尽作为独立状态提示用户处理；`wait` 返回内容截断，详情走 `transcript` 分页。
   4. **多对话归属与孤儿认领**：通过 `owner_token`（持久化到磁盘）隔离不同主控对话派出的子代理，支持 `wait(task_ids=...)` 与新对话 `claim` 认领孤儿任务。
   5. **同目录可能冲突提醒**：结合结构化工具事件（路径规范化）与轻量工作区差量，同一目录出现多代理并发改动同一文件时，在网页和回传事件中发出“可能冲突”提醒。
-  6. **本地服务安全**：AgentHub 本地服务只监听 `127.0.0.1`；每次启动生成随机令牌；所有 HTTP 与 WebSocket 请求一律校验 `Host` 白名单（仅允许 `127.0.0.1` / `localhost`）与 `Origin`（防跨站请求与 DNS 重绑定）；`attach`、MCP 与后台程序之间的本地通信也一律走带令牌通道。
+  6. **本地服务安全**：AgentHub 本地服务只监听 `127.0.0.1`；每次启动生成随机令牌；所有 HTTP 与 WebSocket 请求一律校验 `Host` 白名单（仅允许 `127.0.0.1` / `localhost`）与 `Origin`（防跨站请求与 DNS 重绑定）；`status_url` 不带任何登录码，由 `agenthub ui` 为浏览器种下持续至 Daemon 下次重启的 `HttpOnly` Cookie（未登录访问网页提示运行 `agenthub ui`）；`attach`、`watch`、MCP 与后台程序之间的本地通信也一律走带令牌通道。
   7. **接口降级顺序**（如未来新家或版本变动）：官方结构化接口 → 包装官方 SDK 的活跃开源适配器 → 终端 + Hook 兜底。
 
 ## 5. 不做什么（已定）
 
+- 不做任务归档与历史会话物理删除（任务无终点，列表按最近活动分页展示）。
 - 不自己实现代理循环或直接调模型 API，只驱动各家官方 Harness。
 - 不做云端部署、多用户、多机器。
 - 不替代各家 App 自己的聊天界面，也不强行向各家官方桌面 App 聊天列表写入子代理记录。
@@ -71,8 +72,8 @@
 | 0 立项 | 本文与初始 `decisions.md` | 终审修正完成 + Aaron 签字 |
 | 1 调研与实测 | ① 首批三家官方结构化接口、订阅登录态、中途打断与无头接手闭环、多账号目录隔离实测；② Grok 社区高赞同类开源项目调研与竞品拆解（均已完成，见 `docs/phase1-research.md`） | Claude 评审 + Aaron 确认阶段 1 全部结论 |
 | 2 需求与范围 | 用具体用户故事写清第一版核心交互流、状态机、异常场景与验收清单 | Aaron 确认 |
-| 3 方案设计与伪代码蓝图 | 技术栈定型（TS vs Python 对比，优先评估 TS）、持久数据落点（按 `environment-map` 定，不放 `C:\Users`、不放 `.local`）、`agy` 防递归取舍、统一事件模型、7 个 MCP 工具与本地 API 契约、状态页 UI 规范，以及**完整文件/方法/调用关系伪代码骨架** | 交叉评审无循环依赖 + Aaron 通读确认 |
-| 4 最小原型 | 单主力代理按蓝图跑通最小端到端链路；完成全部主控侧与交互式实测项（三家桌面 App MCP 超时与进程复用、`wait → reply`、后台 `watch` 唤醒、三家真实套娃拒调与 `agy` 环境变量透传，以及**由 Aaron 亲手操作的 Codex、`agy` 两家交互式原生界面 `resume` → 聊几轮 → 关闭 → 结构化接口接回读回闭环**） | Aaron 亲自跑通一次闭环 |
+| 3 方案设计与伪代码蓝图 | 技术栈定型（TS + `tsc`/`node:test`）、持久数据落点（按 `decisions.md` 采用开源标准用户数据目录）、`agy` 防递归取舍、统一事件模型、7 个 MCP 工具与本地 API 契约、状态页 UI 规范，以及**完整文件/方法/调用关系伪代码骨架** | 交叉评审无循环依赖 + Aaron 通读确认 |
+| 4 最小原型 | 单主力代理按蓝图跑通最小端到端链路；完成全部主控侧与交互式实测项（三家桌面 App MCP 超时与进程复用、`wait → reply`、后台 `watch` 唤醒、`job-guard --detach-launch` 脱离父进程存活验证、三家真实套娃拒调与 `agy` 环境变量透传、Codex 无 `agenthub` 条目时 `-c mcp_servers.agenthub.enabled=false` 兼容性、Claude Windows `stream-json` 管道块缓冲（#25670）对 2 秒上屏的影响、三家被 Job Object 强杀后 `resume` 与 `agy` `.lock` 残留核查，以及**由 Aaron 亲手操作的 Codex、`agy` 两家交互式原生界面 `resume` → 聊几轮 → 关闭 → 结构化接口接回读回闭环**） | Aaron 亲自跑通一次闭环 |
 | 5 第一版与自举 | 以 AgentHub 自举调度多家代理完成正式版实现、补全护栏与自测、完成日常双代理验收 | Aaron 验收 |
 
 ## 7. 立项已拍板项

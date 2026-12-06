@@ -1,7 +1,7 @@
 # AgentHub · Agent 入口
 
 通用底座：让任意 Harness 当主控，调度任意 Harness 当子代理，过程实时可见、随时可接手。
-当前阶段：2 需求与范围，见 `docs/requirements.md`（立项与调研见 `docs/charter.md`、`docs/phase1-research.md`）。
+当前阶段：3 方案设计与伪代码蓝图（前置见 `docs/charter.md`、`docs/phase1-research.md`、`docs/requirements.md`）。
 
 ## 规则
 
