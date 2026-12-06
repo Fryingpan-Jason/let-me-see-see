@@ -96,6 +96,17 @@ export function removeFile(filePath: string): Promise<void> {
   return enqueueFileOp(fileQueueKey(filePath), () => fs.rm(filePath, { force: true }));
 }
 
+/** 读整个文本文件（UTF-8，去 BOM）；不存在返回 null。蓝图未列，为 EventStore 读 events.jsonl 补充，评审包已注明。 */
+export async function readTextOrNull(filePath: string): Promise<string | null> {
+  try {
+    const text = await fs.readFile(filePath, 'utf8');
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 /**
  * 读 JSON：文件不存在返回 fallback；内容损坏抛错（不静默回落，防下次写盘把坏文件里的数据覆盖掉）。
  * 不排队：写入走临时文件 + rename，读到的必是完整旧版或完整新版。

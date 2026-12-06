@@ -90,6 +90,27 @@ function assertNotRepoLocalDir(
   }
 }
 
+/** 数据目录内各持久文件的完整路径（design §3.2）。Store 层白名单不含 node:path，统一由此给出。 */
+export interface DataFiles {
+  config: string;
+  registry: string;
+  events: string;
+  eventsMeta: string;
+  runtime: string;
+  daemonLog: string;
+}
+
+export function resolveDataFiles(dataDir: string): DataFiles {
+  return {
+    config: path.join(dataDir, 'config.json'),
+    registry: path.join(dataDir, 'registry.json'),
+    events: path.join(dataDir, 'events.jsonl'),
+    eventsMeta: path.join(dataDir, 'events-meta.json'),
+    runtime: path.join(dataDir, 'runtime.json'),
+    daemonLog: path.join(dataDir, 'daemon.log'),
+  };
+}
+
 /** 任务 ID 最长位数：保证 Number() 精确（< 2^53）。 */
 const MAX_TASK_ID_DIGITS = 15;
 
