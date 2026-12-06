@@ -1,0 +1,168 @@
+// 架构守卫：把 docs/blueprint.md 的逐文件“允许导入白名单”写成机器检查。
+// 新增 src 文件或改白名单时，必须同步这里（未登记的文件直接判失败），防止越层导入与循环依赖悄悄混入。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { REPO_ROOT } from './helpers.js';
+
+const SHARED = ['src/shared/types.ts', 'src/shared/paths.ts', 'src/shared/protocol-utils.ts'];
+const STORES = ['src/store/config-store.ts', 'src/store/registry-store.ts', 'src/store/event-store.ts'];
+const ADAPTER_COMMON = [
+  'src/adapters/adapter.ts',
+  ...SHARED,
+  'src/infra/job-object.ts',
+  'src/infra/win-process.ts',
+];
+
+/** 键：src 内文件；值：允许的导入（仓库相对 .ts 路径、node:* 模块名或第三方包名）。 */
+const WHITELIST: Record<string, string[]> = {
+  // Layer 0
+  'src/shared/types.ts': [],
+  'src/shared/paths.ts': ['node:path', 'node:os'],
+  'src/shared/protocol-utils.ts': [],
+  // Layer 1
+  'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
+  'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
+  'src/infra/security.ts': ['node:crypto'],
+  'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs'],
+  'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
+  'src/infra/workspace-diff.ts': ['node:child_process', 'src/shared/paths.ts'],
+  // Layer 2
+  'src/store/config-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts', 'zod'],
+  'src/store/registry-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
+  'src/store/event-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
+  // Layer 3
+  'src/adapters/adapter.ts': ['src/shared/types.ts'],
+  'src/adapters/claude.ts': [...ADAPTER_COMMON, '@anthropic-ai/claude-agent-sdk', 'node:crypto', 'node:child_process'],
+  'src/adapters/codex.ts': [...ADAPTER_COMMON, 'node:fs', 'node:path', 'node:os'],
+  'src/adapters/agy.ts': [...ADAPTER_COMMON],
+  'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts'],
+  // Layer 4
+  'src/core/state-machine.ts': ['src/shared/types.ts'],
+  'src/core/conflict-tracker.ts': ['src/shared/paths.ts', 'src/infra/workspace-diff.ts'],
+  'src/core/task-manager.ts': [
+    ...SHARED,
+    'src/infra/win-process.ts',
+    ...STORES,
+    'src/adapters/adapter.ts',
+    'src/adapters/index.ts',
+    'src/core/state-machine.ts',
+    'src/core/conflict-tracker.ts',
+  ],
+  // Layer 5
+  'src/daemon/http-server.ts': [
+    'node:http',
+    'node:fs',
+    'node:path',
+    'node:crypto',
+    'ws',
+    ...SHARED,
+    'src/infra/security.ts',
+    ...STORES,
+    'src/core/task-manager.ts',
+  ],
+  'src/daemon/main.ts': [
+    'src/shared/paths.ts',
+    'src/infra/runtime-file.ts',
+    'src/infra/security.ts',
+    'src/infra/win-process.ts',
+    ...STORES,
+    'src/core/task-manager.ts',
+    'src/daemon/http-server.ts',
+  ],
+  'src/mcp/server.ts': [
+    '@modelcontextprotocol/sdk',
+    'zod',
+    'src/shared/types.ts',
+    'src/shared/paths.ts',
+    'src/infra/runtime-file.ts',
+  ],
+  'src/cli/index.ts': [
+    'node:child_process',
+    'ws',
+    'src/shared/types.ts',
+    'src/shared/paths.ts',
+    'src/infra/runtime-file.ts',
+    'src/infra/win-process.ts',
+  ],
+};
+
+async function listTsFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await listTsFiles(full)));
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+function toRepoRel(abs: string): string {
+  return path.relative(REPO_ROOT, abs).split(path.sep).join('/');
+}
+
+/** 取出所有静态导入 / 再导出 / 动态导入的模块说明符。 */
+function importSpecifiers(source: string): string[] {
+  const specs: string[] = [];
+  const patterns = [
+    /^\s*import\s[^'"]*?from\s*['"]([^'"]+)['"]/gm,
+    /^\s*import\s*['"]([^'"]+)['"]/gm,
+    /^\s*export\s[^'"]*?from\s*['"]([^'"]+)['"]/gm,
+    /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\brequire\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const m of source.matchAll(re)) specs.push(m[1]!);
+  }
+  return specs;
+}
+
+/** 说明符 → 白名单里的写法：相对路径换成仓库相对 .ts；第三方包取包名（含 scope）；node:* 原样。 */
+function canonical(spec: string, fromFile: string): string {
+  if (spec.startsWith('.')) {
+    const abs = path.resolve(path.dirname(path.join(REPO_ROOT, fromFile)), spec);
+    return toRepoRel(abs).replace(/\.js$/, '.ts');
+  }
+  if (spec.startsWith('node:')) return spec;
+  const parts = spec.split('/');
+  return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+}
+
+test('src 下每个文件都登记在蓝图白名单里，且只导入白名单内的模块', async () => {
+  const files = (await listTsFiles(path.join(REPO_ROOT, 'src'))).map(toRepoRel);
+  assert.ok(files.length > 0);
+  const violations: string[] = [];
+  for (const file of files) {
+    const allowed = WHITELIST[file];
+    if (!allowed) {
+      violations.push(`${file}：未登记在蓝图白名单（新文件须先改 blueprint.md 再改本测试）`);
+      continue;
+    }
+    const source = await fs.readFile(path.join(REPO_ROOT, file), 'utf8');
+    for (const spec of importSpecifiers(source)) {
+      const c = canonical(spec, file);
+      if (!allowed.includes(c)) violations.push(`${file} 导入了白名单外的 ${spec}`);
+    }
+  }
+  assert.deepEqual(violations, []);
+});
+
+test('全仓禁止修改 process.env', async () => {
+  const files = (await listTsFiles(path.join(REPO_ROOT, 'src'))).map(toRepoRel);
+  const forbidden = [
+    /process\.env(\.\w+|\[[^\]]+\])\s*(=(?!=)|\+=|\?\?=|\|\|=)/,
+    /delete\s+process\.env/,
+    /Object\.assign\(\s*process\.env/,
+    /process\.env\s*=(?!=)/,
+  ];
+  const hits: string[] = [];
+  for (const file of files) {
+    const lines = (await fs.readFile(path.join(REPO_ROOT, file), 'utf8')).split('\n');
+    lines.forEach((line, i) => {
+      if (forbidden.some((re) => re.test(line))) hits.push(`${file}:${i + 1}  ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(hits, []);
+});

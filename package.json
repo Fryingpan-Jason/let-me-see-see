@@ -1,0 +1,21 @@
+{
+  "name": "agenthub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "本机底座：任意官方 Harness 当主控，调度任意官方 Harness 当子代理",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:web": "tsc -p tsconfig.web.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "tsc -p tsconfig.test.json && node --test \"dist-tests/tests/**/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/ws": "8.18.2",
+    "typescript": "6.0.3"
+  }
+}
