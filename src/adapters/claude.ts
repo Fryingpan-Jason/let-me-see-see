@@ -1,0 +1,252 @@
+// 蓝图 #14 · Layer 3：跟官方 claude.exe 讲 stream-json，并用官方 Agent SDK 读回原生终端里聊出来的结论。
+// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、
+//           @anthropic-ai/claude-agent-sdk、node:crypto、node:child_process。
+//
+// 关键约束：
+// - 参数数组直接传 --mcp-config '{"mcpServers":{}}'（纯 JSON 字符串，不包 POSIX 单引号）；prompt 只走 stdin NDJSON。
+// - 绝不修改 process.env；子进程环境一律 buildCleanChildEnv 构造副本。
+// - 主动 interrupt 后关进程退出码为 1，属正常（由 markExpectedExit 区分）。
+
+import { randomUUID } from 'node:crypto';
+import { getSessionMessages, type SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import { normalizeWinPath } from '../shared/paths.js';
+import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
+import { spawnInJob } from '../infra/job-object.js';
+import { resolveRealExe } from '../infra/win-process.js';
+import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+
+const STDERR_TAIL_CHARS = 4000;
+const GRACEFUL_CLOSE_WAIT_MS = 5000;
+const ACTIVITY_DETAIL_CHARS = 300;
+
+/** 会改动文件的内置工具（用于“改动文件 / 可能冲突”统计；只读工具不计）。 */
+const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+/** 仅在 is_error 的结果里匹配，兜底识别包在普通回复中的额度用尽 / 过载（Claude #53461）。 */
+const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
+
+export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string): string[] {
+  return [
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--dangerously-skip-permissions',
+    '--strict-mcp-config',
+    '--mcp-config', '{"mcpServers":{}}',
+    '--forward-subagent-text',
+    ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
+    ...(model ? ['--model', model] : []),
+  ];
+}
+
+export function userTurnLine(prompt: string): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } });
+}
+
+/**
+ * 把 Claude stream-json 的每个对象翻译成适配器回调。纯逻辑、无 I/O，单测直接喂真实行。
+ * 一个解析器对应一个进程（一个 generation）。
+ */
+export function createClaudeStreamParser(generation: number, cb: AdapterCallbacks): (obj: unknown) => void {
+  let sessionReported = false;
+  let turnText = '';
+  let quotaReason: string | null = null;
+
+  return (raw: unknown): void => {
+    if (typeof raw !== 'object' || raw === null) return;
+    const o = raw as Record<string, any>;
+    switch (o.type) {
+      case 'system':
+        if (o.subtype === 'init' && typeof o.session_id === 'string' && !sessionReported) {
+          sessionReported = true;
+          cb.onSessionReady(generation, o.session_id);
+        }
+        return;
+      case 'stream_event': {
+        const ev = o.event;
+        if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
+          cb.onTextDelta(generation, ev.delta.text);
+        }
+        return;
+      }
+      case 'assistant':
+        for (const block of contentBlocks(o.message)) {
+          if (block.type === 'text' && typeof block.text === 'string') {
+            turnText += block.text;
+          } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+            const detail = truncateText(JSON.stringify(block.input ?? {}), ACTIVITY_DETAIL_CHARS).text;
+            cb.onActivity(generation, `调用工具 ${block.name}`, block.name, 'started', detail);
+            const file = block.input?.file_path ?? block.input?.notebook_path;
+            if (FILE_WRITING_TOOLS.has(block.name) && typeof file === 'string' && file !== '') {
+              cb.onFileTouched(generation, normalizeWinPath(file));
+            }
+          }
+        }
+        return;
+      case 'user':
+        for (const block of contentBlocks(o.message)) {
+          if (block.type === 'tool_result') {
+            cb.onActivity(generation, block.is_error ? '工具调用失败' : '工具调用完成', undefined, block.is_error ? 'failed' : 'completed');
+          }
+        }
+        return;
+      case 'rate_limit_event': {
+        const info = o.rate_limit_info;
+        if (info?.status === 'rejected') {
+          quotaReason = `额度用尽（${info.rateLimitType ?? 'unknown'}${info.resetsAt ? `，重置于 ${new Date(info.resetsAt * 1000).toISOString()}` : ''}）`;
+        }
+        return;
+      }
+      case 'result': {
+        const resultText = typeof o.result === 'string' ? o.result : '';
+        const errorText = [resultText, ...(Array.isArray(o.errors) ? o.errors : [])].join(' ');
+        if (quotaReason !== null || (o.is_error === true && QUOTA_ERROR_RE.test(errorText)) || /usage limit reached/i.test(resultText)) {
+          cb.onQuotaExhausted(generation, quotaReason ?? truncateText(errorText.trim() || 'Claude 报告额度用尽或过载', 500).text);
+        } else if (o.is_error === true) {
+          const errs = Array.isArray(o.errors) && o.errors.length > 0 ? `：${o.errors.join('；')}` : '';
+          const body = resultText || turnText;
+          cb.onTurnCompleted(generation, `[Claude 回合以错误结束：${String(o.subtype ?? 'error')}${errs}]${body ? `\n${body}` : ''}`);
+        } else {
+          cb.onTurnCompleted(generation, resultText !== '' ? resultText : turnText);
+        }
+        turnText = '';
+        quotaReason = null;
+        return;
+      }
+      default:
+        return; // control_response、未知类型：忽略
+    }
+  };
+}
+
+function contentBlocks(message: unknown): Array<Record<string, any>> {
+  const content = (message as { content?: unknown } | null | undefined)?.content;
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? (content.filter((b) => typeof b === 'object' && b !== null) as Array<Record<string, any>>) : [];
+}
+
+export class ClaudeAdapter implements HarnessAdapter {
+  public readonly harness = 'claude' as const;
+  public readonly supportsMultiProfile = true;
+
+  public async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks): Promise<RunningSessionHandle> {
+    const resume = typeof opts.resumeSessionId === 'string' && opts.resumeSessionId !== '';
+    const sessionId = resume ? opts.resumeSessionId! : randomUUID();
+    const guarded = spawnInJob({
+      exe: resolveRealExe('claude'),
+      args: buildClaudeArgs(sessionId, resume, opts.model),
+      cwd: opts.cwd,
+      env: buildCleanChildEnv(process.env, opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : undefined),
+    });
+    const child = guarded.child;
+    let expectedExit = false;
+    let exitReported = false;
+    let stderrTail = '';
+    let requestNum = 0;
+
+    const parse = createClaudeStreamParser(generation, cb);
+    child.stdout!.on('data', createLineSplitter((line) => {
+      const r = safeParseJsonLine(line);
+      if (r.ok) parse(r.value); // 坏行（#49640 切碎）直接丢弃，不让整条流崩溃
+    }));
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+      stderrTail = (stderrTail + d).slice(-STDERR_TAIL_CHARS);
+    });
+    child.stdin!.on('error', () => undefined); // EPIPE 等交给退出回调处理
+
+    const reportExit = (code: number | null, extra?: string): void => {
+      if (exitReported) return;
+      exitReported = true;
+      cb.onProcessExited(generation, code, expectedExit, extra ? `${stderrTail}\n${extra}`.trim() : stderrTail || undefined);
+    };
+    const closed = new Promise<void>((resolve) => {
+      child.once('close', (code) => {
+        reportExit(code);
+        resolve();
+      });
+      child.once('error', (err) => {
+        reportExit(null, `启动失败：${err.message}`);
+        resolve();
+      });
+    });
+
+    const writeLine = (line: string): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const stdin = child.stdin!;
+        if (stdin.destroyed || stdin.writableEnded) {
+          reject(new Error('Claude 进程的 stdin 已关闭'));
+          return;
+        }
+        stdin.write(line + '\n', (err) => (err ? reject(err) : resolve()));
+      });
+
+    const handle: RunningSessionHandle = {
+      generation,
+      get pid() {
+        return guarded.guardPid;
+      },
+      markExpectedExit() {
+        expectedExit = true;
+      },
+      sendTurn: (prompt) => writeLine(userTurnLine(prompt)),
+      interrupt: () =>
+        writeLine(JSON.stringify({ type: 'control_request', request_id: `ah_${++requestNum}`, request: { subtype: 'interrupt' } })),
+      async closeGracefully() {
+        expectedExit = true;
+        child.stdin!.end();
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = await Promise.race([
+          closed.then(() => false),
+          new Promise<boolean>((r) => (timer = setTimeout(() => r(true), GRACEFUL_CLOSE_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
+        if (timedOut) await guarded.forceKillTree();
+      },
+      forceKill: () => guarded.forceKillTree(),
+    };
+
+    // 首轮 prompt 立即写进 stdin（Claude 就绪后读取）；写失败交给退出回调。
+    handle.sendTurn(opts.initialPrompt).catch(() => undefined);
+    return handle;
+  }
+
+  public async readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]> {
+    if (opts.profileDir) {
+      // TODO(S7+)：多 profile 须拉起短命 node 子进程，只在子进程 env 设 CLAUDE_CONFIG_DIR（绝不改 process.env）。
+      throw new Error('Claude 多 profile 读历史尚未实现（v1 默认单账号）');
+    }
+    const messages = await getSessionMessages(opts.sessionId, { dir: opts.cwd });
+    return messages.map(toTranscriptMessage);
+  }
+
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+    return {
+      taskId: opts.taskId,
+      cwd: opts.cwd,
+      exe: resolveRealExe('claude'),
+      args: ['--dangerously-skip-permissions', '--resume', opts.sessionId],
+      envExtra: { AGENTHUB_CHILD: '1', ...(opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : {}) },
+    };
+  }
+}
+
+export function toTranscriptMessage(m: SessionMessage): TranscriptMessage {
+  const role = m.type;
+  const blocks: TranscriptBlock[] = [];
+  for (const b of contentBlocks(m.message)) {
+    if (b.type === 'text' && typeof b.text === 'string') blocks.push({ type: 'text', text: b.text });
+    else if (b.type === 'thinking' && typeof b.thinking === 'string') blocks.push({ type: 'thinking', text: b.thinking });
+    else if (b.type === 'tool_use') {
+      blocks.push({ type: 'tool_use', toolName: String(b.name ?? ''), detail: truncateText(JSON.stringify(b.input ?? {}), ACTIVITY_DETAIL_CHARS).text });
+    } else if (b.type === 'tool_result') {
+      const detail = typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? '');
+      blocks.push({ type: 'tool_result', isError: b.is_error === true, detail: truncateText(detail, ACTIVITY_DETAIL_CHARS).text });
+    } else {
+      blocks.push({ type: 'other', detail: String(b.type ?? '') });
+    }
+  }
+  return { role, blocks };
+}
