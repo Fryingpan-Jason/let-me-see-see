@@ -1,0 +1,372 @@
+// 蓝图 #15 · Layer 3：跟官方原生 codex.exe 讲 app-server --stdio（JSONL，不带 "jsonrpc":"2.0"），关前先退订防漏内存。
+// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:path、node:os。
+//
+// 实测（S7，codex-cli 0.174.0）：
+// - C6：经 job-guard 直接拉起原生 codex.exe（不带 codex.js 注入的 CODEX_MANAGED_* 变量）全链路正常。
+// - C2：配置里没有 [mcp_servers.agenthub] 时传 -c mcp_servers.agenthub.enabled=false，codex 报
+//   “invalid transport in `mcp_servers.agenthub`”并退出 1——所以只在该小节真实存在时才传。
+// - thread/start 的 sandbox 取 kebab-case 枚举 "workspace-write"（响应里才是 workspaceWrite）。
+// - 运行中经 job-guard 强杀后，新进程 thread/resume 立即可续聊且记得上下文。
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import { normalizeWinPath } from '../shared/paths.js';
+import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
+import { spawnInJob, type GuardedProcess } from '../infra/job-object.js';
+import { resolveRealExe } from '../infra/win-process.js';
+import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+
+const STDERR_TAIL_CHARS = 4000;
+const GRACEFUL_CLOSE_WAIT_MS = 5000;
+const DETAIL_CHARS = 300;
+const HANDSHAKE_TIMEOUT_MS = 60_000;
+const READ_HISTORY_TIMEOUT_MS = 60_000;
+
+/** 视为“额度用尽 / 过载”的 Codex 错误码（schema：CodexErrorInfo）。 */
+const QUOTA_ERROR_CODES = new Set([
+  'usageLimitExceeded',
+  'rateLimitExceeded',
+  'serverOverloaded',
+  'sessionBudgetExceeded',
+  'apiKeySpendLimitExceeded',
+  'projectSpendLimitExceeded',
+  'organizationSpendLimitExceeded',
+  'policyCapacityUnavailable',
+]);
+const QUOTA_TEXT_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
+
+// ───────────────────────────── 配置与参数 ─────────────────────────────
+
+/**
+ * 严格匹配 TOML 小节头 [mcp_servers.agenthub]（含引号写法与 [mcp_servers.agenthub.env] 这类子表——子表同样意味着条目存在），
+ * 绝不泛搜 "agenthub"（防误命中 [projects.'…\agenthub'] 与 [mcp_servers.agenthub2]）。
+ */
+export function hasAgenthubMcpSection(tomlText: string): boolean {
+  return /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:agenthub|"agenthub"|'agenthub')[ \t]*(?:\.[^\]\r\n]*)?\][ \t]*(?:#.*)?$/m.test(tomlText);
+}
+
+export function codexHome(profileDir: string | undefined, env: { CODEX_HOME?: string | undefined } = process.env): string {
+  return profileDir ?? (env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'));
+}
+
+/** 只读：对应 config.toml 里是否登记了 agenthub MCP（读不到按没有处理）。 */
+export function codexConfigHasAgenthub(home: string): boolean {
+  try {
+    return hasAgenthubMcpSection(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+export function buildCodexArgs(disableAgenthubMcp: boolean): string[] {
+  return [...(disableAgenthubMcp ? ['-c', 'mcp_servers.agenthub.enabled=false'] : []), 'app-server', '--stdio'];
+}
+
+export const THREAD_DEFAULTS = { approvalPolicy: 'never', sandbox: 'workspace-write' } as const;
+
+// ───────────────────────────── 事件翻译（纯逻辑，单测直接喂） ─────────────────────────────
+
+export interface CodexTurnState {
+  activeTurnId: string | null;
+  turnText: string;
+}
+
+/** 把 app-server 的通知翻译成适配器回调。cwd 用于把相对路径解析成绝对路径。 */
+export function createCodexEventHandler(
+  generation: number,
+  cb: AdapterCallbacks,
+  cwd: string,
+  state: CodexTurnState,
+): (method: string, params: unknown) => void {
+  let pendingQuota: string | null = null;
+  const abs = (p: string): string => normalizeWinPath(path.win32.isAbsolute(p) ? p : path.win32.resolve(cwd, p));
+
+  return (method, raw) => {
+    const p = (raw ?? {}) as Record<string, any>;
+    switch (method) {
+      case 'turn/started':
+        if (typeof p.turn?.id === 'string') state.activeTurnId = p.turn.id;
+        return;
+      case 'item/agentMessage/delta':
+        if (typeof p.delta === 'string') {
+          state.turnText += p.delta;
+          cb.onTextDelta(generation, p.delta);
+        }
+        return;
+      case 'item/started':
+      case 'item/completed': {
+        const item = p.item ?? {};
+        const done = method === 'item/completed';
+        const status = done ? (item.status === 'failed' || item.status === 'declined' || (typeof item.exitCode === 'number' && item.exitCode !== 0) ? 'failed' : 'completed') : 'started';
+        if (item.type === 'commandExecution') {
+          cb.onActivity(generation, `执行命令 ${truncateText(String(item.command ?? ''), 80).text}`, 'shell', status, truncateText(String(item.command ?? ''), DETAIL_CHARS).text);
+        } else if (item.type === 'fileChange') {
+          const files: string[] = Array.isArray(item.changes) ? item.changes.map((c: any) => String(c?.path ?? '')).filter(Boolean) : [];
+          cb.onActivity(generation, `修改文件 ${files.length} 个`, 'apply_patch', status, truncateText(files.join(', '), DETAIL_CHARS).text);
+          if (done && status === 'completed') for (const f of files) cb.onFileTouched(generation, abs(f));
+        } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+          const name = [item.server ?? item.namespace, item.tool].filter(Boolean).join('.');
+          cb.onActivity(generation, `调用工具 ${name}`, name, status);
+        } else if (item.type === 'webSearch' && !done) {
+          cb.onActivity(generation, `联网搜索 ${truncateText(String(item.query ?? ''), 80).text}`, 'webSearch', 'started');
+        }
+        return;
+      }
+      case 'error': {
+        const info = p.error?.codexErrorInfo;
+        const msg = String(p.error?.message ?? '');
+        if (p.willRetry !== true && ((typeof info === 'string' && QUOTA_ERROR_CODES.has(info)) || QUOTA_TEXT_RE.test(msg))) {
+          pendingQuota = `Codex：${typeof info === 'string' ? info : ''} ${msg}`.trim();
+        }
+        return;
+      }
+      case 'turn/completed': {
+        const turn = p.turn ?? {};
+        if (state.activeTurnId !== null && turn.id !== undefined && turn.id !== state.activeTurnId) return; // 不是当前回合
+        const finalText = agentText(turn.items) || state.turnText.trim();
+        const info = turn.error?.codexErrorInfo;
+        const msg = String(turn.error?.message ?? '');
+        state.activeTurnId = null;
+        state.turnText = '';
+        if (turn.status === 'failed' && (pendingQuota !== null || (typeof info === 'string' && QUOTA_ERROR_CODES.has(info)) || QUOTA_TEXT_RE.test(msg))) {
+          cb.onQuotaExhausted(generation, pendingQuota ?? `Codex：${typeof info === 'string' ? info : ''} ${msg}`.trim());
+        } else if (turn.status === 'failed') {
+          cb.onTurnCompleted(generation, `[Codex 回合以错误结束：${msg || 'unknown'}]${finalText ? `\n${finalText}` : ''}`);
+        } else if (turn.status === 'interrupted') {
+          cb.onTurnCompleted(generation, `[Codex 回合被打断]${finalText ? `\n${finalText}` : ''}`);
+        } else {
+          cb.onTurnCompleted(generation, finalText);
+        }
+        pendingQuota = null;
+        return;
+      }
+      default:
+        return; // thread/started、tokenUsage、rateLimits、hook/*、warning 等：忽略
+    }
+  };
+}
+
+/** 回合的最终回复：优先 phase=final_answer 的 agentMessage，否则拼接全部 agentMessage。 */
+function agentText(items: unknown): string {
+  if (!Array.isArray(items)) return '';
+  const msgs = items.filter((i: any) => i?.type === 'agentMessage' && typeof i.text === 'string') as Array<{ text: string; phase?: string }>;
+  const finals = msgs.filter((m) => m.phase === 'final_answer');
+  return (finals.length ? finals : msgs).map((m) => m.text).join('\n').trim();
+}
+
+/** thread/read({ includeTurns: true }) 的结果 → 统一历史消息。 */
+export function codexThreadToTranscript(thread: unknown): TranscriptMessage[] {
+  const out: TranscriptMessage[] = [];
+  const turns = (thread as { turns?: any[] } | null)?.turns ?? [];
+  for (const turn of turns) {
+    for (const item of turn?.items ?? []) {
+      switch (item?.type) {
+        case 'userMessage': {
+          const text = (Array.isArray(item.content) ? item.content : []).filter((c: any) => c?.type === 'text').map((c: any) => c.text).join('');
+          out.push({ role: 'user', blocks: [{ type: 'text', text }] });
+          break;
+        }
+        case 'agentMessage':
+          out.push({ role: 'assistant', blocks: [{ type: 'text', text: String(item.text ?? '') }] });
+          break;
+        case 'reasoning': {
+          const text = [...(item.summary ?? []), ...(item.content ?? [])].map((s: any) => (typeof s === 'string' ? s : (s?.text ?? ''))).join('\n');
+          out.push({ role: 'assistant', blocks: [{ type: 'thinking', text }] });
+          break;
+        }
+        case 'commandExecution':
+          out.push({ role: 'assistant', blocks: toolBlocks('shell', String(item.command ?? ''), String(item.aggregatedOutput ?? ''), item.exitCode !== 0 && item.exitCode != null) });
+          break;
+        case 'fileChange':
+          out.push({ role: 'assistant', blocks: toolBlocks('apply_patch', (item.changes ?? []).map((c: any) => c?.path).join(', '), String(item.status ?? ''), item.status === 'failed') });
+          break;
+        default:
+          if (item?.type) out.push({ role: 'assistant', blocks: [{ type: 'other', detail: String(item.type) }] });
+      }
+    }
+  }
+  return out;
+}
+
+function toolBlocks(toolName: string, input: string, output: string, isError: boolean): TranscriptBlock[] {
+  return [
+    { type: 'tool_use', toolName, detail: truncateText(input, DETAIL_CHARS).text },
+    { type: 'tool_result', toolName, isError, detail: truncateText(output, DETAIL_CHARS).text },
+  ];
+}
+
+// ───────────────────────────── 进程胶水 ─────────────────────────────
+
+interface CodexProcess {
+  guarded: GuardedProcess;
+  peer: JsonRpcPeer;
+  closed: Promise<void>;
+  stderrTail: () => string;
+}
+
+function spawnCodex(cwd: string, profileDir: string | undefined, onNotification: (m: string, p: unknown) => void, onExit: (code: number | null, extra?: string) => void): CodexProcess {
+  const home = codexHome(profileDir);
+  const guarded = spawnInJob({
+    exe: resolveRealExe('codex'),
+    args: buildCodexArgs(codexConfigHasAgenthub(home)),
+    cwd,
+    env: buildCleanChildEnv(process.env, profileDir ? { CODEX_HOME: profileDir } : undefined),
+  });
+  const child = guarded.child;
+  const peer = new JsonRpcPeer(
+    (line) => {
+      if (child.stdin!.destroyed || child.stdin!.writableEnded) throw new Error('codex 进程的 stdin 已关闭');
+      child.stdin!.write(line + '\n');
+    },
+    { jsonrpc: false, onNotification, onRequest: () => undefined }, // approvalPolicy=never：不应有审批请求，来了一律拒
+  );
+  let tail = '';
+  child.stdout!.on('data', createLineSplitter((line) => {
+    const r = safeParseJsonLine(line);
+    if (r.ok) peer.handle(r.value);
+  }));
+  child.stderr!.setEncoding('utf8').on('data', (d: string) => (tail = (tail + d).slice(-STDERR_TAIL_CHARS)));
+  child.stdin!.on('error', () => undefined);
+  let reported = false;
+  const report = (code: number | null, extra?: string): void => {
+    if (reported) return;
+    reported = true;
+    peer.failAll(new Error('codex 进程已退出'));
+    onExit(code, extra);
+  };
+  const closed = new Promise<void>((resolve) => {
+    child.once('close', (code) => {
+      report(code);
+      resolve();
+    });
+    child.once('error', (err) => {
+      report(null, `启动失败：${err.message}`);
+      resolve();
+    });
+  });
+  return { guarded, peer, closed, stderrTail: () => tail };
+}
+
+async function initialize(peer: JsonRpcPeer): Promise<void> {
+  await peer.request('initialize', { clientInfo: { name: 'agenthub', version: '0.1.0' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
+  peer.notify('initialized');
+}
+
+export class CodexAdapter implements HarnessAdapter {
+  public readonly harness = 'codex' as const;
+  public readonly supportsMultiProfile = true;
+
+  public async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks): Promise<RunningSessionHandle> {
+    const state: CodexTurnState = { activeTurnId: null, turnText: '' };
+    const onEvent = createCodexEventHandler(generation, cb, opts.cwd, state);
+    let expectedExit = false;
+    let handshakeError: string | undefined;
+    const proc = spawnCodex(opts.cwd, opts.profileDir, onEvent, (code, extra) => {
+      const tail = [proc.stderrTail(), handshakeError, extra].filter(Boolean).join('\n').trim();
+      cb.onProcessExited(generation, code, expectedExit, tail || undefined);
+    });
+    const { peer, guarded } = proc;
+    let threadId: string | null = null;
+
+    // 握手 → 建 / 续线程（锁外异步进行；失败就强杀，交给退出回调上报）
+    const ready = (async () => {
+      await initialize(peer);
+      const params = { cwd: opts.cwd, ...THREAD_DEFAULTS, ...(opts.model ? { model: opts.model } : {}) };
+      const r = opts.resumeSessionId
+        ? await peer.request<{ thread: { id: string } }>('thread/resume', { threadId: opts.resumeSessionId, ...params }, HANDSHAKE_TIMEOUT_MS)
+        : await peer.request<{ thread: { id: string } }>('thread/start', params, HANDSHAKE_TIMEOUT_MS);
+      threadId = r.thread.id;
+      cb.onSessionReady(generation, threadId);
+    })();
+    ready.catch((err: Error) => {
+      handshakeError = `Codex 握手失败：${err.message}`;
+      void guarded.forceKillTree();
+    });
+
+    const sendTurn = async (prompt: string): Promise<void> => {
+      await ready;
+      state.turnText = ''; // 新回合从空白开始累计，不带上一回合的残留
+      const r = await peer.request<{ turn?: { id?: string } }>('turn/start', { threadId, input: [{ type: 'text', text: prompt }] }, HANDSHAKE_TIMEOUT_MS);
+      if (r.turn?.id) state.activeTurnId = r.turn.id;
+    };
+
+    const handle: RunningSessionHandle = {
+      generation,
+      get pid() {
+        return guarded.guardPid;
+      },
+      markExpectedExit() {
+        expectedExit = true;
+      },
+      sendTurn,
+      async interrupt() {
+        if (!threadId || !state.activeTurnId) return;
+        await peer.request('turn/interrupt', { threadId, turnId: state.activeTurnId }, 5000);
+      },
+      async closeGracefully() {
+        expectedExit = true;
+        // 必须先退订（openai/codex #16660：不退订会泄漏）
+        if (threadId) await peer.request('thread/unsubscribe', { threadId }, 3000).catch(() => undefined);
+        guarded.child.stdin!.end();
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = await Promise.race([
+          proc.closed.then(() => false),
+          new Promise<boolean>((r) => (timer = setTimeout(() => r(true), GRACEFUL_CLOSE_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
+        if (timedOut) await guarded.forceKillTree();
+      },
+      forceKill: () => guarded.forceKillTree(),
+    };
+
+    sendTurn(opts.initialPrompt).catch((err: Error) => {
+      handshakeError ??= `Codex 首轮发送失败：${err.message}`; // 失败原因随退出回调一起上报，不丢
+      void guarded.forceKillTree();
+    });
+    return handle;
+  }
+
+  /** 短命 app-server：thread/read({ includeTurns: true }) 读回完整历史后关闭。 */
+  public async readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]> {
+    let exitInfo = '';
+    const proc = spawnCodex(opts.cwd, opts.profileDir, () => undefined, (code, extra) => {
+      exitInfo = `退出码 ${code ?? '无'}${extra ? `，${extra}` : ''}`;
+    });
+    try {
+      await initialize(proc.peer);
+      const r = await proc.peer.request<{ thread: unknown }>('thread/read', { threadId: opts.sessionId, includeTurns: true }, READ_HISTORY_TIMEOUT_MS);
+      return codexThreadToTranscript(r.thread);
+    } catch (err) {
+      const why = err instanceof RpcError ? err.message : (err as Error).message;
+      throw new Error(`Codex thread/read 失败：${why}${exitInfo ? `（${exitInfo}；${proc.stderrTail().trim()}）` : ''}`);
+    } finally {
+      proc.guarded.child.stdin!.end();
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([proc.closed, new Promise((r) => (timer = setTimeout(r, GRACEFUL_CLOSE_WAIT_MS)))]);
+      clearTimeout(timer); // 不留 5 秒悬挂定时器
+      await proc.guarded.forceKillTree();
+    }
+  }
+
+  /** 交互式原生接手：codex resume <threadId>，与后台一致的“全自动 + 工作区可写”策略。 */
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+    const home = codexHome(opts.profileDir);
+    return {
+      taskId: opts.taskId,
+      cwd: opts.cwd,
+      exe: resolveRealExe('codex'),
+      args: [
+        ...(codexConfigHasAgenthub(home) ? ['-c', 'mcp_servers.agenthub.enabled=false'] : []),
+        'resume',
+        opts.sessionId,
+        '-a',
+        THREAD_DEFAULTS.approvalPolicy,
+        '-s',
+        THREAD_DEFAULTS.sandbox,
+      ],
+      envExtra: { AGENTHUB_CHILD: '1', ...(opts.profileDir ? { CODEX_HOME: opts.profileDir } : {}) },
+    };
+  }
+}

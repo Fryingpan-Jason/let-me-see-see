@@ -1,11 +1,12 @@
-// 蓝图 #17 · Layer 3：按名字把 claude / codex / agy 分发到对应适配器。
+// 蓝图 #17 · Layer 3：按名字把 claude / codex / agy 分发到对应适配器（每家一个实例，按需创建）。
 // 允许导入：./adapter.js、./claude.js、./codex.js、./agy.js。
-// S4 只接入 Claude；Codex 与 agy 适配器在 S7 落地。
 
 import type { HarnessAdapter } from './adapter.js';
+import { ClaudeAdapter } from './claude.js';
+import { CodexAdapter } from './codex.js';
+import { AgyAdapter } from './agy.js';
 
 type HarnessType = HarnessAdapter['harness'];
-import { ClaudeAdapter } from './claude.js';
 
 const adapters = new Map<HarnessType, HarnessAdapter>();
 
@@ -17,8 +18,11 @@ export function getAdapter(harness: HarnessType): HarnessAdapter {
       a = new ClaudeAdapter();
       break;
     case 'codex':
+      a = new CodexAdapter();
+      break;
     case 'agy':
-      throw new Error(`${harness} 适配器尚未实现（阶段 4 S7）`);
+      a = new AgyAdapter();
+      break;
   }
   adapters.set(harness, a);
   return a;

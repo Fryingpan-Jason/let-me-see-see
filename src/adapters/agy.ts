@@ -1,0 +1,321 @@
+// 蓝图 #16 · Layer 3：跟官方 antigravity-cli.exe 讲标准 ACP（JSON-RPC 2.0），固定入口 acp --stdio，并统一路径格式。
+// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js。
+//
+// 实测（S7，agy 1.5.25）：
+// - C7：Scoop 转发壳 agy.exe 与解析出的真身 antigravity-cli.exe 行为一致；直连真身。
+// - initialize 请求 protocolVersion 2 时服务端协商回 1、不报错——“v2 回落 v1”= 以服务端返回为准，报错才改用 1 重试。
+// - agy acp 没有 --model 参数；模型经 session/set_config_option { configId: "model" } 设置（实测生效）。
+// - session/cancel 后 session/prompt 以 stopReason "cancelled" 返回；session/load 重放历史，session/resume 静默挂载。
+// - 运行中经 job-guard 强杀后 session/resume 立即可续聊；presence/<id>.lock 没有因 ACP 会话产生或残留，也不阻塞 resume。
+
+import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import { normalizeWinPath } from '../shared/paths.js';
+import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
+import { spawnInJob, type GuardedProcess } from '../infra/job-object.js';
+import { resolveRealExe } from '../infra/win-process.js';
+import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+
+const STDERR_TAIL_CHARS = 4000;
+const GRACEFUL_CLOSE_WAIT_MS = 5000;
+const DETAIL_CHARS = 300;
+const HANDSHAKE_TIMEOUT_MS = 60_000;
+/** 一个回合（session/prompt）最长等待；看门狗另行告警，这里只防永远挂起。 */
+const PROMPT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+const READ_HISTORY_TIMEOUT_MS = 60_000;
+
+/** ACP ToolKind 里会改动文件的类别。 */
+const FILE_WRITING_KINDS = new Set(['edit', 'delete', 'move']);
+/** 拦截“假 end_turn”：服务端过载 / 限流被包装成普通回复正文（acpx #850）。 */
+const OVERLOAD_RE = /server_overloaded|overloaded|RESOURCE_EXHAUSTED|rate[ _-]?limit|\b429\b|quota exceeded|usage limit/i;
+/** 正文超过此长度就视为正常回复（避免把讨论“429”的长回答误判成额度用尽）。 */
+const OVERLOAD_MAX_CHARS = 400;
+
+export function buildAgyArgs(disableDefaultCustomizations: boolean): string[] {
+  return ['acp', '--stdio', '--dangerously-skip-permissions', ...(disableDefaultCustomizations ? ['--include-default-customizations=false'] : [])];
+}
+
+export const CLIENT_CAPABILITIES = { fs: { readTextFile: false, writeTextFile: false }, terminal: false };
+
+/** 万一仍收到权限请求（理论上 --dangerously-skip-permissions 下不会）：选第一个“允许”选项，与全自动语义一致。 */
+export function answerPermissionRequest(params: unknown): unknown {
+  const options = ((params as { options?: Array<{ optionId?: string; kind?: string }> } | null)?.options ?? []).filter((o) => o?.optionId);
+  const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always');
+  return allow ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : { outcome: { outcome: 'cancelled' } };
+}
+
+// ───────────────────────────── 事件翻译（纯逻辑，单测直接喂） ─────────────────────────────
+
+export interface AgyTurnState {
+  sessionId: string | null;
+  turnText: string;
+}
+
+/** session/update 通知 → 适配器回调（只处理本会话）。 */
+export function createAgyUpdateHandler(generation: number, cb: AdapterCallbacks, state: AgyTurnState): (method: string, params: unknown) => void {
+  return (method, raw) => {
+    if (method !== 'session/update') return;
+    const p = (raw ?? {}) as { sessionId?: string; update?: Record<string, any> };
+    if (state.sessionId !== null && p.sessionId !== state.sessionId) return;
+    const u = p.update ?? {};
+    switch (u.sessionUpdate) {
+      case 'agent_message_chunk':
+        if (u.content?.type === 'text' && typeof u.content.text === 'string') {
+          state.turnText += u.content.text;
+          cb.onTextDelta(generation, u.content.text);
+        }
+        return;
+      case 'tool_call':
+      case 'tool_call_update': {
+        const status = u.status === 'completed' ? 'completed' : u.status === 'failed' ? 'failed' : 'started';
+        const name = String(u.name ?? u.kind ?? 'tool');
+        const detail = u.rawInput !== undefined ? truncateText(JSON.stringify(u.rawInput), DETAIL_CHARS).text : undefined;
+        cb.onActivity(generation, String(u.title ?? `调用工具 ${name}`), name, status, detail);
+        if (FILE_WRITING_KINDS.has(String(u.kind)) && status !== 'failed' && Array.isArray(u.locations)) {
+          for (const loc of u.locations) if (typeof loc?.path === 'string' && loc.path !== '') cb.onFileTouched(generation, normalizeWinPath(loc.path));
+        }
+        return;
+      }
+      default:
+        return; // agent_thought_chunk、usage_update、available_commands_update、config_option_update 等：忽略
+    }
+  };
+}
+
+/** session/prompt 返回（或报错）后决定上报回合结束还是额度用尽。 */
+export function settleAgyTurn(generation: number, cb: AdapterCallbacks, state: AgyTurnState, outcome: { stopReason?: string } | Error): void {
+  const text = state.turnText.trim();
+  state.turnText = '';
+  if (outcome instanceof Error) {
+    if (OVERLOAD_RE.test(outcome.message)) cb.onQuotaExhausted(generation, `agy：${outcome.message}`);
+    else cb.onTurnCompleted(generation, `[agy 回合以错误结束：${outcome.message}]${text ? `\n${text}` : ''}`);
+    return;
+  }
+  const stop = outcome.stopReason ?? 'end_turn';
+  if (stop === 'end_turn' && text.length > 0 && text.length <= OVERLOAD_MAX_CHARS && OVERLOAD_RE.test(text)) {
+    cb.onQuotaExhausted(generation, `agy：${text}`); // 假 end_turn：正文其实是过载 / 限流报错
+  } else if (stop === 'cancelled') {
+    cb.onTurnCompleted(generation, `[agy 回合被取消]${text ? `\n${text}` : ''}`);
+  } else if (stop !== 'end_turn') {
+    cb.onTurnCompleted(generation, `[agy 回合结束：${stop}]${text ? `\n${text}` : ''}`);
+  } else {
+    cb.onTurnCompleted(generation, text);
+  }
+}
+
+/** session/load 重放的 session/update 序列 → 统一历史消息（同一角色的连续 chunk 合并成一条）。 */
+export function acpReplayToTranscript(updates: Array<Record<string, any>>): TranscriptMessage[] {
+  const out: TranscriptMessage[] = [];
+  const push = (role: 'user' | 'assistant', block: TranscriptBlock): void => {
+    const last = out.at(-1);
+    const lastBlock = last?.blocks.at(-1);
+    if (last && last.role === role && lastBlock && lastBlock.type === block.type && (block.type === 'text' || block.type === 'thinking')) {
+      (lastBlock as { text: string }).text += (block as { text: string }).text;
+      return;
+    }
+    if (last && last.role === role && block.type !== 'text') {
+      last.blocks.push(block);
+      return;
+    }
+    out.push({ role, blocks: [block] });
+  };
+  for (const u of updates) {
+    const text = u.content?.type === 'text' ? String(u.content.text ?? '') : '';
+    switch (u.sessionUpdate) {
+      case 'user_message_chunk':
+        push('user', { type: 'text', text });
+        break;
+      case 'agent_message_chunk':
+        push('assistant', { type: 'text', text });
+        break;
+      case 'agent_thought_chunk':
+        push('assistant', { type: 'thinking', text });
+        break;
+      case 'tool_call':
+        push('assistant', { type: 'tool_use', toolName: String(u.name ?? u.kind ?? 'tool'), detail: truncateText(String(u.title ?? ''), DETAIL_CHARS).text });
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+// ───────────────────────────── 进程胶水 ─────────────────────────────
+
+interface AgyProcess {
+  guarded: GuardedProcess;
+  peer: JsonRpcPeer;
+  closed: Promise<void>;
+  stderrTail: () => string;
+}
+
+function spawnAgy(cwd: string, disableCustom: boolean, onNotification: (m: string, p: unknown) => void, onExit: (code: number | null, extra?: string) => void): AgyProcess {
+  const guarded = spawnInJob({ exe: resolveRealExe('agy'), args: buildAgyArgs(disableCustom), cwd, env: buildCleanChildEnv(process.env) });
+  const child = guarded.child;
+  const peer = new JsonRpcPeer(
+    (line) => {
+      if (child.stdin!.destroyed || child.stdin!.writableEnded) throw new Error('agy 进程的 stdin 已关闭');
+      child.stdin!.write(line + '\n');
+    },
+    { jsonrpc: true, onNotification, onRequest: (method, params) => (method === 'session/request_permission' ? answerPermissionRequest(params) : undefined) },
+  );
+  let tail = '';
+  child.stdout!.on('data', createLineSplitter((line) => {
+    const r = safeParseJsonLine(line);
+    if (r.ok) peer.handle(r.value);
+  }));
+  child.stderr!.setEncoding('utf8').on('data', (d: string) => (tail = (tail + d).slice(-STDERR_TAIL_CHARS)));
+  child.stdin!.on('error', () => undefined);
+  let reported = false;
+  const report = (code: number | null, extra?: string): void => {
+    if (reported) return;
+    reported = true;
+    peer.failAll(new Error('agy 进程已退出'));
+    onExit(code, extra);
+  };
+  const closed = new Promise<void>((resolve) => {
+    child.once('close', (code) => {
+      report(code);
+      resolve();
+    });
+    child.once('error', (err) => {
+      report(null, `启动失败：${err.message}`);
+      resolve();
+    });
+  });
+  return { guarded, peer, closed, stderrTail: () => tail };
+}
+
+/** ACP 握手：先请求 v2（preview），服务端协商降级或报错时用 v1 重试。返回协商出的版本。 */
+export async function initializeAcp(peer: JsonRpcPeer): Promise<number> {
+  try {
+    const r = await peer.request<{ protocolVersion?: number }>('initialize', { protocolVersion: 2, clientCapabilities: CLIENT_CAPABILITIES }, HANDSHAKE_TIMEOUT_MS);
+    return r.protocolVersion ?? 1;
+  } catch (err) {
+    if (!(err instanceof RpcError)) throw err;
+    const r = await peer.request<{ protocolVersion?: number }>('initialize', { protocolVersion: 1, clientCapabilities: CLIENT_CAPABILITIES }, HANDSHAKE_TIMEOUT_MS);
+    return r.protocolVersion ?? 1;
+  }
+}
+
+async function closeProc(proc: AgyProcess): Promise<void> {
+  proc.guarded.child.stdin!.end();
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = await Promise.race([proc.closed.then(() => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), GRACEFUL_CLOSE_WAIT_MS)))]);
+  clearTimeout(timer);
+  if (timedOut) await proc.guarded.forceKillTree();
+}
+
+export class AgyAdapter implements HarnessAdapter {
+  public readonly harness = 'agy' as const;
+  public readonly supportsMultiProfile = false; // agy 为单登录态（decisions 第 22 行）
+
+  public async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks): Promise<RunningSessionHandle> {
+    const state: AgyTurnState = { sessionId: null, turnText: '' };
+    const onUpdate = createAgyUpdateHandler(generation, cb, state);
+    let expectedExit = false;
+    let handshakeError: string | undefined;
+    const proc = spawnAgy(opts.cwd, opts.agyDisableDefaultCustomizations === true, onUpdate, (code, extra) => {
+      const tail = [proc.stderrTail(), handshakeError, extra].filter(Boolean).join('\n').trim();
+      cb.onProcessExited(generation, code, expectedExit, tail || undefined);
+    });
+    const { peer, guarded } = proc;
+
+    const ready = (async () => {
+      await initializeAcp(peer);
+      if (opts.resumeSessionId) {
+        await peer.request('session/resume', { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS);
+        state.sessionId = opts.resumeSessionId;
+      } else {
+        const r = await peer.request<{ sessionId: string }>('session/new', { cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS);
+        state.sessionId = r.sessionId;
+      }
+      if (opts.model) {
+        // agy acp 没有 --model 参数：经 session/set_config_option 设置；失败只告知，不中断会话
+        await peer
+          .request('session/set_config_option', { sessionId: state.sessionId, configId: 'model', value: opts.model }, HANDSHAKE_TIMEOUT_MS)
+          .catch((e: Error) => cb.onActivity(generation, `设置模型 ${opts.model} 失败：${e.message}`, 'set_model', 'failed'));
+      }
+      cb.onSessionReady(generation, state.sessionId!);
+    })();
+    ready.catch((err: Error) => {
+      handshakeError = `agy 握手失败：${err.message}`;
+      void guarded.forceKillTree();
+    });
+
+    // session/prompt 的响应就是回合结束；不 await 它，回合结束经 settleAgyTurn 上报
+    const sendTurn = async (prompt: string): Promise<void> => {
+      await ready;
+      state.turnText = '';
+      peer
+        .request<{ stopReason?: string }>('session/prompt', { sessionId: state.sessionId, prompt: [{ type: 'text', text: prompt }] }, PROMPT_TIMEOUT_MS)
+        .then(
+          (r) => settleAgyTurn(generation, cb, state, r ?? {}),
+          (err: Error) => {
+            if (err instanceof RpcError) {
+              settleAgyTurn(generation, cb, state, err);
+            } else if (!expectedExit) {
+              // stdin 已断 / 回合超时：确保进程一定退出，由 onProcessExited 正常上报 turn_failed，绝不静默卡住
+              void guarded.forceKillTree();
+            }
+          },
+        );
+    };
+
+    const handle: RunningSessionHandle = {
+      generation,
+      get pid() {
+        return guarded.guardPid;
+      },
+      markExpectedExit() {
+        expectedExit = true;
+      },
+      sendTurn,
+      async interrupt() {
+        if (state.sessionId) peer.notify('session/cancel', { sessionId: state.sessionId });
+      },
+      async closeGracefully() {
+        expectedExit = true;
+        await closeProc(proc);
+      },
+      forceKill: () => guarded.forceKillTree(),
+    };
+
+    sendTurn(opts.initialPrompt).catch(() => void guarded.forceKillTree());
+    return handle;
+  }
+
+  /** 短命 acp：session/load 重放历史后关闭。 */
+  public async readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]> {
+    const updates: Array<Record<string, any>> = [];
+    const proc = spawnAgy(
+      opts.cwd,
+      false,
+      (method, params) => {
+        const p = params as { sessionId?: string; update?: Record<string, any> } | null;
+        if (method === 'session/update' && p?.sessionId === opts.sessionId && p.update) updates.push(p.update);
+      },
+      () => undefined,
+    );
+    try {
+      await initializeAcp(proc.peer);
+      await proc.peer.request('session/load', { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers: [] }, READ_HISTORY_TIMEOUT_MS);
+      return acpReplayToTranscript(updates);
+    } catch (err) {
+      throw new Error(`agy session/load 失败：${(err as Error).message}${proc.stderrTail() ? `（${proc.stderrTail().trim()}）` : ''}`);
+    } finally {
+      await closeProc(proc);
+    }
+  }
+
+  /** 交互式原生接手：agy --resume <sessionId> --dangerously-skip-permissions（实测 agy --help）。 */
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+    return {
+      taskId: opts.taskId,
+      cwd: opts.cwd,
+      exe: resolveRealExe('agy'),
+      args: ['--resume', opts.sessionId, '--dangerously-skip-permissions'],
+      envExtra: { AGENTHUB_CHILD: '1' },
+    };
+  }
+}
