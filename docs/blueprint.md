@@ -1,6 +1,6 @@
 # AgentHub 完整架构伪代码蓝图（阶段 3 编码前防屎山闸门）
 
-状态：v3 终稿（已落齐 Claude 阶段 3 v2 全部 2 条 P0、11 条 P1 及细节修正，待 Aaron 逐文件通读签字）· 修订 2026-12-06  
+状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7 实操与实测修正，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-06  
 配套文档：[design.md](./design.md)、[requirements.md](./requirements.md)
 
 > **阅读与编码硬规则（防屎山 4 条红线）**：
@@ -119,8 +119,12 @@
     // 3. macOS 默认: ~/Library/Application Support/AgentHub
     // 4. Linux 默认: $XDG_DATA_HOME/agenthub 或 ~/.local/share/agenthub
 
+  export function resolveDataFiles(dataDir: string): DataFiles
+    // 一次性返回 config/registry/events/eventsMeta/runtime/daemonLog 完整路径（供 Store 层保持白名单不含 node:path）
+
+  export class ValidationError extends Error // 定义在本文件供上层使用（因本文件白名单不含 types.ts）
   export function normalizeTaskId(raw: string): string
-    // 兼容 "#1" 与 "1"，去掉前导 "#" 后校验纯正整数字符串，非法抛 ValidationError
+    // 兼容 "#1" 与 "1"，去掉前导 "#" 后校验无前导零纯正整数字符串（最长 15 位），非法抛 ValidationError
   ```
 - **TODO**：
   - [ ] 使用 `node:test` 覆盖 `normalizeWinPath`、`normalizeTaskId`、`resolveDataDir` 单测。
@@ -134,8 +138,12 @@
   export function safeParseJsonLine(line: string): { ok: true; value: unknown } | { ok: false; raw: string }
     // 防 Claude #49640 rate_limit_event 切碎 NDJSON 导致整条流崩溃
   export function truncateText(text: string, maxChars: number): { text: string; truncated: boolean }
+  export const STRIPPED_CHILD_ENV_KEYS: readonly string[] // ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN / OPENAI_API_KEY / CODEX_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY
   export function buildCleanChildEnv(baseEnv: NodeJS.ProcessEnv, extra?: Record<string, string>): NodeJS.ProcessEnv
-    // 基于副本构造（绝不修改 process.env！）：删除残留 API Key 变量，强制设 AGENTHUB_CHILD="1" 并合并 extra
+    // 基于副本构造（绝不修改 process.env！）：按名字不分大小写删除 STRIPPED_CHILD_ENV_KEYS，合并 extra，最后强制设 AGENTHUB_CHILD="1"
+  export class RpcError extends Error
+  export class JsonRpcPeer
+    // 传输无关的 JSONL 请求/响应配对器（jsonrpc:false 供 Codex app-server，jsonrpc:true 供 agy ACP；零导入）
   export function escapeWinMsvcArg(arg: string): string
     // 仅作 TS 侧基准对照与测试参考；C 侧 job-guard.c 的真实转义通过 job-guard + 打印 argv 的小 exe 做端到端测试
   ```
@@ -163,11 +171,17 @@
     // open('a') -> write(line + '\n') -> fh.sync() -> fh.close()
 
   // 公开自带排队的单文件便利函数
+  export function fileQueueKey(filePath: string): string // 绝对化；Windows 下统一小写防同一文件出现两条队列
   export async function writeFileAtomic(filePath: string, content: string): Promise<void>
-    // enqueueFileOp(filePath, () => writeFileAtomicUnqueued(filePath, content))
+    // enqueueFileOp(fileQueueKey(filePath), () => writeFileAtomicUnqueued(filePath, content))
   export async function appendJsonLineSerialized(filePath: string, obj: unknown): Promise<void>
-    // enqueueFileOp(filePath, () => appendLineUnqueued(filePath, JSON.stringify(obj)))
+    // enqueueFileOp(fileQueueKey(filePath), () => appendLineUnqueued(filePath, JSON.stringify(obj)))
+  export async function removeFile(filePath: string): Promise<void>
+    // enqueueFileOp(fileQueueKey(filePath), () => fs.rm(filePath, { force: true }))（供 runtime-file.clearRuntimeInfo 使用）
+  export async function readTextOrNull(filePath: string): Promise<string | null>
+    // UTF-8 读取并去 BOM，文件不存在返回 null（供 EventStore 读 events.jsonl，保持白名单不含 node:fs）
   export async function readJsonOrDefault<T>(filePath: string, fallback: T): Promise<T>
+    // 文件不存在返回 fallback；JSON 损坏抛错不静默回落（防下次写盘覆盖损坏前数据）
   ```
 - **TODO**：
   - [ ] 用 `node:test` 压测并发写同一文件与 `"events"` 队列下 `append + prune` 交错执行零丢失、零自锁。
@@ -207,24 +221,28 @@
 
 ### 7. `native/job-guard.c` & `src/infra/job-object.ts`
 - **大白话**：Windows 专属小看门人，干两件事：① 把每个后台子代理关进独立“进程笼子”，崩了或强杀时连带清光孙子进程；② 帮 `agenthub start` 尝试跳出主控的笼子独立运行。
-- **允许导入（TS）**：`node:child_process`、`node:path`、`node:fs`。
+- **允许导入（TS）**：`node:child_process`、`node:path`、`node:fs`、`node:url`（用于 `fileURLToPath(import.meta.url)` 可靠定位 `bin/job-guard.exe`）。
 - **关键安全细节（`native/job-guard.c`）**：
+  - 自身出错约定：向 `stderr` 输出 `job-guard: ...` 并以固定退出码 **`125`** 退出。
   - 模式一：`job-guard.exe --parent-pid <pid> -- <real.exe> [args...]`：
-    1. `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, parentPid)` → `GetProcessTimes` 自检 **`parentCreationTime < selfCreationTime`**（防 PID 复用，无需外部传时间戳）；
-    2. `CreateJobObjectW(NULL, NULL)`（**不可继承**，避免子进程继承句柄导致 `KILL_ON_JOB_CLOSE` 永不触发）；目标进程用 `STARTF_USESTDHANDLES` + `bInheritHandles = TRUE` 透传 stdio 管道；
+    1. `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, parentPid)` → `GetProcessTimes` 自检 **`parentCreationTime < selfCreationTime`** 且父进程仍在运行（防 PID 复用，无需外部传时间戳）；
+    2. `CreateJobObjectW(NULL, NULL)`（**不可继承**，并附加 `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` 禁弹崩溃框）；目标进程通过 `STARTF_USESTDHANDLES` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单仅继承三个 stdio 句柄；
     3. 仅允许启动真实 `.exe`（拒绝 `.cmd`/`.bat`），C 侧严格 MSVC 转义命令行；`CREATE_SUSPENDED | CREATE_NO_WINDOW` → `AssignProcessToJobObject` → `ResumeThread`；
-    4. 主线程 `WaitForSingleObject(pi.hProcess, INFINITE)` 取目标进程退出码并以该退出码退出；监控线程等待父 Daemon 退出即 `ExitProcess(1)` 销毁整棵树。
+    4. 主线程 `WaitForSingleObject(pi.hProcess, INFINITE)` 取目标进程退出码，先 `TerminateJobObject` 清掉残余子孙，再以目标退出码退出；监控线程等待父 Daemon 退出即 `TerminateJobObject` 并 `ExitProcess(1)` 销毁整棵树。
   - 模式二：`job-guard.exe --detach-launch -- <node.exe> <daemon_entry.js>`：
-    1. 目标进程 stdin/stdout/stderr 全部重定向到 `NUL`（Daemon 日志落盘至数据目录 `daemon.log`，禁止 `console` 输出）；
+    1. 目标进程 stdin/stdout/stderr 全部重定向到 `NUL`（仅放行白名单中的两个 `NUL` 句柄；Daemon 日志落盘至数据目录 `daemon.log`，禁止 `console` 输出）；
     2. 先尝试 `CreateProcessW` 带 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`；
     3. 若报 `ERROR_ACCESS_DENIED`（父 Job 禁止脱离），去掉 `CREATE_BREAKAWAY_FROM_JOB` 重试并打印 `DETACH_FALLBACK=1`；输出 `CHILD_PID=<pid>` 后立刻退出。
 - **TS 方法签名（`src/infra/job-object.ts`）**：
   ```ts
+  export const JOB_GUARD_ERROR_EXIT_CODE = 125;
+
   export interface SpawnInJobOpts {
     exe: string;               // 必须是真实 .exe 绝对路径
     args: string[];
     cwd: string;
     env: NodeJS.ProcessEnv;
+    jobGuardExe?: string;      // 仅测试覆写；生产省略取 defaultJobGuardPath()
   }
 
   export interface GuardedProcess {
@@ -233,6 +251,8 @@
     forceKillTree(): Promise<void>;        // 终止 job-guard.exe -> OS 关闭 Job -> 销毁整棵目标进程树
   }
 
+  export function defaultJobGuardPath(): string
+  export function assertRealExe(exe: string, what?: string): void
   export function spawnInJob(opts: SpawnInJobOpts): GuardedProcess
   ```
 - **TODO**：
@@ -243,24 +263,35 @@
 - **允许导入**：`node:child_process`、`node:fs`、`node:path`、`../shared/types.js`。
 - **方法签名与伪代码**：
   ```ts
+  export function unwrapScoopShim(exePath: string): string
+    // 若旁边存在同名 .shim 文件，解析 path = ... 指向的真实 .exe（拒 .cmd/.bat），防 Scoop 转发壳多一层进程
+
   export function resolveRealExe(harness: HarnessType): string
     // claude -> PATH 或 %USERPROFILE%\.local\bin\claude.exe
-    // agy    -> PATH 中 agy.exe / antigravity-cli.exe
+    // agy    -> 查 PATH 后经 unwrapScoopShim 解析出真实 antigravity-cli.exe（避免多夹一层转发壳）
     // codex  -> 直接定位 Scoop Node 全局包内的原生 codex.exe（绝不返回 .cmd/.ps1）
+    // （同样在 launchAttachTerminal 中若 wt.exe 为 Scoop shim，经 unwrapScoopShim 解析真身）
+
+  export function resolveInstallLayout(entryJs?: string): InstallLayout
+    // 由任一编译入口（dist/<层>/<文件>.js）反推仓库根、bin/job-guard.exe、dist/daemon/main.js、dist/web 等路径（CLI/Daemon 无需导入 node:path）
 
   export function spawnDetachedDaemonViaGuard(jobGuardExe: string, nodeExe: string, daemonEntryJs: string):
     Promise<{ pid: number; breakawaySucceeded: boolean }>
     // 调 job-guard.exe --detach-launch -- nodeExe daemonEntryJs，解析 CHILD_PID 与 DETACH_FALLBACK
 
-  export function launchAttachTerminal(nodeExe: string, cliEntryJs: string, taskId: string): void
+  export function launchAttachTerminal(nodeExe: string, cliEntryJs: string, taskId: string): AttachLaunchMode
     // 命令行只放安装路径与纯数字 taskId（不传 cwd、绝不走 agenthub.cmd 或 cmd.exe /c start，防 & / % / ; 注入）：
-    // 1. 优先 wt.exe: spawn('wt.exe', ['--', nodeExe, cliEntryJs, 'attach', taskId], { detached: true, stdio: 'ignore' }).unref()
-    // 2. 兜底（无 wt）: spawn(nodeExe, [cliEntryJs, 'attach', taskId], { detached: true, windowsHide: false, stdio: 'ignore' }).unref()
+    // C5 实测（2026-12-06）：
+    // 1. 优先 wt.exe（经 unwrapScoopShim 解真身）: spawn(wt, ['--', nodeExe, cliEntryJs, 'attach', taskId], { detached: true, stdio: 'ignore' }).unref()
+    //    注意：wt 会把 ';' 当子命令分隔符（即使在 '--' 后），任一参数含 ';' 时改走兜底；
+    // 2. 兜底（无 wt 或参数含 ';'）: spawn(nodeExe, [cliEntryJs, 'attach', taskId], { windowsHide: false, stdio: 'ignore' }).unref()（不带 detached，因 detached:true 会给子进程 DETACHED_PROCESS 导致无控制台 EBADF；Daemon 自身无控制台时 Windows 会为其分配新控制台，attach 侧经 openConsoleStdio 重开 CONIN$/CONOUT$ 交给原生 CLI）
     // cwd 由 attach 从 attach-spec 获取，在启动原生 CLI 时设置；绝不绑定 Daemon 的 Job Object
-    // （阶段 4 同步评估 DETACH_FALLBACK 场景下是否让接手终端也经 job-guard --detach-launch + CREATE_NEW_CONSOLE 脱离）
+
+  export function openConsoleStdio(stdinIsTTY: boolean, stdoutIsTTY: boolean): 'inherit' | [number, number, number]
+    // 兜底路径下 attach 重开本进程控制台 CONIN$/CONOUT$ 交给原生 CLI；无控制台时退回 'inherit'
 
   export function openUrlInBrowser(url: string): void
-    // 使用 explorer.exe <url>（或 Win32 ShellExecute），绝不使用 cmd /c start
+    // 使用 %SystemRoot%\explorer.exe <url>（仅放行 http://127.0.0.1:<port>/ 与 http://localhost:<port>/），绝不使用 cmd /c start
   ```
 - **TODO**：
   - [ ] 阶段 4 实测 Scoop Node 下 `@openai/codex@0.174.0` 原生 `.exe` 的精确路径查找逻辑。
@@ -298,7 +329,7 @@
     private waiters = new Set<() => void>();
 
     public async load(): Promise<void>
-      // 读 events-meta.json(highWaterSeq, minRetainedSeq) + events.jsonl（跳过末尾残缺半行）
+      // 读 events-meta.json(highWaterSeq, minRetainedSeq) + events.jsonl（跳过末尾残缺半行、乱序坏行与低于 minRetainedSeq 的旧行；若有异常立即重写干净文件自愈）
       // globalSeq = Math.max(maxSeqInFile, meta.highWaterSeq)
       // minRetainedSeq = Math.max(meta.minRetainedSeq, firstSeqInFile ?? (globalSeq + 1))
 
@@ -306,15 +337,15 @@
       // 在 enqueueFileOp(EVENTS_QUEUE_KEY, async () => { ... }) 内仅调用 *Unqueued 函数（零嵌套自锁）：
       // 1. seq = ++globalSeq; 构造完整 HubEvent
       // 2. appendLineUnqueued(eventsPath, JSON.stringify(ev))（正常追加只写 jsonl，省一次 fsync+rename）
-      // 3. 若超过全局 maxTotalEvents 或 retentionDays：
-      //    a) 计算裁剪后的 kept[] 与新 newMinSeq = kept[0]?.seq ?? (globalSeq + 1)
+      // 3. 若超过全局 maxTotalEvents + slack（slack = max(50, 10%)）或最旧一条超 retentionDays：
+      //    a) 计算裁剪后的 kept[]（裁回 maxTotalEvents）与新 newMinSeq = kept[0]?.seq ?? (globalSeq + 1)
       //    b) 【先写 meta】writeFileAtomicUnqueued(metaPath, { highWaterSeq: globalSeq, minRetainedSeq: newMinSeq })
       //    c) 【再重写 jsonl】writeFileAtomicUnqueued(eventsPath, keptLines)
       // 4. 【确认落盘完成后】更新内存并唤醒全部 waiters
 
-    public query(params: { ownerToken?: string; taskIds?: string[]; afterSeq: number }): QueryResult
-      // afterSeq > 0 && afterSeq < minRetainedSeq -> { status: 'cursor_expired', latestSeq: globalSeq }
-      // 否则返回过滤后的 seq > afterSeq 事件（永不删除）
+    public query(params: { ownerToken?: string; taskIds?: string[]; afterSeq: number; limit?: number }): QueryResult
+      // afterSeq > globalSeq || (afterSeq > 0 && afterSeq + 1 < minRetainedSeq) -> { status: 'cursor_expired', latestSeq: globalSeq }
+      // 否则返回过滤后的 seq > afterSeq 事件（默认 limit=100，带 hasMore 与 lastSeq；永不删除）
 
     public async waitForEvents(params: {
       ownerToken?: string; taskIds?: string[]; afterSeq: number; timeoutSec: number; signal?: AbortSignal;
@@ -377,26 +408,34 @@
 ### 14. `src/adapters/claude.ts`
 - **大白话**：跟官方 `claude.exe` 讲 `stream-json`，以及用官方 SDK 读回你在原生终端里聊出来的结论。
 - **允许导入**：`./adapter.js`、`../shared/*`、`../infra/job-object.js`、`../infra/win-process.js`、`@anthropic-ai/claude-agent-sdk`、`node:crypto`、`node:child_process`。
-- **关键约束**：
-  - 参数数组直接传 `['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']`（不包 POSIX 单引号）；prompt 只走 stdin NDJSON；
+- **关键约束（含 S4 实测与实现约定）**：
+  - 参数数组直接传 `['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']`（不包 POSIX 单引号）；prompt 只走 stdin NDJSON；C3 实测已确认经 `job-guard` 管道输出逐块实时到达（297 块、中位间隔 50ms），无 Windows 块缓冲卡顿；
+  - 导出纯逻辑辅助函数 `createClaudeStreamParser`、`buildClaudeArgs`、`toTranscriptMessage` 供单元测试覆盖；
+  - `session_id` 以收到官方 `system:init` 上报为准才写入任务卡片并转 `working`；
+  - 额度用尽主信号为 `rate_limit_event.rate_limit_info.status === 'rejected'`，兜底仅在 `result.is_error` 文本命中限流/过载/429/quota 或结果命中 `usage limit reached` 时触发（正常回复含 `"429"` 不误判）；非额度类 `result.is_error` 按 `onTurnCompleted` 上报并在正文前加 `[Claude 回合以错误结束：...]` 交主控判断（`turn_failed` 专留进程崩溃）；
+  - `onFileTouched` 仅统计写文件工具（`Write`/`Edit`/`MultiEdit`/`NotebookEdit`），排除只读工具（如 `Read`）；
+  - `buildAttachSpec` 交互接手参数为 `['--dangerously-skip-permissions', '--resume', sessionId]`；
   - `readHistory`：**绝不修改 `process.env`**——默认 profile 直接调 `getSessionMessages(sessionId, { dir: cwd })`；未来有独立 `profileDir` 时拉起短命 `node` 子进程并仅在该子进程 `env` 设 `CLAUDE_CONFIG_DIR`。
 
 ### 15. `src/adapters/codex.ts`
 - **大白话**：跟官方真实 `codex.exe` 讲 `app-server --stdio`（不带 `"jsonrpc":"2.0"`），关前先退订防漏内存。
 - **允许导入**：`./adapter.js`、`../shared/*`、`../infra/job-object.js`、`../infra/win-process.js`、`node:fs`、`node:path`、`node:os`。
-- **关键约束**：
-  - 仅在 `~/.codex/config.toml`（或对应 `CODEX_HOME/config.toml`）已存在 `agenthub` 配置项时加 `-c mcp_servers.agenthub.enabled=false`（阶段 4 实测无条目兼容性）；
-  - `closeGracefully()` 先发 `thread/unsubscribe` 再退出；prompt 只走 `turn/start` JSONL。
+- **关键约束（含 S7 实测修正）**：
+  - 严格匹配 `~/.codex/config.toml`（或 `CODEX_HOME/config.toml`）中的 `[mcp_servers.agenthub]` 小节（含引号及子表），**仅存在时**加 `-c mcp_servers.agenthub.enabled=false`（C2 实测无条目时传参直接 `invalid transport` 退出 1；绝不泛搜 `"agenthub"`）；
+  - `thread/start` / `thread/resume` 请求参数为 `approvalPolicy: "never"`, `sandbox: "workspace-write"`（kebab-case，响应才是 `workspaceWrite`）；`closeGracefully()` 先发 `thread/unsubscribe` 再退出；prompt 只走 `turn/start` JSONL；
+  - `buildAttachSpec` 使用 `resume <threadId> -a never -s workspace-write`（注入 `AGENTHUB_CHILD=1` 与可选 `CODEX_HOME`）。
 
 ### 16. `src/adapters/agy.ts`
-- **大白话**：跟官方 `agy.exe` 讲标准 ACP 协议，固定入口 `agy acp --stdio`，并统一路径格式。
+- **大白话**：跟官方 `antigravity-cli.exe` 讲标准 ACP 协议，固定入口 `acp --stdio`，并统一路径格式。
 - **允许导入**：`./adapter.js`、`../shared/*`、`../infra/job-object.js`、`../infra/win-process.js`。
-- **关键约束**：
-  - `initialize` 支持 ACP v2 preview 失败自动回落 v1；
-  - `tool_call` / `tool_call_update` 路径均经 `normalizeWinPath`；拦截 `server_overloaded` 假 `end_turn`。
+- **关键约束（含 S7 实测修正）**：
+  - `initializeAcp` 请求 v2，以服务端协商返回的版本为准（实测服务端直接回 1 不报错），仅遇 `RpcError` 时用 v1 重试；
+  - `agy acp` 无 `--model` 参数，改为建好会话后发 `session/set_config_option({ configId: "model", value })`（失败只报活动不中断会话）；
+  - `tool_call` / `tool_call_update` 路径均经 `normalizeWinPath`，仅 `edit`/`delete`/`move` 记 `onFileTouched`；拦截 ≤400 字且命中过载/限流关键词的“假 `end_turn`”转报 `onQuotaExhausted`；
+  - `buildAttachSpec` 使用 `--resume <sessionId> --dangerously-skip-permissions`（注入 `AGENTHUB_CHILD=1`；`supportsMultiProfile = false`）。
 
 ### 17. `src/adapters/index.ts`
-- **大白话**：按名字把 `claude`/`codex`/`agy` 分发到对应适配器。
+- **大白话**：按名字把 `claude`/`codex`/`agy` 分发到对应适配器（`HarnessType` 由 `HarnessAdapter['harness']` 推导，白名单无需导入 `shared/types`）。
 - **允许导入**：`./adapter.js`、`./claude.js`、`./codex.js`、`./agy.js`。
 
 ---
@@ -420,7 +459,10 @@
     action: StateAction,
     ctx: { hasSessionId: boolean; detachMode: boolean }
   ): { ok: true; nextState: TaskState } | { ok: false; reason: string }
-    // 纯表驱动查表，100% 与 requirements.md §4 许可矩阵一致
+    // 纯表驱动查表，100% 与 requirements.md §4 许可矩阵一致：
+    // - detach_start：working / idle / paused_round_limit / quota_exhausted -> handing_off（弹原生 CLI）；takeover_done -> detached（刚关窗不重复弹窗）
+    // - starting + cancel：有 sessionId -> idle，无 sessionId -> failed（保证 failed 严格仅表示无会话）
+    // - daemon_stop：working -> idle，starting 有会话 -> idle / 无会话 -> failed，handing_off 按重启恢复，takeover 及静态态保持不变
   ```
 - **TODO**：
   - [ ] 用 `node:test` 遍历全部 `(TaskState × StateAction)` 组合做穷举测试。
@@ -461,15 +503,25 @@
     // 定时器工厂：创建时捕获 { generation, handoffEpoch }，触发进锁后先校验一致，不一致直接丢弃
     private scheduleGuardedTimer(taskId: string, delayMs: number, expected: { generation: number; handoffEpoch: number }, fn: () => Promise<void>): NodeJS.Timeout
 
+    public setUiBroadcast(fn: (msg: UiStreamMessage) => void): void  // 由 L5 注入
+    public async drain(): Promise<void>                              // 等待全部进行中的任务锁排空（供测试与停机）
+    public clearAllTimers(): void                                    // 清除全部活跃任务定时器（供测试与停机）
+
+    // owner_token 由全局 Web Crypto `crypto.randomUUID()` 生成（格式 `own_<32hex>`，无需导入 node:crypto）；
+    // 外部传入的 owner_token 须满足 /^[A-Za-z0-9_.-]{1,128}$/；
+    // cancel 运行中回合时发 interrupt + closeGracefully 并递增 generation 退役当前进程（杜绝旧回合迟到 result 竞态），下次 reply 自动 --resume；
+    // 回合内 onFileTouched 暂存内存，回合结束/失败/额度用尽时一次性落盘。
+
     public async handoff(taskId: string, detach: boolean): Promise<TaskRecord>
       // 1. 进锁：重读最新 task -> 若已在 handing_off/takeover 且 !detachMode && detach，则升 detachMode=true、发唯一一次 user_detached、解锁返回
-      // 2. 否则校验 transition(state, detach ? 'detach_start' : 'handoff_start') -> 递增 rt.handoffEpoch、置 rt.terminalLaunched = false、改状态 handing_off(detachMode=detach)、记录 lastReplyBeforeTakeover、落盘、发唯一一次 user_takeover/user_detached
-      // 3. 若存在活跃后台 handle：
+      // 2. 若在 takeover_done 且 detach === true（刚关完接手终端决定彻底接管）：直接 transition('detach_start') -> detached、落盘、发唯一一次 user_detached、不弹终端，解锁返回
+      // 3. 否则校验 transition(state, detach ? 'detach_start' : 'handoff_start') -> 递增 rt.handoffEpoch、置 rt.terminalLaunched = false、改状态 handing_off(detachMode=detach)、记录 lastReplyBeforeTakeover、落盘、发唯一一次 user_takeover/user_detached
+      // 4. 若存在活跃后台 handle：
       //    - 标 handle.markExpectedExit()
       //    - 设 10s handoffInterruptTimer（捕获 {generation, handoffEpoch}）：超时仅调 handle.forceKill() 兜底，【绝不直接拉起终端】
       //    - 解锁后 fire-and-forget 调 handle.interrupt().catch(log) -> handle.closeGracefully().catch(log)（所有 EPIPE/IO 异常吞掉记日志）
       //    - 【唯一拉起点】落在 onProcessExited(当代 generation) 进锁发现 state === 'handing_off' 时！
-      // 4. 若无活跃后台 handle：立即在锁内置 rt.terminalLaunched = true、设 30s attachWaitTimer、解锁后调 launchAttachTerminal
+      // 5. 若无活跃后台 handle：立即在锁内置 rt.terminalLaunched = true、设 30s attachWaitTimer、解锁后调 launchAttachTerminal
 
     private async onProcessExited(taskId: string, generation: number, exitCode: number | null, expected: boolean): Promise<void>
       // 进锁：若 generation !== rt.generation 直接丢弃；清空 rt.handle 与 handoffInterruptTimer
@@ -507,14 +559,17 @@
 ### 21. `src/daemon/http-server.ts`
 - **大白话**：只听 `127.0.0.1` 的本地门面，负责鉴权、静态网页、REST API 和两路 WebSocket（管住全部 `WebSocket` 对象不泄漏给核心层）。
 - **允许导入**：`node:http`、`node:fs`、`node:path`、`node:crypto`、`ws`、`../shared/*`、`../infra/security.js`、`../store/*`、`../core/task-manager.js`。
-- **关键细节**：
+- **关键细节（含 S5 约定）**：
   - 对 `registry-store` **严格只读**（仅服务 `GET /api/tasks` 分页查询），任何任务状态变更一律经由 `TaskManager`；
+  - 对外 JSON 统一 `snake_case`，任务视图（`taskView`）与事件视图（`eventView`）均**不回传 `owner_token`**（避免浏览器 Cookie 泄露归属令牌）；错误码映射为 `not_found -> 404`、`owner_mismatch -> 403`、`invalid_state -> 409`、`invalid_input -> 400`；
+  - 静态网页仅放行 5 个白名单路径（`/`、`/index.html`、`/styles.css`、`/app.js`、`/api.js`），响应带 `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 CSP；未登录访问提示运行 `agenthub ui`；
+  - `POST /api/daemon/stop` 先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP 服务、清 `runtime.json`、落盘日志并退出；
   - 维护 `attachWsMap = new Map<string, WebSocket>()`，WS 握手先调 `taskManager.canAcceptAttach(id)`（不通过直接 `409 Conflict` 拒绝），连接接受后发确认帧并通知 `onAttachConnected(id, connId)`，断连通知 `onAttachDisconnected(id, connId)`；
   - Bearer 路由只检 `Host` + `Bearer`（不要求 `Origin`）；Cookie 路由对非 GET/HEAD 与 WS 握手强检 `Origin`，GET 仅在带 `Origin` 时校验。
 
 ### 22. `src/daemon/main.ts`
-- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、听关闭信号体面收尾。
-- **允许导入**：`../shared/paths.js`、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
+- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、写 `daemon.log`、听关闭信号体面收尾。
+- **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
 
 ### 23. `src/mcp/server.ts`
 - **大白话**：插在三大主控上的 7 工具插座——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。
@@ -523,7 +578,7 @@
 
 ### 24. `src/cli/index.ts`
 - **大白话**：给人在终端敲的 `agenthub` 命令（`start`/`stop`/`ui`/`attach`/`watch`）——第一行先查 `AGENTHUB_CHILD=1`，是子代理就全部拦下。
-- **允许导入**：`node:child_process`、`ws`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`、`../infra/win-process.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
+- **允许导入**：`node:child_process`、`ws`、`../shared/types.js`、`../shared/paths.js`、`../shared/protocol-utils.js`（S6 新增：`attach` 用 `buildCleanChildEnv` 注入 `AGENTHUB_CHILD=1` 并剥离残留 API Key）、`../infra/runtime-file.js`、`../infra/win-process.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
 - **关键细节**：
   - `start`：调用 `spawnDetachedDaemonViaGuard`（`job-guard --detach-launch`），若 `breakawaySucceeded === false` 打印提示“可能随主控关闭”；
   - `ui`：调 `POST /api/auth/login-code` → 调 `openUrlInBrowser`（`explorer.exe` / Win32 `ShellExecute`，绝不用 `cmd /c start`）打开 `/auth/callback?code=...`；

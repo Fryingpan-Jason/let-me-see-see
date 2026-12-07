@@ -1,6 +1,6 @@
 # AgentHub 架构设计与接口契约（阶段 3）
 
-状态：v3 终稿（已落齐 Claude 阶段 3 v2 全部 2 条 P0、11 条 P1 及细节修正，待 Aaron 签字过阶段 3 闸门）· 修订 2026-12-06  
+状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7 实操与实测修正）· 修订 2026-12-06  
 前置输入：[charter.md](./charter.md)、[phase1-research.md](./phase1-research.md)、[requirements.md](./requirements.md)、[decisions.md](./decisions.md)  
 配套蓝图：[blueprint.md](./blueprint.md)（逐文件伪代码骨架、依赖白名单与 TODO 清单）
 
@@ -16,7 +16,7 @@
 - **编译与测试（零冲突、零可选二进制依赖）**：
   - 后端编译：`tsc -p tsconfig.json` → `dist/`；
   - 前端编译：`tsc -p tsconfig.web.json` → `dist/web/`（原生浏览器 ES Module，Daemon 直接托管，零打包器）；
-  - 单元测试：Node 内置 `node --test`（`node:test` + `node:assert/strict`）。
+  - 测试编译与运行：`tsc -p tsconfig.test.json` → `dist-tests/`（不污染 `dist/` 布局），随后执行 Node 内置 `node --test`（`node:test` + `node:assert/strict`）。
   - **已放弃 `esbuild` 与 `vitest`**（二者依赖 optional dependencies 下载原生程序，会与 Claude SDK 必用的 `--omit=optional` 冲突）。
 - **Win32 辅助程序**：`native/job-guard.c`（纯 Win32 API，零第三方依赖），使用本机 VS 2026 MSVC（`cl /O2 /MT`）编译至 `bin/job-guard.exe`，负责两件事：① 每任务独立 Job Object 进程笼子；② `--detach-launch` 独立启动 Daemon 尝试脱离父 Job。
 - **默认监听端口**：`127.0.0.1:43900`（避开本机已用端口，支持配置与 `AGENTHUB_PORT` 覆盖）。
@@ -27,12 +27,12 @@
   - 全平台均支持环境变量 `AGENTHUB_DATA_DIR` 一键覆写（仅禁止误配进仓库 `.local/`）。
 
 ### 1.2 依赖清单（极简锁定）
-- **生产依赖（仅 4 个）**：
-  1. `@modelcontextprotocol/sdk`：官方 stdio MCP Server SDK（服务名固定 `agenthub`）；
-  2. `@anthropic-ai/claude-agent-sdk@0.3.337`：仅用于调用 `getSessionMessages` / `listSessions` 读 Claude 接手后历史（`--omit=optional` 跳过附带二进制，锁精确版本，实测带入 104 个子依赖）；
-  3. `ws`：本地 WebSocket 服务与 `attach` 长连接客户端；
-  4. `zod`：MCP 工具入参与 `config.json` 校验。
-- **开发依赖（仅 3 个）**：`typescript`、`@types/node`、`@types/ws`。
+- **生产依赖（仅 4 个，均已精确锁定）**：
+  1. `@modelcontextprotocol/sdk@1.32.2`：官方 stdio MCP Server SDK（服务名固定 `agenthub`）；
+  2. `@anthropic-ai/claude-agent-sdk@0.3.337`：仅用于调用 `getSessionMessages` / `listSessions` 读 Claude 接手后历史（`--omit=optional` 跳过附带二进制，自动带入 `@anthropic-ai/sdk@1.17.0` 等 105 个子包）；
+  3. `ws@8.23.1`：本地 WebSocket 服务与 `attach` 长连接客户端；
+  4. `zod@4.6.7`：MCP 工具入参与 `config.json` 校验（全树共用唯一一份）。
+- **开发依赖（仅 3 个）**：`typescript@6.0.3`（**必须锁 `6.x` 纯 JS 零依赖版**；TS 7.x 将原生编译器放入 `optionalDependencies`，会与 `--omit=optional` 冲突）、`@types/node@22.20.7`（与 `engines >= 22` 对齐）、`@types/ws@8.18.2`。
 
 ---
 
@@ -128,8 +128,8 @@ AgentHub/
 ### 4.3 全局事件序列与裁剪一致性
 - **单一逻辑队列防嵌套自锁**：`atomic-fs.ts` 拆为公开排队函数与不排队内部函数（`*Unqueued`），硬规则：**`enqueueFileOp` 回调内禁止调用同键的公开写函数**。`EventStore` 统一使用逻辑队列键 `"events"`，把追加、写 `events-meta.json`、裁剪重写全部放在该队列内并只调 `*Unqueued` 版本；
 - **先落盘再唤醒**：`EventStore.append()` 必须等 `events.jsonl`（以及触发裁剪时的 `events-meta.json` + 重写）在 `"events"` 串行队列中落盘完成后，再唤醒所有挂起的 `wait` / `watch`；
-- **纯全局裁剪与崩溃一致**：只按**全局规则**裁剪旧事件（保留全局最近 `maxTotalEvents` 条默认 `5000` 条，且丢弃超过 `retentionDays` 天默认 `7` 天的旧记录），严格按**先写 `events-meta.json`（含最新 `highWaterSeq` 与 `minRetainedSeq`）、再原子重写 `events.jsonl`** 执行；
-- 当调用方传入 `after_seq > 0 && after_seq < minRetainedSeq` 时，`wait` 返回 `{ status: 'cursor_expired', latest_seq, message: '游标过期，请调用 status 同步' }`。
+- **纯全局裁剪（带滞回余量）与崩溃一致**：只按**全局规则**裁剪旧事件（超过 `maxTotalEvents + slack` 时裁回 `maxTotalEvents`，其中默认上限 `5000`、余量 `slack = max(50, 10%)` 即 `500`，避免满额后每追加一条重写整文件；另丢弃超过 `retentionDays` 天默认 `7` 天的旧记录），严格按**先写 `events-meta.json`（含最新 `highWaterSeq` 与 `minRetainedSeq`）、再原子重写 `events.jsonl`** 执行；加载时如发现末尾半行或低于 `minRetainedSeq` 的旧行自动重写自愈；
+- **精确游标过期边界**：调用方请求的是 `after_seq + 1` 起的新事件，因此仅当 **`(after_seq > 0 && after_seq + 1 < minRetainedSeq) || after_seq > globalSeq`** 时，`wait` 返回 `{ status: 'cursor_expired', latestSeq, message: '游标过期，请调用 status 同步' }`（单次默认最多返回 `limit = 100` 条并带 `hasMore`）。
 - `wait` 返回每条事件的 `reply_text` 超过 `8000` 字符时截断并附 `truncated: true`。
 
 ### 4.4 表驱动状态机（`src/core/state-machine.ts`）
@@ -141,11 +141,12 @@ AgentHub/
 
 ### 5.1 `native/job-guard.c` 双模式设计（零依赖 MSVC 编译）
 1. **模式一（默认：每任务进程笼子）**：`job-guard.exe --parent-pid <pid> -- <target.exe> [args...]`
-   - **自检防 PID 复用（无需外部传时间戳）**：打开 `parent-pid` 后调 `GetProcessTimes` 校验 **`parentCreationTime < selfCreationTime`**（被复用后的新进程创建时间必然晚于 `job-guard` 自身），不满足则立即退出；
-   - **Job 句柄不可继承 + 管道透传**：`CreateJobObjectW(NULL, NULL)` 不可继承（若子进程继承了 Job 句柄，`KILL_ON_JOB_CLOSE` 永远不会触发！）；目标进程通过 `STARTF_USESTDHANDLES` + `bInheritHandles = TRUE` 透明继承 stdin/stdout/stderr 管道（因 Job 句柄不可继承，此做法完全安全）；
+   - **自检防 PID 复用（无需外部传时间戳）**：打开 `parent-pid` 后调 `GetProcessTimes` 校验 **`parentCreationTime < selfCreationTime`**（被复用后的新进程创建时间必然晚于 `job-guard` 自身）且父进程仍在运行，不满足则立即退出；
+   - **Job 句柄不可继承 + 句柄白名单 + 禁弹崩溃框**：`CreateJobObjectW(NULL, NULL)` 不可继承（若子进程继承了 Job 句柄，`KILL_ON_JOB_CLOSE` 永远不会触发！），并附加 `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` 防止后台崩溃弹 WER 对话框挂起；目标进程通过 `STARTF_USESTDHANDLES` + `bInheritHandles = TRUE` 配合 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` **白名单只继承三个 stdio 句柄**（绝不泄漏 `job-guard` 持有的其他句柄）；
    - 以 `CREATE_SUSPENDED | CREATE_NO_WINDOW` 启动**真实 `.exe`**（绝不启动 `.cmd`/`.bat`，防 BatBadBut 注入），`AssignProcessToJobObject` 后再 `ResumeThread`，零竞态窗口；
    - **严格 MSVC 命令行转义**：C 侧按 Windows `CommandLineToArgvW` 规则转义引号/反斜杠，并用 `job-guard` + 打印 `argv` 的极小测试 `.exe` 做端到端验证（TS 侧 `escapeWinMsvcArg` 仅作基准对照）；用户 prompt **永不**放进命令行参数，一律经 `stdin` / JSON 协议发送；
-   - **退出码透明传递**：主线程等待目标进程并**以目标进程的精确退出码退出**（`GetExitCodeProcess` → `ExitProcess(childExitCode)`，确保适配器准确识别 Claude 打断后 exit `1`）；监控线程等待父 Daemon 退出，父进程一死立即 `ExitProcess(1)` 销毁整棵子孙树。
+   - **退出码透明传递与残余子孙清理**：主线程等待目标进程退出后先调用 `TerminateJobObject` 清光残余子孙进程，再**以目标进程的精确退出码退出**（`GetExitCodeProcess` → `ExitProcess(childExitCode)`，确保适配器准确识别 Claude 打断后 exit `1`）；监控线程等待父 Daemon 退出，父进程一死立即 `TerminateJobObject` 并 `ExitProcess(1)` 销毁整棵子孙树；
+   - **自身错误约定**：`job-guard` 自身校验或启动失败时，向 `stderr` 输出一行 `job-guard: ...` 并以固定退出码 **`125`** 退出（与目标 CLI 自身退出码区分）。
 2. **模式二（独立脱离启动 Daemon）**：`job-guard.exe --detach-launch -- <node.exe> <dist/daemon/main.js>`
    - 目标进程的 stdin/stdout/stderr 一律重定向到 `NUL`（Daemon 自身日志写入数据目录 `daemon.log`，禁止 `console` 输出）；
    - 调用 `CreateProcessW` 带 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`；
@@ -155,10 +156,10 @@ AgentHub/
 
 | 维度 | Claude (`adapters/claude.ts`) | Codex (`adapters/codex.ts`) | Antigravity (`adapters/agy.ts`) |
 | --- | --- | --- | --- |
-| **目标可执行文件** | 真实 `claude.exe`（`PATH` + `%USERPROFILE%\.local\bin\claude.exe`） | 直接解析底层真实原生 `codex.exe`（`@openai/codex-win32-x64` 二进制，绝不经 `codex.cmd`/`cmd.exe`） | 真实 `agy.exe`，**固定入口 `agy acp --stdio`** |
-| **防递归与参数** | 参数数组传 `--strict-mcp-config`、`--mcp-config`、`{"mcpServers":{}}`（纯 JSON 字符串参数，绝不包 POSIX 单引号！）；加 `--forward-subagent-text`；保留内置 `Agent` | 若用户 Codex 配置中已登记 `agenthub`，传 `-c mcp_servers.agenthub.enabled=false`（阶段 4 实测无条目时是否报错）；始终设 `AGENTHUB_CHILD=1` | 默认依赖 `AGENTHUB_CHILD=1`；待阶段 4 实测 `agy` 环境变量透传后再定是否开启 `--include-default-customizations=false` |
-| **全自动与协议** | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions --session-id <uuid>`（续活用 `--resume <uuid>`） | `app-server --stdio`（JSONL 无 `"jsonrpc":"2.0"`）；`initialize` → `initialized` → `thread/start` (`approvalPolicy: "never"`, `sandbox: "workspaceWrite"`) / `thread/resume` → `turn/start` | `acp --stdio --dangerously-skip-permissions`；`initialize`（ACP v2 preview 回落 v1）→ `session/new` / `session/resume` → `session/prompt` |
-| **优雅打断与关闭** | stdin 发 `control_request: interrupt`，`expectedExit=true`（exit `1` 正常） | `turn/interrupt`；关闭前必发 `thread/unsubscribe` 防 #16660 | `session/cancel`；确认 `presence/<id>.lock` 释放 |
+| **目标可执行文件** | 真实 `claude.exe`（`PATH` + `%USERPROFILE%\.local\bin\claude.exe`） | 直接解析底层真实原生 `codex.exe`（`@openai/codex-win32-x64` 二进制，绝不经 `codex.cmd`/`cmd.exe`；C6 已实测不带 `CODEX_MANAGED_*` 全链路正常） | 真实 `antigravity-cli.exe`（C7 已实测与 Scoop 转发壳一致，直连真身），**固定入口 `acp --stdio`** |
+| **防递归与参数** | 参数数组传 `--strict-mcp-config`、`--mcp-config`、`{"mcpServers":{}}`（纯 JSON 字符串参数，绝不包 POSIX 单引号！）；加 `--forward-subagent-text`；保留内置 `Agent` | **仅在用户 Codex 配置中存在 `[mcp_servers.agenthub]` 小节（含引号或子表）时**传 `-c mcp_servers.agenthub.enabled=false`（C2 实测无该条目时传参会直接 `invalid transport` exit 1；严禁泛搜 `"agenthub"`）；始终设 `AGENTHUB_CHILD=1` | 默认依赖 `AGENTHUB_CHILD=1`（`--include-default-customizations=false` 仅在 `acp` 子命令下存在，由 `agyDisableDefaultCustomizations` 配置项控制，默认 `false`） |
+| **全自动与协议** | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions --session-id <uuid>`（续活用 `--resume <uuid>`；C3 已于 2026-12-06 经 `job-guard` 实测无块缓冲，297 块中位间隔 50ms）；`buildAttachSpec` 交互接手同样带 `--dangerously-skip-permissions` | `app-server --stdio`（JSONL 无 `"jsonrpc":"2.0"`）；`initialize` → `initialized` → `thread/start`（**请求用 `approvalPolicy: "never"`, `sandbox: "workspace-write"`**，响应才为 `workspaceWrite`） / `thread/resume` → `turn/start`；交互接手 `resume <threadId> -a never -s workspace-write` | `acp --stdio --dangerously-skip-permissions`；`initialize` 请求 v2（服务端直接协商回 1 不报错，仅 JSON-RPC 报错时用 v1 重试）→ `session/new` / `session/resume` → 可选 `session/set_config_option(model)`（`acp` 无 `--model` 参数）→ `session/prompt`；交互接手 `--resume <id> --dangerously-skip-permissions` |
+| **优雅打断与关闭** | stdin 发 `control_request: interrupt`，`expectedExit=true`（exit `1` 正常）；`cancel` 后退役旧进程（`generation++` 防迟到 `result` 竞态），下次 `reply` 自动 `--resume`；AC-8 ⑧ 强杀后可立即 `--resume` | `turn/interrupt`；关闭前必发 `thread/unsubscribe` 防 #16660；AC-8 ⑧ 强杀后可立即 `thread/resume` | `session/cancel`；AC-8 ⑧ 强杀后可立即 `session/resume`（实测 ACP 会话不产生也不残留 `presence/<id>.lock`） |
 | **接手后读回历史** | v1 默认 profile 直接调 `@anthropic-ai/claude-agent-sdk` `getSessionMessages`（绝不改 `process.env`）；未来多 profile 启动短命 `node` 子进程带 `CLAUDE_CONFIG_DIR` 调用；**倒序取最后一条非空 `text` 块** | 短命 `app-server --stdio` 调 `thread/read({ threadId, includeTurns: true })` | `session/load` 收集重放的 `agent_message_chunk` |
 
 ---
@@ -178,23 +179,24 @@ AgentHub/
 | `GET /api/health` | Bearer | 单实例探活（`pid`、`port`、`startedAt`） |
 | `POST /api/auth/login-code` | Bearer | 为 `agenthub ui` 签发 15 秒单次作废登录码 |
 | `GET /auth/callback?code=...` | 一次性 code | 种 `HttpOnly` Cookie 并 302 跳转 `/` |
-| `POST /api/daemon/stop` | Bearer | 触发优雅停机：关闭全部后台进程、将 `working` 等转 `idle` 写 `interrupted_by_stop`、核对零后台残留并返回统计 |
-| `POST /api/tasks` | Bearer | MCP `spawn` |
-| `GET /api/tasks` | Bearer / Cookie | MCP `status` & 网页分页列表（`owner_token`、`limit`、`before`） |
+| `POST /api/daemon/stop` | Bearer | 触发优雅停机（先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP、清 `runtime.json`、落盘日志并退出；每后台进程 3 秒优雅时限，超时经 Job Object 强杀并核对 PID 存活） |
+| `POST /api/tasks` | Bearer | MCP `spawn`（对外 JSON 一律 `snake_case`，仅在 `spawn` / `claim` 返回 `owner_token`） |
+| `GET /api/tasks` | Bearer / Cookie | MCP `status` & 网页分页列表（`owner_token`、`limit`、`before`；任务视图与事件视图均不回传 `owner_token` 防 Cookie 泄露） |
 | `GET /api/tasks/:id/transcript` | Bearer / Cookie | MCP `transcript`（`:id` 为纯数字） |
+| `GET /api/tasks/:id/events` | Bearer / Cookie | 状态页折叠事件流读取单任务历史事件（默认 200 条、上限 500 条；不含 `owner_token`；新事件由 `WS /ws/ui` 推送） |
 | `GET /api/tasks/:id/attach-spec` | Bearer | 为 `agenthub attach` 下发原生 CLI 命令、参数与 `cwd`；**仅在 `state === 'handing_off'`（或重启重连窗口内）且 `attachConnId === null` 时放行，否则 `409 Conflict`** |
 | `POST /api/tasks/:id/reply` | Bearer | MCP `reply`（强校验 `owner_token`） |
 | `POST /api/tasks/:id/cancel` | Bearer | MCP `cancel`（强校验 `owner_token`） |
 | `POST /api/tasks/:id/claim` | Bearer | MCP `claim`（随时允许，向原 owner 发 `claimed`） |
-| `GET /api/events/wait` | Bearer | MCP `wait` & `agenthub watch`（`after_seq` 全局游标） |
+| `GET /api/events/wait` | Bearer | MCP `wait` & `agenthub watch`（`after_seq` 全局游标，须带 `owner_token` 或 `task_ids`，上限 600s；返回 `ok` / `still_running` / `cursor_expired`；客户端断连立刻注销等待者） |
 | `POST /api/tasks/:id/handoff` | Cookie | 网页 `[接手]`（`detach=false`）或 `[彻底接管]`（`detach=true`） |
-| `POST /api/tasks/:id/handback` | Cookie | 网页 `[交还给主控]`（带可选 `humanNote`） |
+| `POST /api/tasks/:id/handback` | Cookie | 网页 `[交还给主控]`（带可选 `human_note`，上限 2000 字；读回失败返回 `502` / `readback_failed` 并留在原状态） |
 | `POST /api/tasks/:id/resume-limit` | Cookie | 网页 `[继续放行]` |
 | `POST /api/tasks/:id/retry` | Cookie | 网页 `[重试]`（额度用尽后重发最后指令） |
 | `POST /api/tasks/:id/abort` | Cookie | 网页 `[中止]` |
 | `GET /api/config` & `PATCH /api/config` | Cookie | 设置抽屉读写配置 |
-| `WS /ws/ui` | Cookie (+Origin) | 状态页实时事件与折叠流推送 |
-| `WS /ws/attach/:id` | Bearer | `attach` 长连接：**准入同 `attach-spec`（否则 `409`，CLI 须收到 WS 接受确认后再拉起原生 CLI，防双开同写会话）**；断连即视为 CLI 退出；Daemon 停机时 `attach` 重连失败**不影响用户继续用原生 CLI**，CLI 退出后 `attach` 安静退出 |
+| `WS /ws/ui` | Cookie (+Origin) | 状态页实时事件与折叠流推送（所有 `task_updated` / `hub_event` 经视图脱敏，绝不发 `owner_token`；静态页 CSP `connect-src` 显式放行本机 `ws://`） |
+| `WS /ws/attach/:id` | Bearer | `attach` 长连接：**准入同 `attach-spec`（否则 `409`，二次校验失败用 `4409` 关闭；CLI 须收到 `{"type":"accepted"}` 确认帧后再拉起原生 CLI，防双开同写会话）**；断连即视为 CLI 退出；Daemon 停机用 `1001` 关闭且不改任务状态，`attach` 重连失败**不影响用户继续用原生 CLI**，CLI 退出后 `attach` 安静退出 |
 
 ---
 

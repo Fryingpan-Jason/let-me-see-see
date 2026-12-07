@@ -9,7 +9,7 @@
 2026-12-05 | 已定 | 第一版首批接入 Claude Code、Antigravity（agy）、Codex | Aaron
 2026-12-06 | 已定 | 产品形态采用混合路线：本机常驻 Daemon + 极简本地状态网页（参考 Antigravity 右侧子代理面板）+ 底层官方结构化 JSON 协议通信 + 接手时按 session_id 一键弹原生 CLI | Aaron
 2026-12-06 | 已定 | 主控唤醒入口以 MCP 为主（固定服务名 agenthub，7 个 MCP 工具 + attach/watch 命令行）并配可选精简路由 Skill；支持后台命令自动唤醒的主控可叠加 agenthub watch 增强 | Aaron
-2026-12-06 | 已定 | 接手支持双模式：中途优雅打断并弹原生 CLI 纠偏后点“交还给主控”；对运行中任务点“彻底接管”等同于先优雅打断再弹原生 CLI 并进入 detached（每次彻底接管动作只发一次 user_detached）；detached 态仍允许反悔点“交还给主控”（读回成功回 idle 并发 handback_completed）；attach 与 Daemon 靠长连接感知退出（断连即 takeover_done，终端关闭不自动交还） | Aaron
+2026-12-06 | 已定 | 接手支持双模式：中途优雅打断并弹原生 CLI 纠偏后点“交还给主控”；对 working/idle/paused_round_limit/quota_exhausted 点“彻底接管”统一进入 handing_off(detach=true)（运行中先优雅打断）并弹原生 CLI、退出后落入 detached，对 takeover_done 点“彻底接管”则直进 detached 不再重复弹窗（每次彻底接管动作只发一次 user_detached）；detached 态仍允许反悔点“交还给主控”（读回成功回 idle 并发 handback_completed）；attach 与 Daemon 靠长连接感知退出（断连即 takeover_done，终端关闭不自动交还） | Aaron
 2026-12-06 | 已定 | 底层以各家官方 session_id 为唯一会话本体，AgentHub 持久化托管短编号/短名称与 owner_token，重启不丢，支持凭短编号直接返工重激活 | Aaron
 2026-12-06 | 已定 | AgentHub 不猜测子代理回复语义，统一回传回合结束给主控判断；主控等待统一兜底用游标模式 wait(after_seq)（全局单调递增 seq、不取走即删、按保留策略裁剪且过期返回 cursor_expired 提示用 status 同步；支持按需传超时与只 spawn 不 wait） | Aaron
 2026-12-06 | 暂定 | wait 默认超时先取 45s（兼顾 60s 硬上限客户端），第 4 阶段按三家桌面端实测上限最终定值 | Aaron

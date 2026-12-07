@@ -54,11 +54,11 @@
      - 读回成功 → 状态转 `idle`，自动往返轮数清零，打包最新回复 + 可选备注写入 `handback_completed` 事件通知主控（若接手期间一轮都没聊，仍照常交还并注明“接手期间没有新回合”）；
      - 读回失败 → 停留在 `takeover_done` 并展示明确错误提示，允许重试交还或再次接手。
 
-### US-4：彻底接管（对运行中任务 = 打断 + 弹原生 CLI；事后仍可反悔交还）
+### US-4：彻底接管（统一弹原生 CLI，仅 `takeover_done` 直接标结；事后仍可反悔交还）
 - **流程**：
-  - 在 `working` 态点 `[彻底接管]`：**当场写入唯一一次** `user_detached` 事件释放主控等待，进入 `handing_off`（标记 `detach=true`）→ 优雅打断并关闭后台进程 → 弹出原生 CLI 接手 → 退出终端后落入 `detached`（落入时不再重复发 `user_detached`）；
-  - 在 `idle`、`paused_round_limit`、`quota_exhausted`、`takeover_done` 态点 `[彻底接管]`：直接切入 `detached` 并**当场写入唯一一次** `user_detached` 事件；
-  - 在 `handing_off` / `takeover` 态点 `[彻底接管]`：**当场写入唯一一次** `user_detached` 事件，并标记 `detach=true`（终端退出后直接落入 `detached`，不再重复发送）；
+  - 在 `working` / `idle` / `paused_round_limit` / `quota_exhausted` 态点 `[彻底接管]`：**当场写入唯一一次** `user_detached` 事件释放主控等待，统一进入 `handing_off`（标记 `detach=true`）→ 若有活跃后台进程则先优雅打断并关闭 → 弹出原生 CLI 接手 → 退出终端（或拉起失败/超时）后落入 `detached`（落入时不再重复发 `user_detached`）；
+  - 在 `takeover_done` 态点 `[彻底接管]`（用户刚刚关掉接手终端，决定不再交还）：直接切入 `detached` 并**当场写入唯一一次** `user_detached` 事件，不再重复弹出终端；
+  - 在 `handing_off` / `takeover` 态（`detach=false`）点 `[彻底接管]`：**当场写入唯一一次** `user_detached` 事件，并升级标记 `detach=true`（终端退出后直接落入 `detached`，不再重复发送）；
   - 在 `detached` 态：用户可随时点 `[再次接手]` 弹原生 CLI 继续聊（退出后回到 `detached`）；**也允许随时反悔点 `[交还给主控]`**（带可选备注，官方接口读回最新回复成功后回到 `idle`、轮数清零并发 `handback_completed` 事件）。
 
 ### US-5：多主控窗口严格归属与随时认领
@@ -95,16 +95,13 @@ stateDiagram-v2
     working --> handing_off: 用户点 [接手](detach=false) 或 [彻底接管](detach=true)
 
     idle --> working: 主控 reply 返工/续聊(空闲已回收则自动resume)
-    idle --> handing_off: 用户点 [接手](detach=false)
-    idle --> detached: 用户点 [彻底接管]
+    idle --> handing_off: 用户点 [接手](detach=false) 或 [彻底接管](detach=true)
 
     paused_round_limit --> idle: 用户点 [继续放行](轮数清零)
-    paused_round_limit --> handing_off: 用户点 [接手](detach=false)
-    paused_round_limit --> detached: 用户点 [彻底接管]
+    paused_round_limit --> handing_off: 用户点 [接手](detach=false) 或 [彻底接管](detach=true)
 
     quota_exhausted --> working: 用户点 [重试](重发最后指令)
-    quota_exhausted --> handing_off: 用户点 [接手](detach=false)
-    quota_exhausted --> detached: 用户点 [彻底接管]
+    quota_exhausted --> handing_off: 用户点 [接手](detach=false) 或 [彻底接管](detach=true)
 
     handing_off --> takeover: 打断完成(或超时强杀)且 attach 长连接建立
     handing_off --> takeover_done: 终端未拉起/30s超时/Daemon重启(detach=false，保留会话可重试)
