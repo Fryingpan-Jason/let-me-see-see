@@ -18,7 +18,12 @@ import { readRuntimeInfo } from '../infra/runtime-file.js';
 
 export const SERVER_NAME = 'agenthub';
 export const SERVER_VERSION = '0.1.0';
-export const NOT_RUNNING_MESSAGE = 'AgentHub 未运行，请执行 agenthub start';
+/**
+ * Daemon 未运行时的提示（Aaron 拍板 1.B）：请用户在自己的独立终端里启动。
+ * 实测 Antigravity 的 run_command 会在命令结束时回收 agenthub start 拉起的 Daemon，主控别在受限命令框里自己起。
+ */
+export const NOT_RUNNING_MESSAGE =
+  'AgentHub 未运行。请让用户在自己的独立终端里执行 agenthub start（不要在主控的沙箱命令框里直接启动，否则命令结束时会被系统回收）。';
 export const CHILD_REFUSED_MESSAGE = '当前进程是 AgentHub 子代理（AGENTHUB_CHILD=1），禁止调用 AgentHub';
 
 /** MCP 侧只给 HTTP 请求留出比 wait 服务端超时更长的余量。 */
@@ -27,9 +32,14 @@ const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 
 export const TOOL_DESCRIPTIONS = {
   spawn:
-    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `owner_token` (pass your existing `owner_token` so multiple tasks in this conversation share one token for `wait`), `name`, `model`, `owner_label`. Returns immediately with numeric `task_id` (displayed as `#N`), `owner_token`, `latest_seq`, and `status_url`. Does NOT block; call `wait` with `after_seq` to collect results.',
+    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `owner_token` (pass your existing `owner_token` so multiple tasks in this conversation share one token for `wait`), `name`, `model`, `effort`, `owner_label`. ' +
+    'Per-harness quick reference: `claude` — optional `model` (e.g. `opus`, `sonnet`; omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh` | `max`). `codex` — optional `model` (omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh`). `agy` — optional `model` (omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh`). ' +
+    'Omit `model` / `effort` unless the user asked for specific ones. Do NOT inspect AgentHub source code or local CLI settings files to look up flags — everything you need is in this description. ' +
+    'Returns immediately with numeric `task_id` (displayed as `#N`), `owner_token`, `latest_seq`, and `status_url`. Does NOT block; call `wait` with `after_seq` to collect results.',
   wait:
-    'Wait for new events across your tasks using cursor `after_seq` (events are never deleted on read; pass previous `last_seq` on next call). Returns immediately on `turn_completed`, `turn_failed`, `handback_completed` (includes optional human note & latest reply), `user_takeover` (you may work on other things instead of polling tightly), `user_detached`, `claimed`, `quota_exhausted`, `round_limit_reached`, `watchdog_timeout`, `interrupted_by_restart`, `interrupted_by_stop`, or `failed`. If `cursor_expired`, call `status` to resync.',
+    'Wait for new events across your tasks using cursor `after_seq` (events are never deleted on read; pass previous `last_seq` on next call). ' +
+    '`timeout_seconds` defaults to 45; keep each call at 50 seconds or less to stay under host MCP hard timeouts (60–180s depending on the app). If it returns `still_running`, simply call `wait` again with the same `after_seq`. ' +
+    'Returns immediately on `turn_completed`, `turn_failed`, `handback_completed` (includes optional human note & latest reply), `user_takeover` (you may work on other things instead of polling tightly), `user_detached`, `claimed`, `quota_exhausted`, `round_limit_reached`, `watchdog_timeout`, `interrupted_by_restart`, `interrupted_by_stop`, or `failed`. If `cursor_expired`, call `status` to resync.',
   reply:
     'Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart.',
   status:
@@ -111,6 +121,7 @@ export function buildAgentHubServer(): McpServer {
         owner_token: z.string().optional(),
         name: z.string().optional(),
         model: z.string().optional(),
+        effort: z.string().optional().describe('Reasoning effort, e.g. low / medium / high / xhigh (claude also max)'),
         profile: z.string().optional(),
         owner_label: z.string().optional(),
       },

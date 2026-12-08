@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   acpReplayToTranscript,
+  agyConfigUpdates,
   AgyAdapter,
   answerPermissionRequest,
   buildAgyArgs,
@@ -125,6 +126,15 @@ test('acpReplayToTranscript：session/load 重放的连续 chunk 按角色合并
     { role: 'assistant', blocks: [{ type: 'text', text: 'PAPAYA-5' }, { type: 'tool_use', toolName: 'write_file', detail: 'File a.txt' }] },
     { role: 'user', blocks: [{ type: 'text', text: '第二问' }] },
   ]);
+});
+
+test('agyConfigUpdates：model 与 effort 都经 session/set_config_option；effort 映射到 thought_level；都没给就不设', () => {
+  assert.deepEqual(agyConfigUpdates('gemini-4-carbon', 'medium'), [
+    { configId: 'model', value: 'gemini-4-carbon' },
+    { configId: 'thought_level', value: 'medium' },
+  ]);
+  assert.deepEqual(agyConfigUpdates(undefined, 'high'), [{ configId: 'thought_level', value: 'high' }]);
+  assert.deepEqual(agyConfigUpdates(), []);
 });
 
 test('权限请求兜底：选第一个“允许”选项，没有就取消', () => {

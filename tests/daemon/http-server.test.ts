@@ -1,5 +1,5 @@
-// http-server：鉴权矩阵（Host / Bearer / Cookie / Origin）、spawn → wait → reply → claim 全链路（假适配器）、
-// wait 的 still_running / cursor_expired / 断连注销、登录码换 Cookie、配置读写、stop 回调。
+// http-server：鉴权矩阵（Host / Bearer / Origin）、spawn → wait → reply → claim 全链路（假适配器）、
+// wait 的 still_running / cursor_expired / 断连注销、浏览器免登录通道、配置读写、stop 回调。
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,7 +31,7 @@ interface Ctx {
   stopCalls: number;
   respondedCalls: number;
   stopDelayMs: number;
-  req(method: string, p: string, o?: { token?: string | null; cookie?: string; origin?: string; host?: string; body?: unknown }): Promise<Res>;
+  req(method: string, p: string, o?: { token?: string | null; origin?: string; host?: string; body?: unknown }): Promise<Res>;
 }
 
 async function setup(t: TestContext): Promise<Ctx> {
@@ -80,12 +80,11 @@ async function setup(t: TestContext): Promise<Ctx> {
     adapter,
     events,
     tm,
-    req(method: string, p: string, o: { token?: string | null; cookie?: string; origin?: string; host?: string; body?: unknown } = {}) {
+    req(method: string, p: string, o: { token?: string | null; origin?: string; host?: string; body?: unknown } = {}) {
       return new Promise<Res>((resolve, reject) => {
         const headers: Record<string, string> = { Host: o.host ?? `127.0.0.1:${port}` };
         const token = o.token === undefined ? guard.getMasterToken() : o.token;
         if (token) headers.Authorization = `Bearer ${token}`;
-        if (o.cookie) headers.Cookie = o.cookie;
         if (o.origin) headers.Origin = o.origin;
         const payload = o.body === undefined ? undefined : JSON.stringify(o.body);
         if (payload) headers['Content-Type'] = 'application/json';
@@ -109,13 +108,6 @@ async function setup(t: TestContext): Promise<Ctx> {
     },
   });
   return ctx;
-}
-
-async function login(c: Ctx): Promise<string> {
-  const { body } = await c.req('POST', '/api/auth/login-code');
-  const r = await c.req('GET', `/auth/callback?code=${body.code}`, { token: null });
-  assert.equal(r.status, 302);
-  return String(r.headers['set-cookie']![0]).split(';')[0]!;
 }
 
 test('鉴权：伪造 Host 一律 403；Bearer 缺失或错误 401；health 正常', async (t) => {
@@ -192,34 +184,51 @@ test('claim：新 owner_token 生效，原归属方收到 claimed', async (t) =>
   assert.deepEqual(w.body.events.map((e: any) => e.type), ['claimed']);
 });
 
-test('浏览器登录：未登录看到提示页；登录码一次有效换 HttpOnly Cookie；Cookie 可读列表但不能调 Bearer 接口', async (t) => {
+test('浏览器免登录：直接打开状态页与读列表；跨站 Origin / 伪造 Host 拒绝且无 CORS 头；Bearer 接口仍不放行', async (t) => {
   const c = await setup(t);
-  const anon = await c.req('GET', '/', { token: null });
-  assert.equal(anon.status, 200);
-  assert.match(anon.text, /agenthub ui/);
-  const { body } = await c.req('POST', '/api/auth/login-code');
-  const cb = await c.req('GET', `/auth/callback?code=${body.code}`, { token: null });
-  assert.equal(cb.status, 302);
-  assert.match(String(cb.headers['set-cookie']), /HttpOnly; SameSite=Strict/);
-  assert.equal((await c.req('GET', `/auth/callback?code=${body.code}`, { token: null })).status, 403, '登录码不可重放');
-  const cookie = String(cb.headers['set-cookie']![0]).split(';')[0]!;
-  const home = await c.req('GET', '/', { token: null, cookie });
-  assert.match(home.text, /已登录/);
-  assert.equal((await c.req('GET', '/api/tasks', { token: null, cookie })).status, 200);
-  assert.equal((await c.req('GET', '/api/tasks', { token: null, cookie, origin: 'http://evil.com' })).status, 401, 'GET 带错误 Origin 也拒');
-  assert.equal((await c.req('POST', '/api/tasks', { token: null, cookie, origin: `http://127.0.0.1:${c.port}`, body: {} })).status, 401, 'Cookie 不能 spawn');
+  const origin = `http://127.0.0.1:${c.port}`;
+  const anon = { token: null } as const;
+  const home = await c.req('GET', '/', anon);
+  assert.equal(home.status, 200);
+  assert.doesNotMatch(home.text, /请先登录|agenthub ui/);
+  const list = await c.req('GET', '/api/tasks', anon);
+  assert.equal(list.status, 200);
+  assert.equal(list.headers['access-control-allow-origin'], undefined);
+  for (const p of ['/', '/app.js', '/api/tasks', '/api/config']) {
+    assert.equal((await c.req('GET', p, { ...anon, origin: 'http://evil.com' })).status, 403, `${p} 带错误 Origin`);
+    assert.equal((await c.req('GET', p, { ...anon, host: `evil.com:${c.port}` })).status, 403, `${p} 伪造 Host`);
+  }
+  assert.equal((await c.req('OPTIONS', '/api/config', { ...anon, origin: 'http://evil.com' })).headers['access-control-allow-origin'], undefined);
+  // 与浏览器通道隔离：哪怕 Origin 正确，没有主令牌也一律 401
+  const bearerOnly: Array<[string, string]> = [
+    ['GET', '/api/health'],
+    ['GET', '/api/events/wait?owner_token=own_a'],
+    ['GET', '/api/tasks/1/attach-spec'],
+    ['POST', '/api/tasks'],
+    ['POST', '/api/tasks/1/reply'],
+    ['POST', '/api/tasks/1/cancel'],
+    ['POST', '/api/tasks/1/claim'],
+    ['POST', '/api/daemon/stop'],
+  ];
+  for (const [method, p] of bearerOnly) {
+    assert.equal((await c.req(method, p, { ...anon, origin })).status, 401, `${method} ${p}`);
+  }
+  assert.equal(c.stopCalls, 0);
+  assert.equal((await c.req('GET', '/auth/callback?code=x', anon)).status, 404, '登录码入口已删除');
+  assert.equal((await c.req('POST', '/api/auth/login-code')).status, 404);
 });
 
-test('配置：Cookie + 正确 Origin 才能 PATCH；越界值 400；Bearer 不能改配置', async (t) => {
+test('配置：免登录读写，但 PATCH 必须带同源 Origin；越界值 400', async (t) => {
   const c = await setup(t);
-  const cookie = await login(c);
   const origin = `http://127.0.0.1:${c.port}`;
-  assert.equal((await c.req('GET', '/api/config', { token: null, cookie })).body.autoRoundLimit, 6);
-  assert.equal((await c.req('PATCH', '/api/config', { token: null, cookie, body: { autoRoundLimit: 3 } })).status, 401, '缺 Origin');
-  assert.equal((await c.req('PATCH', '/api/config', { body: { autoRoundLimit: 3 } })).status, 401, 'Bearer 不可');
-  const ok = await c.req('PATCH', '/api/config', { token: null, cookie, origin, body: { autoRoundLimit: 3 } });
+  const anon = { token: null } as const;
+  assert.equal((await c.req('GET', '/api/config', anon)).body.autoRoundLimit, 6);
+  assert.equal((await c.req('PATCH', '/api/config', { ...anon, body: { autoRoundLimit: 3 } })).status, 403, '缺 Origin');
+  assert.equal((await c.req('PATCH', '/api/config', { ...anon, origin: 'http://evil.com', body: { autoRoundLimit: 3 } })).status, 403);
+  assert.equal((await c.req('PATCH', '/api/config', { body: { autoRoundLimit: 3 } })).status, 403, '主令牌也代替不了 Origin');
+  const ok = await c.req('PATCH', '/api/config', { ...anon, origin, body: { autoRoundLimit: 3 } });
   assert.equal(ok.body.autoRoundLimit, 3);
-  assert.equal((await c.req('PATCH', '/api/config', { token: null, cookie, origin, body: { autoRoundLimit: 0 } })).status, 400);
+  assert.equal((await c.req('PATCH', '/api/config', { ...anon, origin, body: { autoRoundLimit: 0 } })).status, 400);
 });
 
 test('daemon/stop：Bearer 调用后返回统计；坏 JSON 400', async (t) => {

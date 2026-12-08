@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ExeNotFoundError, launchAttachTerminal, openConsoleStdio, resolveRealExe, unwrapScoopShim } from '../../src/infra/win-process.js';
-import { makeTempDir } from '../helpers.js';
+import { ExeNotFoundError, launchAttachTerminal, openConsoleStdio, resolveRealExe, setLaunchAtLogin, unwrapScoopShim } from '../../src/infra/win-process.js';
+import { REPO_ROOT, makeTempDir } from '../helpers.js';
 
 const skip = process.platform !== 'win32';
 
@@ -60,7 +60,7 @@ test('launchAttachTerminal：优先 wt 真身（参数 -- node cli attach id）�
   const calls: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
   const fakeSpawn = ((cmd: string, args: string[], opts: Record<string, unknown>) => {
     calls.push({ cmd, args, opts });
-    return { unref: () => undefined };
+    return { on: () => undefined, unref: () => undefined };
   }) as unknown as typeof import('node:child_process').spawn;
 
   assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\AgentHub\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'wt');
@@ -71,11 +71,12 @@ test('launchAttachTerminal：优先 wt 真身（参数 -- node cli attach id）�
   });
 
   assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\a;b\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'new-console');
-  assert.equal(calls[1]!.cmd, 'C:\\node\\node.exe', '含分号时绝不经 wt（wt 会把 ; 当作子命令分隔符）');
-  assert.equal(calls[1]!.opts.detached, undefined, '兜底不能 detached（否则没有控制台）');
+  assert.equal(calls[1]!.cmd, 'D:\\a;b\\bin\\job-guard.exe', '含分号时绝不经 wt（wt 会把 ; 当作子命令分隔符）');
+  assert.deepEqual(calls[1]!.args, ['--new-console', '--', 'C:\\node\\node.exe', 'D:\\a;b\\dist\\cli\\index.js', 'attach', '7']);
+  assert.equal(calls[1]!.opts.detached, undefined);
 
   assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\cli.js', '7', { PATH: '' }, fakeSpawn), 'new-console');
-  assert.deepEqual(calls[2]!.args, ['D:\\cli.js', 'attach', '7']);
+  assert.deepEqual(calls[2]!.args, ['--new-console', '--', 'C:\\node\\node.exe', 'D:\\cli.js', 'attach', '7']);
   assert.throws(() => launchAttachTerminal('C:\\node\\node.exe', 'D:\\cli.js', '7 & calc', { PATH: '' }, fakeSpawn), /非法任务编号/);
   assert.equal(calls.length, 3);
 });
@@ -103,4 +104,35 @@ test('本机实测：三家都解析到真实存在的 .exe（不是 .cmd、不�
     assert.ok(fs.statSync(exe).isFile());
     assert.ok(!fs.existsSync(exe.replace(/\.exe$/i, '.shim')), `${exe} 仍是 Scoop 转发壳`);
   }
+});
+
+test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 AgentHub 项（绝不碰真实注册表）', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = await makeTempDir(t);
+  const layout = { jobGuardExe: path.join(dir, 'job-guard.exe'), nodeExe: path.join(dir, 'node.exe'), daemonEntryJs: path.join(dir, 'main.js') };
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+  const calls: string[][] = [];
+  const reg = (...codes: number[]) => async (args: string[]) => {
+    calls.push(args);
+    return codes.shift() ?? 0;
+  };
+
+  await assert.rejects(setLaunchAtLogin(true, layout, reg()), /找不到/);
+  assert.equal(calls.length, 0, '文件没编译出来就不写');
+  for (const f of Object.values(layout)) fs.writeFileSync(f, '');
+
+  await setLaunchAtLogin(true, layout, reg(0));
+  const command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
+  assert.deepEqual(calls.pop(), ['add', key, '/v', 'AgentHub', '/t', 'REG_SZ', '/d', command, '/f']);
+  await assert.rejects(setLaunchAtLogin(true, layout, reg(1)), /写入开机自启项失败/);
+
+  calls.length = 0;
+  await setLaunchAtLogin(false, layout, reg(0));
+  assert.deepEqual(calls, [['delete', key, '/v', 'AgentHub', '/f']]);
+  await setLaunchAtLogin(false, layout, reg(1, 1)); // 本来就没有这一项
+  await assert.rejects(setLaunchAtLogin(false, layout, reg(1, 0)), /删除开机自启项失败/);
+});
+
+test('job-guard.exe 内嵌清单：被资源管理器启动时不自动分配控制台（开机自启不闪黑框）', { skip: process.platform !== 'win32' }, () => {
+  const exe = fs.readFileSync(path.join(REPO_ROOT, 'bin', 'job-guard.exe')).toString('latin1');
+  assert.match(exe, /<consoleAllocationPolicy[^>]*>detached<\/consoleAllocationPolicy>/);
 });

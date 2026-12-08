@@ -24,13 +24,17 @@ AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过
 ## 3. 用户接手时：别密集刷 `wait`
 
 - 收到 `user_takeover` 或 `user_detached`，说明用户正在原生终端里亲自操作这个子代理。**不要反复快速调用 `wait`**，也不要对该任务 `reply` / `cancel`（会被拒绝）。
-- 可以先推进别的独立工作；回头再用较长的 `timeout_seconds` 调一次 `wait`。
-- 用户点 [交还给主控] 后，你会收到 `handback_completed`：里面带着接手期间的最新结论（`reply_text`）和用户的可选备注（`human_note`），据此继续收尾。正文开头若注明“（接手期间没有新回合）”，说明用户只是看了看、没有改出新结论。
+- 可以先推进别的独立工作，隔一会儿再调一次 `wait`（单次 `timeout_seconds` 仍不超过 50 秒）。
+- 用户点 [交给主控继续] 后，你会收到 `handback_completed`：里面带着接手期间的最新结论（`reply_text`）和用户的可选备注（`human_note`），据此继续收尾。正文开头若注明“（接手期间没有新回合）”，说明用户只是看了看、没有改出新结论。
 - `wait` 返回 `cursor_expired` 时，调一次 `status` 拿到最新的 `latest_seq` 再继续。
 
 ## 4. Daemon 没开时
 
-- 任何工具返回 **“AgentHub 未运行，请执行 agenthub start”**：
-  - 你有 shell：执行 `agenthub start`（在仓库外也可用 `node <AgentHub>\dist\cli\index.js start`），看到“已启动”后重试刚才的工具调用；
-  - 你没有 shell（例如桌面聊天窗口）：把这句话原样转告用户，请用户在自己的终端里执行 `agenthub start`，然后再继续。
+- 任何工具返回 **“AgentHub 未运行……”**：**直接转告用户，请用户在自己的独立终端（PowerShell / Windows Terminal）里执行 `agenthub start`**，看到“已启动”后告诉你，你再重试刚才的工具调用。
+- **不要在主控受限的命令沙箱里强行拉起 Daemon**（例如 Antigravity 的 `run_command`、各家桌面 App 的内置命令框）：这类命令结束时会连带回收它拉起的进程，Daemon 会被秒杀，白白耽误时间。
 - AgentHub 绝不会被 MCP 调用暗中拉起；也不要在子代理里调用 AgentHub——子代理环境（`AGENTHUB_CHILD=1`）里这些工具和命令都会被拒绝。
+
+## 5. 参数与等待的小纪律
+
+- `model` / `effort` 只在用户明确要求时才传（例如“用 claude opus、medium 强度”→ `harness: "claude", model: "opus", effort: "medium"`），否则省略走默认。不要为了查参数去翻 AgentHub 源码或本机 CLI 配置文件，`spawn` 工具描述里已有三家速查。
+- 每次 `wait` 的 `timeout_seconds` 不超过 50 秒；返回 `still_running` 时用同一个 `after_seq` 再调一次即可。

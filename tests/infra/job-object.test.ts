@@ -191,3 +191,38 @@ test('--detach-launch：输出 CHILD_PID 后立即退出，Daemon 继续存活�
     if (isAlive(pid)) process.kill(pid);
   }
 });
+
+test('--new-console：目标有自己的控制台，启动它的 Node 进程退出后目标及其子进程仍存活（接手终端不被 Daemon 带走）', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const out = path.join(dir, 'pids.json');
+  const script = path.join(dir, 'lifetime.mjs');
+  // daemon：按生产方式经 job-guard 拉起后退出；attach：再起一个子进程（相当于原生 CLI）并记录两者 PID 与是否有控制台
+  fs.writeFileSync(
+    script,
+    `import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const [role, out] = process.argv.slice(2);
+if (role === 'daemon') {
+  const g = spawn(${JSON.stringify(JOB_GUARD)}, ['--new-console', '--hidden', '--', process.execPath, process.argv[1], 'attach', out], { stdio: 'ignore', windowsHide: true });
+  g.on('exit', () => setTimeout(() => process.exit(0), 800));
+} else if (role === 'attach') {
+  const c = spawn(process.execPath, [process.argv[1], 'cli', out], { stdio: 'inherit' });
+  fs.writeFileSync(out, JSON.stringify({ attach: process.pid, cli: c.pid, tty: Boolean(process.stdin.isTTY && process.stdout.isTTY) }));
+  setTimeout(() => {}, 20000);
+} else {
+  setTimeout(() => {}, 20000);
+}
+`,
+  );
+  const daemon = spawn(NODE, [script, 'daemon', out], { stdio: 'ignore', windowsHide: true });
+  await new Promise((r) => daemon.once('exit', r));
+  await waitUntil(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith('}'), 10_000, 'attach 记录 PID');
+  const p = JSON.parse(fs.readFileSync(out, 'utf8')) as { attach: number; cli: number; tty: boolean };
+  t.after(() => {
+    for (const pid of [p.cli, p.attach]) if (isAlive(pid)) process.kill(pid);
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(isAlive(p.attach), true, 'attach 存活');
+  assert.equal(isAlive(p.cli), true, '原生 CLI 存活');
+  assert.equal(p.tty, true, '有真实控制台可交互');
+});

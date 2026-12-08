@@ -18,6 +18,13 @@
  *   3. 若父 Job 不允许脱离（ERROR_ACCESS_DENIED），去掉 BREAKAWAY 重试并输出 DETACH_FALLBACK=1；
  *   4. 输出 CHILD_PID=<pid> 后立即退出（退出码 0）。
  *
+ * 模式三（独立新控制台，接手终端的兜底拉起方式）：
+ *   job-guard.exe --new-console [--hidden] -- <real.exe> [args...]
+ *   1. 目标开自己的新控制台，不继承任何句柄；输出 CHILD_PID=<pid> 后本进程立即退出；
+ *   2. 为什么要经这一层：Node（libuv）把非 detached 子进程放进“父死即杀”的 Job，Daemon 一退出接手终端就跟着没了；
+ *      detached 又会让目标没有控制台。该 Job 允许子进程的子进程脱离，所以由本进程代为启动即可独立存活；
+ *   3. 与模式二相同：父 Job 不允许脱离时去掉 BREAKAWAY 重试；--hidden 仅供测试（有控制台但不显示窗口）。
+ *
  * job-guard 自身出错：向 stderr 输出一行 "job-guard: ..." 并以 125 退出。
  */
 
@@ -311,17 +318,52 @@ static int run_detached(wchar_t **targetArgv, int targetArgc)
     return 0;
 }
 
+/* ---------------- 模式三：独立新控制台 ---------------- */
+
+static int run_new_console(wchar_t **targetArgv, int targetArgc, int hidden)
+{
+    require_real_exe(targetArgv[0]);
+
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+
+    wchar_t *cmdLine = build_command_line(targetArgv, targetArgc);
+    DWORD baseFlags = hidden ? CREATE_NO_WINDOW : CREATE_NEW_CONSOLE; /* 不加进程组标志：原生 CLI 要能收到 Ctrl+C */
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    BOOL ok = CreateProcessW(targetArgv[0], cmdLine, NULL, NULL, FALSE, baseFlags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        ok = CreateProcessW(targetArgv[0], cmdLine, NULL, NULL, FALSE, baseFlags, NULL, NULL, &si, &pi);
+    }
+    if (!ok) die("CreateProcessW(new console target) failed", GetLastError());
+    free(cmdLine);
+
+    printf("CHILD_PID=%lu\n", (unsigned long)pi.dwProcessId);
+    fflush(stdout);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 /* ---------------- 入口 ---------------- */
 
 static __declspec(noreturn) void usage(void)
 {
-    die("usage: job-guard.exe --parent-pid <pid> -- <real.exe> [args...]  |  job-guard.exe --detach-launch -- <real.exe> [args...]", 0);
+    die("usage: job-guard.exe --parent-pid <pid> -- <real.exe> [args...]  |  job-guard.exe --detach-launch -- <real.exe> [args...]  |  job-guard.exe --new-console [--hidden] -- <real.exe> [args...]", 0);
 }
 
 int wmain(int argc, wchar_t **argv)
 {
     if (argc >= 4 && wcscmp(argv[1], L"--detach-launch") == 0 && wcscmp(argv[2], L"--") == 0) {
         return run_detached(argv + 3, argc - 3);
+    }
+    if (argc >= 4 && wcscmp(argv[1], L"--new-console") == 0) {
+        int hidden = wcscmp(argv[2], L"--hidden") == 0;
+        int sep = hidden ? 3 : 2;
+        if (argc >= sep + 2 && wcscmp(argv[sep], L"--") == 0) {
+            return run_new_console(argv + sep + 1, argc - sep - 1, hidden);
+        }
     }
     if (argc >= 5 && wcscmp(argv[1], L"--parent-pid") == 0 && wcscmp(argv[3], L"--") == 0) {
         return run_guarded(parse_pid(argv[2]), argv + 4, argc - 4);

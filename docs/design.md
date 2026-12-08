@@ -1,6 +1,6 @@
 # AgentHub 架构设计与接口契约（阶段 3）
 
-状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7 实操与实测修正）· 修订 2026-12-06  
+状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7、2026-12-07 真机体验优化与轻量化改造）· 修订 2026-12-07  
 前置输入：[charter.md](./charter.md)、[phase1-research.md](./phase1-research.md)、[requirements.md](./requirements.md)、[decisions.md](./decisions.md)  
 配套蓝图：[blueprint.md](./blueprint.md)（逐文件伪代码骨架、依赖白名单与 TODO 清单）
 
@@ -79,11 +79,14 @@ flowchart TD
 AgentHub/
 ├── bin/
 │   ├── agenthub.cmd            # Windows CLI 入口（调用 node dist/cli/index.js）
+│   ├── agenthub-tray.exe       # MSVC 编译产物（gitignored，系统托盘）
 │   └── job-guard.exe           # MSVC 编译产物（gitignored，由 scripts/build-job-guard.ps1 生成）
 ├── native/
-│   └── job-guard.c             # ~150 行零依赖 Win32 辅助（每任务 Job Object + --detach-launch）
+│   ├── job-guard.c             # 零依赖 Win32 辅助（每任务 Job Object + --detach-launch + --new-console）
+│   ├── job-guard.manifest      # 被资源管理器启动时不分配控制台（开机自启不闪黑框，Win11 24H2+）
+│   └── agenthub-tray.c         # 系统托盘图标
 ├── scripts/
-│   └── build-job-guard.ps1     # 用本机 MSVC 编译 bin/job-guard.exe
+│   └── build-job-guard.ps1     # 用本机 MSVC 编译两个 exe（-Only tray 只编托盘）
 ├── skills/
 │   └── agenthub-routing/
 │       └── SKILL.md            # 可选精简路由 Skill（教主控何时派谁、worktree 失败即停等）
@@ -170,32 +173,34 @@ AgentHub/
 - **仅监听 `127.0.0.1:<port>`**；
 - **所有请求（HTTP + WS）必须校验 `Host` 白名单**：严格匹配 `127.0.0.1:<port>` 或 `localhost:<port>`，否则 `403`；
 - **Bearer 通道（MCP / CLI / `attach` / `watch`）**：校验 `Host` + `Authorization: Bearer <masterToken>`（`timingSafeEqual`），**不要求 `Origin` 头**（避免 CLI/MCP 的 POST 被误拒）；
-- **Cookie 通道（浏览器状态页 HTTP API + `WS /ws/ui`）**：校验 `Host` + `HttpOnly; SameSite=Strict` 的 `ah_session` Cookie（有效期持续至 Daemon 下次重启）；**所有非 GET/HEAD 请求与 WS 握手必须携带匹配的 `Origin`**（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），**GET/HEAD 请求仅在携带 `Origin` 时校验**（浏览器同源 GET 默认不带 `Origin`）；
-- **登录流程**：`status_url` 恒为纯净 `http://127.0.0.1:<port>/`（不带任何登录码）；`agenthub ui` 经 Bearer 调 `POST /api/auth/login-code` 换取 15 秒一次性码 → 经 `explorer.exe` / Win32 `ShellExecute`（绝不用 `cmd /c start`）打开默认浏览器访问 `/auth/callback?code=...` → 立即销毁该码并种 `ah_session` Cookie 跳转 `/`；未登录访问 `/` 提示“请运行 `agenthub ui`”。
+- **浏览器通道（状态页 + 网页 API + `WS /ws/ui`，免登录）**：校验 `Host`；**所有非 GET/HEAD 请求与 WS 握手必须携带同源 `Origin`**（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），GET/HEAD 仅在携带 `Origin` 时校验；不返回任何 CORS 放行头。已知代价：本机进程可伪造 `Origin`；
+- **打开状态页**：`status_url` 恒为 `http://127.0.0.1:<port>/`；`agenthub ui`、托盘双击直接打开它。`autoOpenUiOnSpawn`（默认关）打开后，`spawn` 时若无 `WS /ws/ui` 连接则经 `rundll32 url.dll,FileProtocolHandler` 弹出（10 秒防抖）；Daemon 启动本身不弹页。
+
+### 6.1.1 托盘与开机自启
+- Daemon 写完 `runtime.json` 后以 detached 拉起 `agenthub-tray.exe --parent-pid --port --node --cli`（不含主令牌）；托盘监视父进程，退出即删图标。右键“退出”经确认框后运行 `node <cli> stop`。
+- `launchAtLogin`（默认关）：`PATCH /api/config` 时经 `reg.exe` 写 / 删 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AgentHub`（`"<job-guard.exe>" --detach-launch -- "<node.exe>" "<dist\daemon\main.js>"`）；失败则开关退回原值。注册表与桌面动作经 `DesktopIntegration` 注入，`startDaemon` 默认关闭，只有进程入口启用。
 
 ### 6.2 HTTP & WebSocket 端点清单
 | 端点 | 鉴权 | 作用 |
 | --- | --- | --- |
 | `GET /api/health` | Bearer | 单实例探活（`pid`、`port`、`startedAt`） |
-| `POST /api/auth/login-code` | Bearer | 为 `agenthub ui` 签发 15 秒单次作废登录码 |
-| `GET /auth/callback?code=...` | 一次性 code | 种 `HttpOnly` Cookie 并 302 跳转 `/` |
 | `POST /api/daemon/stop` | Bearer | 触发优雅停机（先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP、清 `runtime.json`、落盘日志并退出；每后台进程 3 秒优雅时限，超时经 Job Object 强杀并核对 PID 存活） |
 | `POST /api/tasks` | Bearer | MCP `spawn`（对外 JSON 一律 `snake_case`，仅在 `spawn` / `claim` 返回 `owner_token`） |
-| `GET /api/tasks` | Bearer / Cookie | MCP `status` & 网页分页列表（`owner_token`、`limit`、`before`；任务视图与事件视图均不回传 `owner_token` 防 Cookie 泄露） |
-| `GET /api/tasks/:id/transcript` | Bearer / Cookie | MCP `transcript`（`:id` 为纯数字） |
-| `GET /api/tasks/:id/events` | Bearer / Cookie | 状态页折叠事件流读取单任务历史事件（默认 200 条、上限 500 条；不含 `owner_token`；新事件由 `WS /ws/ui` 推送） |
+| `GET /api/tasks` | Bearer / 浏览器 | MCP `status` & 网页分页列表（`owner_token`、`limit`、`before`；任务视图与事件视图均不回传 `owner_token` 列表免登录可读） |
+| `GET /api/tasks/:id/transcript` | Bearer / 浏览器 | MCP `transcript`（`:id` 为纯数字） |
+| `GET /api/tasks/:id/events` | Bearer / 浏览器 | 状态页折叠事件流读取单任务历史事件（默认 200 条、上限 500 条；不含 `owner_token`；新事件由 `WS /ws/ui` 推送） |
 | `GET /api/tasks/:id/attach-spec` | Bearer | 为 `agenthub attach` 下发原生 CLI 命令、参数与 `cwd`；**仅在 `state === 'handing_off'`（或重启重连窗口内）且 `attachConnId === null` 时放行，否则 `409 Conflict`** |
 | `POST /api/tasks/:id/reply` | Bearer | MCP `reply`（强校验 `owner_token`） |
 | `POST /api/tasks/:id/cancel` | Bearer | MCP `cancel`（强校验 `owner_token`） |
 | `POST /api/tasks/:id/claim` | Bearer | MCP `claim`（随时允许，向原 owner 发 `claimed`） |
 | `GET /api/events/wait` | Bearer | MCP `wait` & `agenthub watch`（`after_seq` 全局游标，须带 `owner_token` 或 `task_ids`，上限 600s；返回 `ok` / `still_running` / `cursor_expired`；客户端断连立刻注销等待者） |
-| `POST /api/tasks/:id/handoff` | Cookie | 网页 `[接手]`（`detach=false`）或 `[彻底接管]`（`detach=true`） |
-| `POST /api/tasks/:id/handback` | Cookie | 网页 `[交还给主控]`（带可选 `human_note`，上限 2000 字；读回失败返回 `502` / `readback_failed` 并留在原状态） |
-| `POST /api/tasks/:id/resume-limit` | Cookie | 网页 `[继续放行]` |
-| `POST /api/tasks/:id/retry` | Cookie | 网页 `[重试]`（额度用尽后重发最后指令） |
-| `POST /api/tasks/:id/abort` | Cookie | 网页 `[中止]` |
-| `GET /api/config` & `PATCH /api/config` | Cookie | 设置抽屉读写配置 |
-| `WS /ws/ui` | Cookie (+Origin) | 状态页实时事件与折叠流推送（所有 `task_updated` / `hub_event` 经视图脱敏，绝不发 `owner_token`；静态页 CSP `connect-src` 显式放行本机 `ws://`） |
+| `POST /api/tasks/:id/handoff` | 浏览器 | 网页 `[点开亲自聊]`（`detach=false`；旧 `detached` 任务传 `true`） |
+| `POST /api/tasks/:id/handback` | 浏览器 | 网页 `[交给主控继续]`（带可选 `human_note`，上限 2000 字；读回失败返回 `502` / `readback_failed` 并留在原状态） |
+| `POST /api/tasks/:id/resume-limit` | 浏览器 | 网页轮数上限时的 `[交给主控继续]` |
+| `POST /api/tasks/:id/retry` | 浏览器 | 网页 `[重试]`（额度用尽后重发最后指令） |
+| `POST /api/tasks/:id/abort` | 浏览器 | 网页 `[停下]` |
+| `GET /api/config` & `PATCH /api/config` | 浏览器 | 设置抽屉读写配置 |
+| `WS /ws/ui` | 浏览器（强检 Origin） | 状态页实时事件与折叠流推送（所有 `task_updated` / `hub_event` 经视图脱敏，绝不发 `owner_token`；静态页 CSP `connect-src` 显式放行本机 `ws://`） |
 | `WS /ws/attach/:id` | Bearer | `attach` 长连接：**准入同 `attach-spec`（否则 `409`，二次校验失败用 `4409` 关闭；CLI 须收到 `{"type":"accepted"}` 确认帧后再拉起原生 CLI，防双开同写会话）**；断连即视为 CLI 退出；Daemon 停机用 `1001` 关闭且不改任务状态，`attach` 重连失败**不影响用户继续用原生 CLI**，CLI 退出后 `attach` 安静退出 |
 
 ---
@@ -204,8 +209,8 @@ AgentHub/
 
 ### 7.1 7 个 MCP 工具的面向模型说明文案（写入 `src/mcp/server.ts`）
 每个工具的 `description` 必须精准引导主控正确协作，不靠猜：
-- **`spawn`**：*"Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `owner_token` (pass your existing `owner_token` so multiple tasks in this conversation share one token for `wait`), `name`, `model`, `owner_label`. Returns immediately with numeric `task_id` (displayed as `#N`), `owner_token`, `latest_seq`, and `status_url`. Does NOT block; call `wait` with `after_seq` to collect results."*
-- **`wait`**：*"Wait for new events across your tasks using cursor `after_seq` (events are never deleted on read; pass previous `last_seq` on next call). Returns immediately on `turn_completed`, `turn_failed`, `handback_completed` (includes optional human note & latest reply), `user_takeover` (you may work on other things instead of polling tightly), `user_detached`, `claimed`, `quota_exhausted`, `round_limit_reached`, `watchdog_timeout`, `interrupted_by_restart`, `interrupted_by_stop`, or `failed`. If `cursor_expired`, call `status` to resync."*
+- **`spawn`**：内置三家 `model` / `effort` 参数速查（`claude`：`model` 如 `opus`/`sonnet`、`effort` `low|medium|high|xhigh|max`；`codex` / `agy`：`model`、`effort` `low|medium|high|xhigh`），并明确提示省略即走默认、**不要为了查参数去翻 AgentHub 源码或本机 CLI 配置文件**（原文见 `src/mcp/server.ts` `TOOL_DESCRIPTIONS.spawn`）。
+- **`wait`**：明确提示默认超时 45 秒、**单次 `timeout_seconds` 保持 ≤ 50 秒**以避开各家主控 60s–180s 硬超时（Antigravity 实测 180s），返回 `still_running` 时用同一 `after_seq` 重调即可（原文见 `src/mcp/server.ts` `TOOL_DESCRIPTIONS.wait`）。
 - **`reply`**：*"Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart."*
 - **`status`**：*"Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`."*
 - **`cancel`**：*"Interrupt a running turn and return the task to `idle` (session is preserved for later `reply`). Requires matching `owner_token`."*
@@ -223,7 +228,7 @@ AgentHub/
 
 1. **命令入口安装（不全局 `npm install`）**：
    - 将仓库 `bin\agenthub.cmd` 所在路径加入用户 `PATH`（或在用户批准下放入现有 `PATH` 工具目录），执行 `agenthub --version` 验证。
-   - **回滚**：从用户 `PATH` 移除该条目即可，零注册表服务/开机自启残留。
+   - **回滚**：从用户 `PATH` 移除该条目即可；若打开过开机自启，先在网页关掉（删除 `HKCU\...\Run\AgentHub`）。打开开机自启须按 `environment-footprints.md` 登记。
 2. **三家主控 MCP 注册（服务名固定 `agenthub`，`command` 一律写 `node.exe` 绝对路径，如 `D:\App\scoop\apps\nodejs\current\node.exe`，防 GUI 应用继承的 PATH 不一致）**：
    - **Claude Desktop**（本机为 MSIX 安装 `Claude_pzs8sxrjxfjjc`，`%APPDATA%\Claude` 为空）：具体配置文件路径以应用内 **Settings → Developer → Edit Config** 实际打开的文件为准（阶段 4 实测确认后记录）；
    - **Claude Code CLI**：使用官方命令 `claude mcp add -s user agenthub -- "D:\App\scoop\apps\nodejs\current\node.exe" "D:\Develop\Projects\AgentHub\dist\mcp\server.js"` 注册，**绝不手改正在被 CLI 改写的 `~/.claude.json`**；

@@ -42,7 +42,8 @@ test('--version / --help 任何时候可用；AGENTHUB_CHILD=1 时其余子命�
 test('真实端到端：start 独立拉起 Daemon → 重复 start 幂等 → stop 优雅关闭并清 runtime.json', { skip: process.platform !== 'win32' }, async (t: TestContext) => {
   const dataDir = await makeDataDir(t);
   const port = await getFreePort();
-  const env = { AGENTHUB_DATA_DIR: dataDir, AGENTHUB_PORT: String(port) };
+  // AGENTHUB_NO_DESKTOP：真实 Daemon，但绝不弹浏览器、绝不放托盘图标
+  const env = { AGENTHUB_DATA_DIR: dataDir, AGENTHUB_PORT: String(port), AGENTHUB_NO_DESKTOP: '1' };
   const runtimePath = path.join(dataDir, 'runtime.json');
   t.after(() => {
     // 兜底：测试中途失败也不留 Daemon

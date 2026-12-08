@@ -29,6 +29,7 @@ export interface StartSessionOpts {
   cwd: string;
   profileDir?: string;
   model?: string;
+  effort?: string; // 推理强度；适配器按各家方式透传，不支持的安全忽略
   resumeSessionId?: string | null;
   initialPrompt: string;
   agyDisableDefaultCustomizations?: boolean;

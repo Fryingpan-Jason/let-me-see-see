@@ -26,7 +26,7 @@ const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'
 /** 仅在 is_error 的结果里匹配，兜底识别包在普通回复中的额度用尽 / 过载（Claude #53461）。 */
 const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
 
-export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string): string[] {
+export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string): string[] {
   return [
     '-p',
     '--input-format', 'stream-json',
@@ -39,6 +39,7 @@ export function buildClaudeArgs(sessionId: string, resume: boolean, model?: stri
     '--forward-subagent-text',
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []), // claude --help：low / medium / high / xhigh / max
   ];
 }
 
@@ -137,7 +138,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     const sessionId = resume ? opts.resumeSessionId! : randomUUID();
     const guarded = spawnInJob({
       exe: resolveRealExe('claude'),
-      args: buildClaudeArgs(sessionId, resume, opts.model),
+      args: buildClaudeArgs(sessionId, resume, opts.model, opts.effort),
       cwd: opts.cwd,
       env: buildCleanChildEnv(process.env, opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : undefined),
     });

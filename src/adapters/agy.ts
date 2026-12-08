@@ -36,6 +36,15 @@ export function buildAgyArgs(disableDefaultCustomizations: boolean): string[] {
 
 export const CLIENT_CAPABILITIES = { fs: { readTextFile: false, writeTextFile: false }, terminal: false };
 
+/**
+ * 会话建好后要设置的配置项：agy acp 没有 --model / --effort 参数，二者都经 session/set_config_option 设置。
+ * 实测 configOptions 含 model 与 thought_level（low / medium / high / xhigh）；effort 映射到 thought_level，
+ * 不支持的取值（如 max）由服务端拒绝，适配器只记一条失败活动、不中断会话。
+ */
+export function agyConfigUpdates(model?: string, effort?: string): Array<{ configId: string; value: string }> {
+  return [...(model ? [{ configId: 'model', value: model }] : []), ...(effort ? [{ configId: 'thought_level', value: effort }] : [])];
+}
+
 /** 万一仍收到权限请求（理论上 --dangerously-skip-permissions 下不会）：选第一个“允许”选项，与全自动语义一致。 */
 export function answerPermissionRequest(params: unknown): unknown {
   const options = ((params as { options?: Array<{ optionId?: string; kind?: string }> } | null)?.options ?? []).filter((o) => o?.optionId);
@@ -230,11 +239,11 @@ export class AgyAdapter implements HarnessAdapter {
         const r = await peer.request<{ sessionId: string }>('session/new', { cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS);
         state.sessionId = r.sessionId;
       }
-      if (opts.model) {
-        // agy acp 没有 --model 参数：经 session/set_config_option 设置；失败只告知，不中断会话
+      for (const u of agyConfigUpdates(opts.model, opts.effort)) {
+        // 失败只告知，不中断会话
         await peer
-          .request('session/set_config_option', { sessionId: state.sessionId, configId: 'model', value: opts.model }, HANDSHAKE_TIMEOUT_MS)
-          .catch((e: Error) => cb.onActivity(generation, `设置模型 ${opts.model} 失败：${e.message}`, 'set_model', 'failed'));
+          .request('session/set_config_option', { sessionId: state.sessionId, ...u }, HANDSHAKE_TIMEOUT_MS)
+          .catch((e: Error) => cb.onActivity(generation, `设置 ${u.configId}=${u.value} 失败：${e.message}`, 'set_config_option', 'failed'));
       }
       cb.onSessionReady(generation, state.sessionId!);
     })();

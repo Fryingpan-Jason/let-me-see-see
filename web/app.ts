@@ -1,16 +1,30 @@
 // 蓝图 #25 · 极简状态页（requirements §5.3 严格 5 块）：
 // ① 最近活动任务列表（分组置顶 + 分页）② 折叠式实时事件流 ③ 底部文件改动 / 可能冲突条
-// ④ 按许可矩阵动态显示的顶部操作栏 ⑤ 极简设置抽屉。
+// ④ 按状态动态显示的顶部操作栏 ⑤ 极简设置抽屉。
 // 不做：归档分组、网页内聊天、Diff 审阅器、多账号切换。所有外部文本一律 textContent，绝不拼 innerHTML。
+// 悬停提示：任意带 data-tip 的元素停 1 秒后在鼠标旁弹出说明（文案与计时在 api.ts）。
 
 import {
   ApiError,
+  CONFLICT_TIP,
+  CONN_TIP_DOWN,
+  CONN_TIP_UP,
+  GROUPS,
+  STALLED_TIP,
+  STATE_LABELS,
+  STATE_TIPS,
+  TAKEOVER_HINT,
+  TAKEOVER_HINT_TIP,
+  actionTip,
   actionsFor,
   connectUi,
+  createHoverTip,
+  dotInfo,
   getConfig,
   listTasks,
   mergeHistory,
   patchConfig,
+  placeTip,
   taskAction,
   taskEvents,
   type ActionButton,
@@ -33,33 +47,6 @@ const loadedHistory = new Set<string>();
 
 // ───────────────────────────── ① 任务列表 ─────────────────────────────
 
-const GROUPS: Array<{ title: string; match: (t: TaskView) => boolean }> = [
-  { title: '异常待处理', match: (t) => ['failed', 'quota_exhausted', 'paused_round_limit'].includes(t.state) || t.stalled_warning },
-  { title: '运行中', match: (t) => t.state === 'starting' || t.state === 'working' },
-  { title: '接手中 / 待交还', match: (t) => ['handing_off', 'takeover', 'takeover_done', 'detached'].includes(t.state) },
-  { title: '空闲', match: () => true },
-];
-
-const STATE_TEXT: Record<string, string> = {
-  starting: '启动中',
-  working: '运行中',
-  idle: '空闲',
-  paused_round_limit: '已暂停（达往返上限）',
-  quota_exhausted: '额度用尽',
-  handing_off: '交接中',
-  takeover: '接手中',
-  takeover_done: '接手结束·待交还',
-  detached: '已彻底接管',
-  failed: '启动失败',
-};
-
-function dotColor(t: TaskView): string {
-  if (t.state === 'failed' || t.state === 'quota_exhausted' || t.possible_conflicts.length > 0) return 'red';
-  if (t.stalled_warning || t.state === 'paused_round_limit') return 'yellow';
-  if (t.state === 'working' || t.state === 'starting') return 'green';
-  return 'gray';
-}
-
 function renderList(): void {
   const root = $('task-groups');
   root.replaceChildren();
@@ -69,13 +56,19 @@ function renderList(): void {
     const items = sorted.filter((t) => !placed.has(t.task_id) && g.match(t));
     if (items.length === 0) continue;
     const box = el('div', 'group');
-    box.append(el('h3', '', `${g.title}（${items.length}）`));
+    const head = el('h3');
+    head.append(el('span', `dot ${g.color}`), `${g.title}（${items.length}）`);
+    box.append(tip(head, g.tip));
     for (const t of items) {
       placed.add(t.task_id);
       const row = el('div', `task${t.task_id === selected ? ' selected' : ''}`);
-      row.append(el('span', `dot ${dotColor(t)}`), el('span', 'name', `${t.display_id} ${t.name}`), el('span', 'badge', t.harness));
-      const meta = [STATE_TEXT[t.state] ?? t.state, t.owner_label ?? '', `已运行 ${since(t.created_at)}`].filter(Boolean).join(' · ');
-      row.append(el('span', 'meta', meta));
+      const dot = dotInfo(t);
+      row.append(tip(el('span', `dot ${dot.color}`), dot.tip), el('span', 'name', `${t.display_id} ${t.name}`), el('span', 'badge', t.harness));
+      const meta = el('span', 'meta');
+      const rest = [t.owner_label ?? '', `已运行 ${since(t.created_at)}`].filter(Boolean).join(' · ');
+      meta.append(stateLabel(t.state), ` · ${rest}`);
+      if (t.possible_conflicts.length > 0) meta.append(' · ', tip(el('span', 'conflict-mark', '⚠ 文件可能冲突'), CONFLICT_TIP));
+      row.append(meta);
       row.onclick = () => void select(t.task_id);
       box.append(row);
     }
@@ -124,8 +117,11 @@ function renderDetail(): void {
   $('empty').hidden = Boolean(t);
   $('task-detail').hidden = !t;
   if (!t) return;
-  $('d-title').textContent = `${t.display_id} ${t.name} · ${t.harness}${t.model ? ` · ${t.model}` : ''}`;
-  $('d-state').textContent = `${STATE_TEXT[t.state] ?? t.state}${t.detach_mode ? '（彻底接管）' : ''}${t.stalled_warning ? ' · ⚠ 长时间无活动' : ''} · ${t.cwd}`;
+  $('d-title').textContent = `${t.display_id} ${t.name} · ${[t.harness, t.model, t.effort].filter(Boolean).join(' · ')}`;
+  const state = $('d-state');
+  state.replaceChildren(stateLabel(t.state));
+  if (t.stalled_warning) state.append(' · ', tip(el('span', '', '⚠ 长时间无活动'), STALLED_TIP));
+  state.append(` · ${t.cwd}`);
   const errBox = $('d-error');
   errBox.hidden = !t.last_error;
   errBox.textContent = t.last_error ?? '';
@@ -137,9 +133,14 @@ function renderDetail(): void {
 function renderActions(t: TaskView): void {
   const box = $('actions');
   box.replaceChildren();
-  for (const a of actionsFor(t.state, t.detach_mode)) {
+  const actions = actionsFor(t.state);
+  // 任务状态变了、已经不能读回时收起备注确认条
+  if (!actions.some((a) => a.needsNote)) $('handback-box').hidden = true;
+  if (t.state === 'handing_off' || t.state === 'takeover') box.append(tip(el('span', 'hint', TAKEOVER_HINT), TAKEOVER_HINT_TIP));
+  for (const a of actions) {
     const b = el('button', a.kind ?? '', a.label) as HTMLButtonElement;
     b.type = 'button';
+    tip(b, actionTip(t.state, a));
     b.onclick = () => (a.needsNote ? openHandback() : void runAction(t.task_id, a, b));
     box.append(b);
   }
@@ -171,18 +172,18 @@ function renderStream(): void {
 }
 
 const EVENT_TEXT: Record<string, string> = {
-  turn_completed: '回合结束',
-  turn_failed: '回合失败',
-  handback_completed: '已交还给主控',
-  user_takeover: '用户接手',
-  user_detached: '用户彻底接管',
-  claimed: '已被其他对话认领',
-  watchdog_timeout: '长时间无活动（看门狗告警）',
-  round_limit_reached: '达到无人值守往返上限，已暂停',
+  turn_completed: '这一轮干完了',
+  turn_failed: '这一轮出错了',
+  handback_completed: '已交给主控继续',
+  user_takeover: '你点开亲自聊了',
+  user_detached: '你点开亲自聊了',
+  claimed: '换了一个主控对话来管它',
+  watchdog_timeout: '好一会儿没动静',
+  round_limit_reached: '自动来回到上限，已暂停',
   quota_exhausted: '额度用尽',
-  interrupted_by_restart: 'Daemon 重启打断了当前回合',
-  interrupted_by_stop: 'agenthub stop 中止了当前回合',
-  resumed_by_user: '用户已放行',
+  interrupted_by_restart: 'AgentHub 重启，打断了这一轮',
+  interrupted_by_stop: 'AgentHub 退出，打断了这一轮',
+  resumed_by_user: '你让主控继续了',
   failed: '启动失败',
 };
 
@@ -194,7 +195,7 @@ function eventItem(e: EventView): HTMLElement {
   if (e.human_note) d.append(el('pre', '', `用户备注：${e.human_note}`));
   if (e.reply_text) d.append(el('pre', '', e.reply_text + (e.truncated ? '\n…（已截断，完整内容见 transcript）' : '')));
   if (e.error) d.append(el('pre', '', e.error));
-  if (e.conflict_files?.length) d.append(el('pre', '', `可能冲突：\n${e.conflict_files.join('\n')}`));
+  if (e.conflict_files?.length) d.append(tip(el('pre', '', `可能冲突：\n${e.conflict_files.join('\n')}`), CONFLICT_TIP));
   li.append(d);
   return li;
 }
@@ -204,7 +205,7 @@ function workItem(g: Extract<StreamItem, { kind: 'work' }>): HTMLElement {
   const d = el('details');
   const secs = Math.max(1, Math.round((g.lastAt - g.startedAt) / 1000));
   const last = g.activities.at(-1)?.summary ?? (g.textTail ? '正在输出…' : '工作中…');
-  d.append(el('summary', '', `Worked for ${secs}s › ${last}`));
+  d.append(el('summary', '', `干了 ${secs} 秒 › ${last}`));
   for (const a of g.activities) {
     d.append(el('div', `act${a.status === 'failed' ? ' failed' : ''}`, `${a.summary}${a.detail ? `  ${a.detail}` : ''}`));
   }
@@ -216,12 +217,16 @@ function workItem(g: Extract<StreamItem, { kind: 'work' }>): HTMLElement {
 function renderFiles(t: TaskView): void {
   const conflicts = new Set(t.possible_conflicts);
   const summary = $('files-summary');
-  summary.textContent = `改动文件 ${t.touched_files_count}${conflicts.size ? ` · ⚠ 可能冲突 ${conflicts.size}` : ''}`;
+  summary.textContent = `改动文件 ${t.touched_files_count}${conflicts.size ? ` · ⚠ 文件可能冲突 ${conflicts.size}` : ''}`;
   summary.className = conflicts.size ? 'has-conflict' : '';
+  tip(summary, conflicts.size ? '有文件可能和别的子代理改撞了（只是提醒）；点开看清单，提交前人工核对。' : '这个任务改过的文件；点一下展开清单。');
   const list = $('files-list');
   list.replaceChildren();
   const files = [...new Set([...t.possible_conflicts, ...t.touched_files])];
-  for (const f of files) list.append(el('li', conflicts.has(f) ? 'conflict' : '', conflicts.has(f) ? `${f}（可能冲突）` : f));
+  for (const f of files) {
+    const li = el('li', conflicts.has(f) ? 'conflict' : '', conflicts.has(f) ? `${f}（可能冲突）` : f);
+    list.append(conflicts.has(f) ? tip(li, CONFLICT_TIP) : li);
+  }
 }
 
 // ───────────────────────────── 实时推送 ─────────────────────────────
@@ -260,6 +265,8 @@ async function openSettings(): Promise<void> {
     ($('s-watchdog') as HTMLInputElement).value = String(c.watchdogMinutes);
     ($('s-rounds') as HTMLInputElement).value = String(c.autoRoundLimit);
     ($('s-idle') as HTMLInputElement).value = String(c.idleRecycleMinutes);
+    ($('s-autoopen') as HTMLInputElement).checked = c.autoOpenUiOnSpawn;
+    ($('s-login') as HTMLInputElement).checked = c.launchAtLogin;
     $('s-msg').hidden = true;
     $('settings').hidden = false;
   } catch (err) {
@@ -275,6 +282,8 @@ async function saveSettings(): Promise<void> {
       watchdogMinutes: Number(($('s-watchdog') as HTMLInputElement).value),
       autoRoundLimit: Number(($('s-rounds') as HTMLInputElement).value),
       idleRecycleMinutes: Number(($('s-idle') as HTMLInputElement).value),
+      autoOpenUiOnSpawn: ($('s-autoopen') as HTMLInputElement).checked,
+      launchAtLogin: ($('s-login') as HTMLInputElement).checked,
     });
     $('settings').hidden = true;
   } catch (err) {
@@ -290,6 +299,54 @@ function el(tag: string, cls = '', text?: string): HTMLElement {
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+function tip<T extends HTMLElement>(e: T, text: string | undefined): T {
+  if (text) e.dataset.tip = text;
+  return e;
+}
+
+function stateLabel(state: TaskView['state']): HTMLElement {
+  return tip(el('span', 'state-label', STATE_LABELS[state] ?? state), STATE_TIPS[state]);
+}
+
+// ───────────────────────────── 悬停提示 ─────────────────────────────
+
+function tipOf(target: unknown): string | null {
+  return target instanceof Element ? (target.closest<HTMLElement>('[data-tip]')?.dataset.tip ?? null) : null;
+}
+
+function installHoverTips(): void {
+  const box = $('tip');
+  const hover = createHoverTip({
+    show(text, x, y) {
+      box.textContent = text;
+      box.style.left = '0px'; // 先归位再量尺寸，避免上次靠右的位置把框挤窄
+      box.style.top = '0px';
+      box.hidden = false;
+      const r = box.getBoundingClientRect();
+      const p = placeTip(x, y, r.width, r.height, document.documentElement.clientWidth, document.documentElement.clientHeight);
+      box.style.left = `${p.left}px`;
+      box.style.top = `${p.top}px`;
+    },
+    hide() {
+      box.hidden = true;
+    },
+    tipAt: (x, y) => tipOf(document.elementFromPoint(x, y)),
+    setTimer: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimer: (id) => window.clearTimeout(id),
+  });
+  document.addEventListener('mousemove', (e) => hover.move(e.clientX, e.clientY), { passive: true });
+  document.addEventListener('mouseover', (e) => {
+    hover.move(e.clientX, e.clientY);
+    hover.over(tipOf(e.target));
+  });
+  document.documentElement.addEventListener('mouseleave', () => hover.leave());
+  window.addEventListener('blur', () => hover.leave());
+  // 用户的点击与滚动（滚轮 / 拖滚动条 / 键盘）。不听 scroll：事件流自动滚到底也会触发它
+  for (const type of ['mousedown', 'wheel', 'touchstart', 'keydown']) {
+    document.addEventListener(type, () => hover.dismiss(), { capture: true, passive: true });
+  }
 }
 
 function banner(text: string): void {
@@ -318,6 +375,7 @@ function oneLine(text: string): string {
   return t.length > 80 ? `${t.slice(0, 80)}…` : t;
 }
 
+installHoverTips();
 $('load-more').onclick = () => void loadMore();
 $('open-settings').onclick = () => void openSettings();
 $('s-close').onclick = () => ($('settings').hidden = true);
@@ -328,13 +386,14 @@ $('handback-confirm').onclick = () => {
   const note = ($('handback-note') as HTMLInputElement).value.trim();
   $('handback-box').hidden = true;
   ($('handback-note') as HTMLInputElement).value = '';
-  void runAction(selected, { label: '交还给主控', action: 'handback', body: note ? { human_note: note } : {} });
+  void runAction(selected, { label: '交给主控继续', action: 'handback', body: note ? { human_note: note } : {} });
 };
 
 connectUi(onUi, (up) => {
   const c = $('conn');
   c.textContent = up ? '实时连接正常' : '实时连接已断开，正在重连…';
   c.className = `conn ${up ? 'ok' : 'down'}`;
+  tip(c, up ? CONN_TIP_UP : CONN_TIP_DOWN);
   if (up) {
     // 每次（重）连上都重新拉一遍列表与当前任务的历史，补上断线期间错过的变化
     loadedHistory.clear();

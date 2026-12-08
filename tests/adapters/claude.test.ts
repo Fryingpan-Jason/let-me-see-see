@@ -37,6 +37,8 @@ test('参数：全自动 + 空 MCP 配置（纯 JSON，无单引号）+ 新会�
   assert.ok(fresh.includes('--forward-subagent-text'));
   assert.equal(fresh[fresh.indexOf('--mcp-config') + 1], '{"mcpServers":{}}');
   assert.deepEqual(fresh.slice(-4), ['--session-id', SID, '--model', 'opus']);
+  assert.deepEqual(buildClaudeArgs(SID, false, 'opus', 'medium').slice(-4), ['--model', 'opus', '--effort', 'medium']);
+  assert.ok(!buildClaudeArgs(SID, false).includes('--effort'), '未指定 effort 不传');
   const resumed = buildClaudeArgs(SID, true);
   assert.deepEqual(resumed.slice(-2), ['--resume', SID]);
   assert.ok(!resumed.includes('--session-id'));

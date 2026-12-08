@@ -8,7 +8,7 @@
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
-import { resolveInstallLayout } from '../infra/win-process.js';
+import { launchTrayIcon, openUrlInBrowser, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { ConfigStore } from '../store/config-store.js';
 import { EventStore } from '../store/event-store.js';
@@ -23,11 +23,20 @@ export interface DaemonHandle {
   stop(): Promise<StopReport>;
 }
 
+/** 碰用户桌面与系统的三个动作；整组可替换或关闭（测试绝不弹浏览器、绝不放托盘图标、绝不改注册表）。 */
+export interface DesktopIntegration {
+  openUiUrl(url: string): void;
+  launchTray(info: { parentPid: number; port: number }): void;
+  setLaunchAtLogin(enabled: boolean): Promise<void>;
+}
+
 export interface StartDaemonOptions {
   dataDir?: string;
   webRoot?: string;
   /** 进程级收尾（真正的 Daemon 里是 process.exit）；测试里传空函数。 */
   exit?: (code: number) => void;
+  /** 默认关闭；只有独立进程入口传 'system' 用真实实现。测试传假实现。 */
+  desktop?: DesktopIntegration | 'system' | null;
 }
 
 export async function startDaemon(opts: StartDaemonOptions = {}): Promise<DaemonHandle> {
@@ -58,6 +67,9 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   });
   await events.load();
 
+  const layout = resolveInstallLayout(process.argv[1]);
+  const desktop = opts.desktop === 'system' ? realDesktop(layout, log) : (opts.desktop ?? null);
+
   const tm = new TaskManager({ registry, events, config, log });
   await tm.recoverAfterRestart();
 
@@ -76,11 +88,14 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     registry,
     events,
     config,
-    webRoot: opts.webRoot ?? resolveInstallLayout(process.argv[1]).webRoot,
+    webRoot: opts.webRoot ?? layout.webRoot,
     onStopRequested: async () => {
       log('收到 agenthub stop，开始优雅停机');
       return stopTasks();
     },
+    ...(desktop
+      ? { openUiUrl: (url: string) => desktop.openUiUrl(url), setLaunchAtLogin: (on: boolean) => desktop.setLaunchAtLogin(on) }
+      : {}),
     onStopResponded: () => {
       void finalize().then(() => exit(0));
     },
@@ -96,6 +111,13 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   });
   await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt }, dataDir);
   log(`AgentHub Daemon 已启动：${statusUrl(port)}（数据目录 ${dataDir}）`);
+
+  // runtime.json 已写好，托盘的「退出」才能经 agenthub stop 找到本进程；托盘失败绝不影响 Daemon
+  try {
+    desktop?.launchTray({ parentPid: process.pid, port });
+  } catch (err) {
+    log(`系统托盘启动失败（不影响使用）：${(err as Error).message}`);
+  }
 
   let finalized: Promise<void> | null = null;
   function finalize(): Promise<void> {
@@ -118,6 +140,21 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       const report = await stopTasks();
       await finalize();
       return report;
+    },
+  };
+}
+
+function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (message: string) => void): DesktopIntegration {
+  const trayFailed = (why: string): void => log(`系统托盘启动失败（不影响使用）：${why}`);
+  return {
+    openUiUrl: (url) => openUrlInBrowser(url),
+    setLaunchAtLogin: (enabled) => setLaunchAtLogin(enabled, layout),
+    launchTray: ({ parentPid, port }) => {
+      const started = launchTrayIcon(
+        { trayExe: layout.trayExe, parentPid, port, nodeExe: layout.nodeExe, cliEntryJs: layout.cliEntryJs },
+        (err) => trayFailed(err.message),
+      );
+      if (!started) trayFailed(`缺少 ${layout.trayExe}（运行 scripts/build-job-guard.ps1 编译）`);
     },
   };
 }
@@ -159,7 +196,8 @@ if (isEntryPoint()) {
   process.on('uncaughtException', (err) => fatal('未捕获异常，Daemon 退出', err));
   process.on('unhandledRejection', (err) => fatal('未处理的 Promise 拒绝，Daemon 退出', err));
 
-  startDaemon({ dataDir })
+  // AGENTHUB_NO_DESKTOP=1：跑真实 Daemon 但不碰桌面与注册表（CLI 端到端测试用）
+  startDaemon({ dataDir, desktop: process.env.AGENTHUB_NO_DESKTOP === '1' ? null : 'system' })
     .then((daemon) => {
       const onSignal = (): void => {
         void daemon.stop().then(() => process.exit(0));

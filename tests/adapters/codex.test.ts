@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCodexArgs, CodexAdapter, codexThreadToTranscript, createCodexEventHandler, hasAgenthubMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
+import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, hasAgenthubMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
 import type { AdapterCallbacks } from '../../src/adapters/adapter.js';
 
 function recorder() {
@@ -99,6 +99,11 @@ test('额度用尽：turn 失败且 codexErrorInfo 属额度类 → onQuotaExhau
     h.on('turn/completed', { turn: { id: 't', status: 'interrupted', items: [] } });
     assert.deepEqual(h.calls.at(-1), ['done', '[Codex 回合被打断]\n1\n2']);
   }
+});
+
+test('turnStartParams：effort 只放在 turn/start（schema TurnStartParams.effort）；未指定不带该字段', () => {
+  assert.deepEqual(turnStartParams('th', '干活', 'medium'), { threadId: 'th', input: [{ type: 'text', text: '干活' }], effort: 'medium' });
+  assert.deepEqual(turnStartParams('th', '干活'), { threadId: 'th', input: [{ type: 'text', text: '干活' }] });
 });
 
 test('不是当前回合的 turn/completed 被忽略', () => {

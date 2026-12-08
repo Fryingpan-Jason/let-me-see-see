@@ -2,20 +2,24 @@
 <#
   用本机 Visual Studio（MSVC）编译：
     native\job-guard.c          -> bin\job-guard.exe（不进 Git）
+    native\agenthub-tray.c      -> bin\agenthub-tray.exe（系统托盘图标，不进 Git）
     tests\native\print-argv.c   -> .local\build\test-bin\print-argv.exe（测试辅助，不进 Git）
   中间产物放 .local\build\obj\。
 
   编译环境（Enter-VsDevShell）只在本脚本自动拉起的子 pwsh 进程里加载，
   不改当前会话、用户或系统环境变量。用法：pwsh -NoProfile -File scripts\build-job-guard.ps1
+  只编托盘（AgentHub 正在运行、job-guard.exe 被占用时用）：加 -Only tray
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('all', 'tray')]
+    [string]$Only = 'all',
     [switch]$InChild
 )
 $ErrorActionPreference = 'Stop'
 
 if (-not $InChild) {
-    & pwsh -NoProfile -NonInteractive -File $PSCommandPath -InChild
+    & pwsh -NoProfile -NonInteractive -File $PSCommandPath -Only $Only -InChild
     exit $LASTEXITCODE
 }
 
@@ -37,10 +41,10 @@ foreach ($d in $objDir, $testBin, $binDir) { New-Item -ItemType Directory -Force
 
 $common = @('/nologo', '/O2', '/MT', '/W4', '/WX', '/sdl', '/utf-8', '/DUNICODE', '/D_UNICODE')
 
-function Invoke-Cl([string]$Source, [string]$Output) {
+function Invoke-Cl([string]$Source, [string]$Output, [string[]]$Link = @('/SUBSYSTEM:CONSOLE')) {
     Push-Location $objDir
     try {
-        & cl.exe @common $Source "/Fe:$Output" /link /SUBSYSTEM:CONSOLE
+        & cl.exe @common $Source "/Fe:$Output" /link @Link
         if ($LASTEXITCODE -ne 0) { throw "cl.exe 编译失败：$Source" }
     } finally {
         Pop-Location
@@ -48,5 +52,10 @@ function Invoke-Cl([string]$Source, [string]$Output) {
     Write-Host "OK  $Output"
 }
 
-Invoke-Cl (Join-Path $repo 'native\job-guard.c') (Join-Path $binDir 'job-guard.exe')
-Invoke-Cl (Join-Path $repo 'tests\native\print-argv.c') (Join-Path $testBin 'print-argv.exe')
+if ($Only -eq 'all') {
+    # 清单声明“被资源管理器启动时不自动分配控制台”，开机自启才不闪黑框（Windows 11 24H2 起生效，旧系统忽略）
+    $guardManifest = Join-Path $repo 'native\job-guard.manifest'
+    Invoke-Cl (Join-Path $repo 'native\job-guard.c') (Join-Path $binDir 'job-guard.exe') @('/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$guardManifest")
+    Invoke-Cl (Join-Path $repo 'tests\native\print-argv.c') (Join-Path $testBin 'print-argv.exe')
+}
+Invoke-Cl (Join-Path $repo 'native\agenthub-tray.c') (Join-Path $binDir 'agenthub-tray.exe') @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED')

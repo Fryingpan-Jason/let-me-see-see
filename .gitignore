@@ -5,3 +5,4 @@ data/
 dist/
 dist-tests/
 bin/job-guard.exe
+bin/agenthub-tray.exe

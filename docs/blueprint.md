@@ -1,6 +1,6 @@
 # AgentHub 完整架构伪代码蓝图（阶段 3 编码前防屎山闸门）
 
-状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7 实操与实测修正，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-06  
+状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7、2026-12-07 真机体验优化与轻量化改造，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-07  
 配套文档：[design.md](./design.md)、[requirements.md](./requirements.md)
 
 > **阅读与编码硬规则（防屎山 4 条红线）**：
@@ -83,6 +83,8 @@
     eventRetentionMaxTotal: number;    // 全局保留条数上限，默认 5000
     eventRetentionDays: number;        // 全局保留天数上限，默认 7
     agyDisableDefaultCustomizations: boolean; // 默认 false，待阶段 4 实测后定
+    autoOpenUiOnSpawn: boolean;        // 默认 false
+    launchAtLogin: boolean;            // 默认 false
     profiles: Record<HarnessType, Record<string, { configDir?: string }>>;
   }
 
@@ -192,16 +194,14 @@
 - **核心方法**：`readRuntimeInfo()`、`writeRuntimeInfo(info)`、`clearRuntimeInfo()`。
 
 ### 6. `src/infra/security.ts`
-- **大白话**：本地门卫——只认本机回环访问，区分“程序令牌”和“浏览器 Cookie”，挡掉跨站攻击和 DNS 重绑定。
+- **大白话**：本地门卫——只认本机回环访问，区分“程序令牌”和“免登录但只认同源的浏览器”，挡掉跨站攻击和 DNS 重绑定。
 - **允许导入**：`node:crypto`。
 - **方法签名与伪代码**：
   ```ts
   export class LocalAuthGuard {
     private readonly masterToken: string;   // 每次启动 randomBytes(32)
-    private readonly cookieToken: string;   // 每次启动 randomBytes(32)，重启即作废旧 Cookie
-    private readonly oneTimeCodes = new Map<string, number>(); // code -> expiresAtMs (15s)
 
-    constructor(private readonly port: number)
+    constructor(port: number)
     public getMasterToken(): string
     public validateHostHeader(host: string | undefined): boolean
       // 仅放行 "127.0.0.1:<port>" 与 "localhost:<port>"
@@ -209,15 +209,12 @@
       // 仅放行 "http://127.0.0.1:<port>" 与 "http://localhost:<port>"
     public verifyBearerRequest(host: string | undefined, authHeader: string | undefined): boolean
       // Bearer 通道（MCP / CLI / attach / watch）：校验 Host + timingSafeEqual(masterToken)，不要求 Origin
-    public verifyCookieRequest(host: string | undefined, origin: string | undefined, cookieHeader: string | undefined, requireOrigin: boolean): boolean
-      // Cookie 通道（网页 API / WS）：校验 Host + Cookie；凡非 GET 或 WS 握手（或带了 Origin）强制校验 Origin
-    public issueOneTimeCode(): string
-    public consumeOneTimeCode(code: string): string | null
-      // 核验未过期后立刻删除 code，返回 Set-Cookie: ah_session=<cookieToken>; HttpOnly; SameSite=Strict; Path=/
+    public verifyBrowserRequest(host: string | undefined, origin: string | undefined, requireOrigin: boolean): boolean
+      // 浏览器通道（免登录）：校验 Host；非 GET 或 WS 握手（或带了 Origin）强制校验 Origin
   }
   ```
 - **TODO**：
-  - [ ] 覆盖 `node:test`：Bearer 无 Origin 通过、Cookie 跨站 Origin 拒绝、伪造 Host 拒绝、code 重放拒绝。
+  - [ ] 覆盖 `node:test`：Bearer 无 Origin 通过、跨站 Origin 拒绝、伪造 Host 拒绝。
 
 ### 7. `native/job-guard.c` & `src/infra/job-object.ts`
 - **大白话**：Windows 专属小看门人，干两件事：① 把每个后台子代理关进独立“进程笼子”，崩了或强杀时连带清光孙子进程；② 帮 `agenthub start` 尝试跳出主控的笼子独立运行。
@@ -287,11 +284,16 @@
     // 2. 兜底（无 wt 或参数含 ';'）: spawn(nodeExe, [cliEntryJs, 'attach', taskId], { windowsHide: false, stdio: 'ignore' }).unref()（不带 detached，因 detached:true 会给子进程 DETACHED_PROCESS 导致无控制台 EBADF；Daemon 自身无控制台时 Windows 会为其分配新控制台，attach 侧经 openConsoleStdio 重开 CONIN$/CONOUT$ 交给原生 CLI）
     // cwd 由 attach 从 attach-spec 获取，在启动原生 CLI 时设置；绝不绑定 Daemon 的 Job Object
 
+  export function launchTrayIcon(opts: TrayLaunchOptions, onError): boolean
+    // detached 拉起 bin/agenthub-tray.exe；命令行只有 PID / 端口 / 安装路径
+  export function setLaunchAtLogin(enabled: boolean, layout, runReg?: RegRunner): Promise<void>
+    // reg.exe 写 / 删 HKCU Run 的 AgentHub 项（命令 ≤260 字符）；测试注入假 runReg
+
   export function openConsoleStdio(stdinIsTTY: boolean, stdoutIsTTY: boolean): 'inherit' | [number, number, number]
     // 兜底路径下 attach 重开本进程控制台 CONIN$/CONOUT$ 交给原生 CLI；无控制台时退回 'inherit'
 
   export function openUrlInBrowser(url: string): void
-    // 使用 %SystemRoot%\explorer.exe <url>（仅放行 http://127.0.0.1:<port>/ 与 http://localhost:<port>/），绝不使用 cmd /c start
+    // 使用 %SystemRoot%\System32\rundll32.exe url.dll,FileProtocolHandler <url>（仅放行 http://127.0.0.1:<port>/ 与 http://localhost:<port>/），绝不用 explorer.exe（管理员终端下带查询串会误弹文档文件夹）或 cmd /c start
   ```
 - **TODO**：
   - [ ] 阶段 4 实测 Scoop Node 下 `@openai/codex@0.174.0` 原生 `.exe` 的精确路径查找逻辑。
@@ -557,18 +559,19 @@
 ## Layer 5 · 接口、Daemon、MCP、CLI 与极薄状态页（绝不导入 `adapters/`）
 
 ### 21. `src/daemon/http-server.ts`
-- **大白话**：只听 `127.0.0.1` 的本地门面，负责鉴权、静态网页、REST API 和两路 WebSocket（管住全部 `WebSocket` 对象不泄漏给核心层）。
+- **大白话**：只听 `127.0.0.1` 的本地门面，负责鉴权、静态网页、开机自启开关、REST API 和两路 WebSocket（管住全部 `WebSocket` 对象不泄漏给核心层）。
 - **允许导入**：`node:http`、`node:fs`、`node:path`、`node:crypto`、`ws`、`../shared/*`、`../infra/security.js`、`../store/*`、`../core/task-manager.js`。
 - **关键细节（含 S5 约定）**：
   - 对 `registry-store` **严格只读**（仅服务 `GET /api/tasks` 分页查询），任何任务状态变更一律经由 `TaskManager`；
-  - 对外 JSON 统一 `snake_case`，任务视图（`taskView`）与事件视图（`eventView`）均**不回传 `owner_token`**（避免浏览器 Cookie 泄露归属令牌）；错误码映射为 `not_found -> 404`、`owner_mismatch -> 403`、`invalid_state -> 409`、`invalid_input -> 400`；
-  - 静态网页仅放行 5 个白名单路径（`/`、`/index.html`、`/styles.css`、`/app.js`、`/api.js`），响应带 `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 CSP；未登录访问提示运行 `agenthub ui`；
+  - 对外 JSON 统一 `snake_case`，任务视图（`taskView`）与事件视图（`eventView`）均**不回传 `owner_token`**（网页免登录可读）；错误码映射为 `not_found -> 404`、`owner_mismatch -> 403`、`invalid_state -> 409`、`invalid_input -> 400`；
+  - 静态网页仅放行 5 个白名单路径（`/`、`/index.html`、`/styles.css`、`/app.js`、`/api.js`），响应带 `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 CSP；免登录；
+  - `PATCH /api/config` 串行执行；`launchAtLogin` 经注入的 `setLaunchAtLogin` 生效，失败退回原值并返回 500；
   - `POST /api/daemon/stop` 先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP 服务、清 `runtime.json`、落盘日志并退出；
   - 维护 `attachWsMap = new Map<string, WebSocket>()`，WS 握手先调 `taskManager.canAcceptAttach(id)`（不通过直接 `409 Conflict` 拒绝），连接接受后发确认帧并通知 `onAttachConnected(id, connId)`，断连通知 `onAttachDisconnected(id, connId)`；
-  - Bearer 路由只检 `Host` + `Bearer`（不要求 `Origin`）；Cookie 路由对非 GET/HEAD 与 WS 握手强检 `Origin`，GET 仅在带 `Origin` 时校验。
+  - Bearer 路由只检 `Host` + `Bearer`（不要求 `Origin`）；浏览器路由对非 GET/HEAD 与 WS 握手强检 `Origin`，GET 仅在带 `Origin` 时校验。
 
 ### 22. `src/daemon/main.ts`
-- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、写 `daemon.log`、听关闭信号体面收尾。
+- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、拉托盘（`DesktopIntegration` 默认关闭，只有进程入口启用）、写 `daemon.log`、听关闭信号体面收尾。
 - **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
 
 ### 23. `src/mcp/server.ts`
@@ -581,12 +584,15 @@
 - **允许导入**：`node:child_process`、`ws`、`../shared/types.js`、`../shared/paths.js`、`../shared/protocol-utils.js`（S6 新增：`attach` 用 `buildCleanChildEnv` 注入 `AGENTHUB_CHILD=1` 并剥离残留 API Key）、`../infra/runtime-file.js`、`../infra/win-process.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
 - **关键细节**：
   - `start`：调用 `spawnDetachedDaemonViaGuard`（`job-guard --detach-launch`），若 `breakawaySucceeded === false` 打印提示“可能随主控关闭”；
-  - `ui`：调 `POST /api/auth/login-code` → 调 `openUrlInBrowser`（`explorer.exe` / Win32 `ShellExecute`，绝不用 `cmd /c start`）打开 `/auth/callback?code=...`；
+  - `ui`：调 `openUrlInBrowser` 直接打开 `http://127.0.0.1:<port>/`；
   - `attach <id>`：先调 `GET /api/tasks/:id/attach-spec`（遇 `409` 直接报错退出防双开）→ 连 `WS /ws/attach/:id` 并**等待服务端发送接受确认帧后**，才在 `spec.cwd` 下注入 `AGENTHUB_CHILD=1` 继承 stdio 启动真实 `.exe` 原生 CLI；**Daemon 停机导致 WS 重连失败时绝不干扰原生 CLI，等用户退出 CLI 后安静退出**；
   - `watch`：长轮询 `GET /api/events/wait`，收到事件打印 JSON 并 `exit 0`。
 
 ### 25. `web/`（4 个极简文件 + `tsconfig.web.json` 零打包编译）
 - `web/index.html`、`web/styles.css`、`web/api.ts`、`web/app.ts`：由 `tsc -p tsconfig.web.json` 直接编成 `dist/web/*.js` 浏览器原生 ES Module，Daemon 直接静态托管；界面展示纯数字 `id` 为 `#${task.id}`。
+
+### 原生程序 `native/agenthub-tray.c`
+- 纯 Win32 托盘：悬停显示状态与端口、双击打开状态页、右键两项；退出经 `MessageBoxW` 确认后运行 `node <cli> stop`；监视父 Daemon，退出即删图标；`--no-icon` 仅供测试。
 
 ### 26. `skills/agenthub-routing/SKILL.md`
 - **大白话**：可选挂给主控的极简使用说明，教它何时派谁、worktree 建失败就立刻停、看到用户接手别傻刷 `wait`。

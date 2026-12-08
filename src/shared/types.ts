@@ -39,6 +39,7 @@ export interface TaskRecord {
   profile: string; // 默认 "default"
   cwd: string;
   model?: string;
+  effort?: string; // 推理强度（如 low / medium / high / xhigh / max），各家按自己的方式透传
   sessionId: string | null; // 官方 session_id / thread_id
   ownerToken: string;
   ownerLabel?: string;
@@ -87,6 +88,8 @@ export interface HubConfig {
   eventRetentionMaxTotal: number; // 全局保留条数上限，默认 5000
   eventRetentionDays: number; // 全局保留天数上限，默认 7
   agyDisableDefaultCustomizations: boolean; // 默认 false，待阶段 4 实测后定
+  autoOpenUiOnSpawn: boolean; // 默认 false：派任务时若没有浏览器连着状态页，自动打开
+  launchAtLogin: boolean; // 默认 false：开机自动静默启动（HKCU\...\Run 的 AgentHub 项）
   profiles: Record<HarnessType, Record<string, HarnessProfile>>;
 }
 
@@ -161,6 +164,8 @@ export const DEFAULT_CONFIG: HubConfig = {
   eventRetentionMaxTotal: 5000,
   eventRetentionDays: 7,
   agyDisableDefaultCustomizations: false,
+  autoOpenUiOnSpawn: false,
+  launchAtLogin: false,
   profiles: {
     claude: { default: {} },
     codex: { default: {} },

@@ -65,6 +65,7 @@ export interface SpawnInput {
   ownerLabel?: string;
   name?: string;
   model?: string;
+  effort?: string;
   profile?: string;
   parentTaskId?: string;
 }
@@ -175,6 +176,7 @@ export class TaskManager {
       profile: input.profile?.trim() || 'default',
       cwd,
       ...(input.model ? { model: input.model.trim() } : {}),
+      ...(input.effort ? { effort: parseEffort(input.effort) } : {}),
       sessionId: null,
       ownerToken,
       ...(input.ownerLabel ? { ownerLabel: truncateText(input.ownerLabel.trim(), MAX_NAME_CHARS).text } : {}),
@@ -257,7 +259,7 @@ export class TaskManager {
     });
   }
 
-  /** 网页 [中止]：与 cancel 同语义，但由已登录的状态页发起，不要求 owner_token。 */
+  /** 网页 [中止]：与 cancel 同语义，但由本机状态页发起，不要求 owner_token。 */
   public async abort(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const id = parseTaskId(rawTaskId);
     return this.withTaskLock(id, async () => this.cancelInLock(this.loadTask(id), '用户在状态页中止了尚未完成的启动'));
@@ -344,7 +346,7 @@ export class TaskManager {
         task.state = r.nextState;
         task.stalledWarning = false; // 离开 working 后不残留看门狗告警
         task.lastActivityAt = this.iso();
-        if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = 'Daemon 重启打断了接手，可在状态页重试接手';
+        if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = 'AgentHub 重启打断了打开终端，需要的话再点一次「点开亲自聊」';
         await this.save(task);
         if (r.nextState === 'idle') await this.emit(task, 'interrupted_by_restart', { error: '最后一轮因 Daemon 重启未完成' });
         else if (r.nextState === 'failed') await this.emit(task, 'failed', { error: 'Daemon 重启时任务尚未建立会话' });
@@ -576,13 +578,13 @@ export class TaskManager {
       });
       latest = extractLatestAssistantText(history);
     } catch (err) {
-      const msg = `交还时读回最新结论失败：${(err as Error).message}`;
+      const msg = `读取终端里的最新结论失败：${(err as Error).message}`;
       await this.withTaskLock(id, async () => {
         const t = this.loadTask(id);
         t.lastError = msg;
         await this.save(t);
       });
-      throw new TaskError('readback_failed', `${msg}（可稍后重试交还，或再次接手）`);
+      throw new TaskError('readback_failed', `${msg}（可稍后再点「交给主控继续」，或「点开亲自聊」）`);
     }
 
     return this.withTaskLock(id, async () => {
@@ -685,7 +687,7 @@ export class TaskManager {
           clearTimeout(cur.attachWaitTimer);
           cur.terminalLaunched = false;
           this.apply(task, 'attach_failed_or_timeout');
-          task.lastError = `${msg}，可在状态页重试接手`;
+          task.lastError = `${msg}，可再点一次「点开亲自聊」`;
           await this.save(task);
         }).catch((e: Error) => this.log(`任务 #${taskId} 处理终端拉起失败出错：${e.message}`));
       }
@@ -701,7 +703,7 @@ export class TaskManager {
       if (task.state !== 'handing_off' || rt.attachConnId !== null) return;
       rt.terminalLaunched = false;
       this.apply(task, 'attach_failed_or_timeout');
-      task.lastError = `接手终端 ${sec} 秒内没有连上 Daemon，可在状态页重试接手`;
+      task.lastError = `原生终端 ${sec} 秒内没有连上，可再点一次「点开亲自聊」`;
       task.lastActivityAt = this.iso();
       await this.save(task);
     });
@@ -899,6 +901,7 @@ export class TaskManager {
           initialPrompt: prompt,
           resumeSessionId,
           ...(task.model ? { model: task.model } : {}),
+          ...(task.effort ? { effort: task.effort } : {}),
           ...(profileDir ? { profileDir } : {}),
           agyDisableDefaultCustomizations: cfg.agyDisableDefaultCustomizations,
         },
@@ -1101,6 +1104,13 @@ function parseCwd(raw: string): string {
 function parseNonEmpty(raw: string, field: string): string {
   if (typeof raw !== 'string' || raw.trim() === '') throw new TaskError('invalid_input', `${field} 不能为空`);
   return raw;
+}
+
+/** 推理强度只收短的字母数字记号（如 medium、xhigh），防奇怪字符进命令行参数。 */
+function parseEffort(raw: string): string {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!/^[a-z0-9_-]{1,32}$/.test(v)) throw new TaskError('invalid_input', `effort 格式不对：${JSON.stringify(raw)}（如 low / medium / high / xhigh / max）`);
+  return v;
 }
 
 function parseOwnerToken(raw: string): string {

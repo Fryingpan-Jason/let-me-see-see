@@ -43,13 +43,12 @@ export interface TestServer {
   server: AgentHubHttpServer;
   launched: string[];
   req(method: string, p: string, o?: ReqOpts): Promise<Res>;
-  login(): Promise<string>;
   /** 经 HTTP spawn 一个任务并让它就绪（working）。 */
   working(cwd?: string): Promise<{ taskId: string; ownerToken: string }>;
   settle(id: string): Promise<void>;
 }
 
-export async function startTestServer(t: TestContext): Promise<TestServer> {
+export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: string) => void; setLaunchAtLogin?: (enabled: boolean) => Promise<void> } = {}): Promise<TestServer> {
   const dataDir = await makeDataDir(t);
   const config = new ConfigStore(path.join(dataDir, 'config.json'));
   await config.load();
@@ -82,6 +81,8 @@ export async function startTestServer(t: TestContext): Promise<TestServer> {
     onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
     onStopResponded: () => undefined,
     log: () => undefined,
+    ...(opts.openUiUrl ? { openUiUrl: opts.openUiUrl } : {}),
+    ...(opts.setLaunchAtLogin ? { setLaunchAtLogin: opts.setLaunchAtLogin } : {}),
   });
   await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));
   await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt: 'x' }, dataDir);
@@ -129,12 +130,6 @@ export async function startTestServer(t: TestContext): Promise<TestServer> {
         if (payload) r.write(payload);
         r.end();
       });
-    },
-    async login() {
-      const { body } = await ts.req('POST', '/api/auth/login-code');
-      const r = await ts.req('GET', `/auth/callback?code=${body.code}`, { token: null });
-      assert.equal(r.status, 302);
-      return String(r.headers['set-cookie']![0]).split(';')[0]!;
     },
     async working(cwd = 'D:\\work\\proj') {
       const s = await ts.req('POST', '/api/tasks', { body: { harness: 'claude', cwd, prompt: 'x' } });

@@ -3,7 +3,7 @@
 // 允许导入：node:child_process、node:fs、node:path、../shared/types.js。
 //
 // S4：resolveRealExe 及其辅助；S5：resolveInstallLayout、spawnDetachedDaemonViaGuard、openUrlInBrowser；
-// S6：launchAttachTerminal。
+// S6：launchAttachTerminal；launchTrayIcon（系统托盘 bin/agenthub-tray.exe）；setLaunchAtLogin（开机自启项）。
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -95,6 +95,7 @@ export interface InstallLayout {
   daemonEntryJs: string;
   mcpEntryJs: string;
   jobGuardExe: string;
+  trayExe: string;
   webRoot: string;
 }
 
@@ -108,6 +109,7 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
     daemonEntryJs: path.join(distDir, 'daemon', 'main.js'),
     mcpEntryJs: path.join(distDir, 'mcp', 'server.js'),
     jobGuardExe: path.join(root, 'bin', 'job-guard.exe'),
+    trayExe: path.join(root, 'bin', 'agenthub-tray.exe'),
     webRoot: path.join(distDir, 'web'),
   };
 }
@@ -145,15 +147,80 @@ export function spawnDetachedDaemonViaGuard(
 }
 
 /**
- * 用 explorer.exe 打开本机状态页（绝不用 cmd /c start，防 & / % / ; 注入）。
- * 只允许 http://127.0.0.1:<port>/ 或 http://localhost:<port>/ 开头的地址。
+ * 用系统默认浏览器打开本机状态页：rundll32.exe url.dll,FileProtocolHandler <url>（绝不经 cmd.exe，防 & / % / ; 注入）。
+ * 不用 explorer.exe：实测在 EnableLUA=0 的管理员终端里，explorer.exe "<带查询串的 http 地址>" 会失效并回落打开“文档”文件夹。
+ * 只允许 http://127.0.0.1:<port>/ 或 http://localhost:<port>/ 开头的地址。spawnFn 仅测试注入（绝不在测试里弹真浏览器）。
  */
-export function openUrlInBrowser(url: string): void {
+export function openUrlInBrowser(url: string, spawnFn: typeof spawn = spawn): void {
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/[\w\-./?=&%~]*$/.test(url)) {
     throw new Error(`只允许打开本机状态页地址：${url}`);
   }
-  const explorer = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
-  spawn(explorer, [url], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  const rundll32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe');
+  spawnFn(rundll32, ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+}
+
+export interface TrayLaunchOptions {
+  trayExe: string;
+  parentPid: number;
+  port: number;
+  nodeExe: string;
+  cliEntryJs: string;
+}
+
+/**
+ * 拉起系统托盘图标。命令行里只有 PID、端口与安装路径——主令牌绝不进命令行（同机可枚举），
+ * 托盘的「退出」改为运行 `agenthub stop`，由 CLI 自己读 runtime.json。
+ * 必须 detached：否则 libuv 会让它随 Daemon 一起被强杀，来不及删图标而留下幽灵图标；它自己监视父进程退出。
+ * 返回 false 表示 exe 还没编译；启动过程中的错误经 onError 上报（绝不让它变成未捕获异常）。
+ */
+export function launchTrayIcon(opts: TrayLaunchOptions, onError: (err: Error) => void, spawnFn: typeof spawn = spawn): boolean {
+  if (!isFile(opts.trayExe)) return false;
+  const args = ['--parent-pid', String(opts.parentPid), '--port', String(opts.port), '--node', opts.nodeExe, '--cli', opts.cliEntryJs];
+  const child = spawnFn(opts.trayExe, args, { detached: true, stdio: 'ignore' });
+  child.on('error', onError);
+  child.unref();
+  return true;
+}
+
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const RUN_VALUE = 'AgentHub';
+/** Windows 对 Run 项命令行的长度上限。 */
+const RUN_COMMAND_MAX = 260;
+
+/** 运行一次 reg.exe 并返回退出码。测试一律注入假实现，绝不碰真实注册表。 */
+export type RegRunner = (args: string[]) => Promise<number>;
+
+const runRegExe: RegRunner = (args) =>
+  new Promise((resolve, reject) => {
+    const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe');
+    const child = spawn(exe, args, { stdio: 'ignore', windowsHide: true });
+    child.once('error', reject);
+    child.once('exit', (code) => resolve(code ?? 1));
+  });
+
+/**
+ * 写 / 删当前用户的开机自启项。命令经 job-guard --detach-launch 静默拉起 Daemon（job-guard 的清单声明了
+ * 不自动分配控制台，Windows 11 24H2 起开机不闪黑框）。参数数组直接交给 reg.exe，绝不经 cmd.exe。
+ */
+export async function setLaunchAtLogin(
+  enabled: boolean,
+  layout: Pick<InstallLayout, 'jobGuardExe' | 'nodeExe' | 'daemonEntryJs'>,
+  runReg: RegRunner = runRegExe,
+): Promise<void> {
+  if (!enabled) {
+    if ((await runReg(['delete', RUN_KEY, '/v', RUN_VALUE, '/f'])) === 0) return;
+    // 删除失败：本来就没有这一项算成功
+    if ((await runReg(['query', RUN_KEY, '/v', RUN_VALUE])) === 0) throw new Error('删除开机自启项失败');
+    return;
+  }
+  const paths = [layout.jobGuardExe, layout.nodeExe, layout.daemonEntryJs];
+  const missing = paths.find((p) => !isFile(p));
+  if (missing) throw new Error(`找不到 ${missing}（先编译再打开开机自启）`);
+  const command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
+  if (command.length > RUN_COMMAND_MAX) throw new Error(`启动命令超过 ${RUN_COMMAND_MAX} 字符，请把 AgentHub 放到更短的目录`);
+  if ((await runReg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', command, '/f'])) !== 0) {
+    throw new Error('写入开机自启项失败');
+  }
 }
 
 export type AttachLaunchMode = 'wt' | 'new-console';
@@ -166,9 +233,8 @@ export type AttachLaunchMode = 'wt' | 'new-console';
  * - 优先真实 wt.exe（Scoop 转发壳先解析真身），['--', nodeExe, cliEntryJs, 'attach', id] 参数原样到达、是真 TTY、
  *   attach 退出（码 0）后标签自动关闭。
  * - wt 会把参数里的 ";" 当作自己的子命令分隔符（即使在 "--" 之后）——任何参数含 ";" 就不走 wt。
- * - 兜底：非 detached + windowsHide:false 拉起。Daemon 自己没有控制台，系统会给子进程新分配一个控制台窗口；
- *   （detached:true 会带 DETACHED_PROCESS，子进程没有任何控制台，原生 CLI 无法交互——实测 EBADF。）
- *   此时子进程 stdio 指向 NUL，attach 经 openConsoleStdio() 重新打开 CONIN$ / CONOUT$ 交给原生 CLI。
+ * - 兜底：经 job-guard.exe --new-console 开独立控制台窗口。不能由 Daemon 直接 spawn：非 detached 的子进程在 libuv 的
+ *   “父死即杀” Job 里，Daemon 一退出接手终端就被带走（2026-12-07 实测）；detached:true 又会让子进程没有任何控制台。
  */
 export function launchAttachTerminal(
   nodeExe: string,
@@ -184,7 +250,10 @@ export function launchAttachTerminal(
     spawnFn(wt, ['--', ...args], { detached: true, stdio: 'ignore' }).unref();
     return 'wt';
   }
-  spawnFn(nodeExe, [cliEntryJs, 'attach', taskId], { windowsHide: false, stdio: 'ignore' }).unref();
+  const guardExe = resolveInstallLayout(cliEntryJs).jobGuardExe;
+  const guard = spawnFn(guardExe, ['--new-console', '--', ...args], { stdio: 'ignore', windowsHide: true });
+  guard.on('error', () => undefined); // 起不来时没有 attach 连上，由“等待 attach 超时”落位并提示，绝不击穿 Daemon
+  guard.unref();
   return 'new-console';
 }
 

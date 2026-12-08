@@ -1,0 +1,114 @@
+// 2026-12-07 体验优化轮（Aaron 拿 Truant 试跑后拍板的 5 项）：spawn 自动打开状态页、effort 透传、
+// MCP 描述速查与等待纪律、Daemon 未运行提示、rundll32 打开浏览器。全部注入假函数，绝不真弹浏览器。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+import { startTestServer } from '../server-harness.js';
+import { openUrlInBrowser } from '../../src/infra/win-process.js';
+import { NOT_RUNNING_MESSAGE, TOOL_DESCRIPTIONS } from '../../src/mcp/server.js';
+import { DEFAULT_CONFIG } from '../../src/shared/types.js';
+
+const spawnBody = (extra: Record<string, unknown> = {}) => ({ body: { harness: 'claude', cwd: 'D:\\work', prompt: 'x', ...extra } });
+
+test('spawn 自动打开状态页：没有浏览器连着时直接打开纯净地址；10 秒内不重复', async (t) => {
+  const opened: string[] = [];
+  const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
+  await s.req('PATCH', '/api/config', { token: null, origin: s.origin, body: { autoOpenUiOnSpawn: true } });
+  const r1 = await s.req('POST', '/api/tasks', spawnBody());
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.status_url, `http://127.0.0.1:${s.port}/`);
+  assert.deepEqual(opened, [`http://127.0.0.1:${s.port}/`], '不带任何登录码');
+  await s.req('POST', '/api/tasks', spawnBody());
+  assert.equal(opened.length, 1, '10 秒内连着两次 spawn 只弹一次');
+});
+
+test('spawn 自动打开状态页：已有浏览器连着 / 开关关闭 / 打开失败时都不弹，且 spawn 照常成功', async (t) => {
+  const opened: string[] = [];
+  let fail = false;
+  let attempts = 0;
+  const s = await startTestServer(t, {
+    openUiUrl: (u) => {
+      attempts += 1;
+      if (fail) throw new Error('rundll32 不存在');
+      opened.push(u);
+    },
+  });
+  const web = { token: null, origin: s.origin };
+  await s.req('PATCH', '/api/config', { ...web, body: { autoOpenUiOnSpawn: true } });
+  const ws = new WebSocket(`ws://127.0.0.1:${s.port}/ws/ui`, { headers: { Origin: s.origin } });
+  await new Promise<void>((r) => ws.once('open', () => r()));
+  assert.equal((await s.req('POST', '/api/tasks', spawnBody())).status, 200);
+  assert.equal(opened.length, 0, '已有浏览器连着状态页：不弹');
+  ws.close();
+  await new Promise((r) => setTimeout(r, 100));
+
+  const off = await s.req('PATCH', '/api/config', { ...web, body: { autoOpenUiOnSpawn: false } });
+  assert.equal(off.body.autoOpenUiOnSpawn, false);
+  assert.equal((await s.req('POST', '/api/tasks', spawnBody())).status, 200);
+  assert.equal(opened.length, 0, '开关关闭：不弹');
+
+  await s.req('PATCH', '/api/config', { ...web, body: { autoOpenUiOnSpawn: true } });
+  fail = true;
+  const r = await s.req('POST', '/api/tasks', spawnBody());
+  assert.equal(r.status, 200, '打开浏览器失败绝不影响 spawn');
+  assert.equal(r.body.task_id, '3');
+  assert.equal(attempts, 1, '确实尝试打开过（失败被吞掉），前两次按条件跳过');
+});
+
+test('默认配置下 spawn 不弹页；没有注入 openUiUrl（测试 / 非 Windows）时打开开关也不尝试弹窗', async (t) => {
+  const opened: string[] = [];
+  const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
+  assert.equal((await s.req('POST', '/api/tasks', spawnBody())).status, 200);
+  assert.equal(opened.length, 0);
+  const bare = await startTestServer(t);
+  await bare.req('PATCH', '/api/config', { token: null, origin: bare.origin, body: { autoOpenUiOnSpawn: true } });
+  assert.equal((await bare.req('POST', '/api/tasks', spawnBody())).status, 200);
+});
+
+test('effort：经 POST /api/tasks 透传到任务卡片、适配器启动参数与任务视图；格式不对 400', async (t) => {
+  const s = await startTestServer(t);
+  const r = await s.req('POST', '/api/tasks', spawnBody({ model: 'opus', effort: 'Medium' }));
+  assert.equal(r.status, 200);
+  assert.equal(s.adapter.last.opts.effort, 'medium', '统一小写');
+  assert.equal(s.adapter.last.opts.model, 'opus');
+  const v = await s.req('GET', `/api/tasks?task_id=${r.body.task_id}`);
+  assert.equal(v.body.tasks[0].effort, 'medium');
+  assert.equal((await s.req('POST', '/api/tasks', spawnBody({ effort: 'high; rm -rf' }))).status, 400);
+  const none = await s.req('POST', '/api/tasks', spawnBody());
+  assert.equal((await s.req('GET', `/api/tasks?task_id=${none.body.task_id}`)).body.tasks[0].effort, null);
+});
+
+test('openUrlInBrowser：经 System32\\rundll32.exe url.dll,FileProtocolHandler 打开（不经 cmd / explorer）；非本机地址拒绝', () => {
+  const calls: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
+  const fakeSpawn = ((cmd: string, args: string[], opts: Record<string, unknown>) => {
+    calls.push({ cmd, args, opts });
+    return { unref: () => undefined };
+  }) as unknown as typeof import('node:child_process').spawn;
+  const url = 'http://127.0.0.1:43900/';
+  openUrlInBrowser(url, fakeSpawn);
+  const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  assert.equal(calls[0]!.cmd.toLowerCase(), `${sysRoot}\\System32\\rundll32.exe`.toLowerCase());
+  assert.deepEqual(calls[0]!.args, ['url.dll,FileProtocolHandler', url]);
+  assert.equal(calls[0]!.opts.detached, true);
+  for (const bad of ['http://evil.com/', 'https://127.0.0.1:43900/', 'http://127.0.0.1:43900/x"&calc', 'file:///C:/Windows', 'http://localhost:43900/a b']) {
+    assert.throws(() => openUrlInBrowser(bad, fakeSpawn), /只允许打开本机状态页地址/, bad);
+  }
+  assert.equal(calls.length, 1, '被拒的地址绝不 spawn');
+});
+
+test('MCP 文案：spawn 带三家 model / effort 速查与“别翻源码”；wait 写明默认 45 秒、单次 ≤ 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {
+  const spawn = TOOL_DESCRIPTIONS.spawn;
+  for (const s of ['`claude`', '`codex`', '`agy`', '`effort`', '`max`', 'opus', 'Do NOT inspect AgentHub source code', 'Omit `model` / `effort` unless the user asked']) {
+    assert.ok(spawn.includes(s), `spawn 描述应含 ${s}`);
+  }
+  const wait = TOOL_DESCRIPTIONS.wait;
+  for (const s of ['defaults to 45', '50 seconds or less', '`still_running`', 'same `after_seq`']) assert.ok(wait.includes(s), `wait 描述应含 ${s}`);
+  assert.match(NOT_RUNNING_MESSAGE, /用户在自己的独立终端里执行 agenthub start/);
+  assert.match(NOT_RUNNING_MESSAGE, /不要在主控的沙箱命令框里直接启动/);
+});
+
+test('配置：自动弹页与开机自启默认都关', () => {
+  assert.equal(DEFAULT_CONFIG.autoOpenUiOnSpawn, false);
+  assert.equal(DEFAULT_CONFIG.launchAtLogin, false);
+});

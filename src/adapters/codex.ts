@@ -66,6 +66,11 @@ export function buildCodexArgs(disableAgenthubMcp: boolean): string[] {
 
 export const THREAD_DEFAULTS = { approvalPolicy: 'never', sandbox: 'workspace-write' } as const;
 
+/** turn/start 参数：effort 只能放在 turn/start（schema：TurnStartParams.effort，“本回合及后续回合”生效；thread/start 没有该字段）。 */
+export function turnStartParams(threadId: string | null, prompt: string, effort?: string): Record<string, unknown> {
+  return { threadId, input: [{ type: 'text', text: prompt }], ...(effort ? { effort } : {}) };
+}
+
 // ───────────────────────────── 事件翻译（纯逻辑，单测直接喂） ─────────────────────────────
 
 export interface CodexTurnState {
@@ -288,7 +293,7 @@ export class CodexAdapter implements HarnessAdapter {
     const sendTurn = async (prompt: string): Promise<void> => {
       await ready;
       state.turnText = ''; // 新回合从空白开始累计，不带上一回合的残留
-      const r = await peer.request<{ turn?: { id?: string } }>('turn/start', { threadId, input: [{ type: 'text', text: prompt }] }, HANDSHAKE_TIMEOUT_MS);
+      const r = await peer.request<{ turn?: { id?: string } }>('turn/start', turnStartParams(threadId, prompt, opts.effort), HANDSHAKE_TIMEOUT_MS);
       if (r.turn?.id) state.activeTurnId = r.turn.id;
     };
 

@@ -23,6 +23,8 @@ export const HubConfigSchema = z
     eventRetentionMaxTotal: z.number().int().min(100).max(1_000_000),
     eventRetentionDays: z.number().int().min(1).max(365),
     agyDisableDefaultCustomizations: z.boolean(),
+    autoOpenUiOnSpawn: z.boolean(),
+    launchAtLogin: z.boolean(),
     profiles: z
       .object({ claude: ProfileMapSchema, codex: ProfileMapSchema, agy: ProfileMapSchema })
       .strict(),

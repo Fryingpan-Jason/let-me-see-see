@@ -3,8 +3,9 @@
 //           ../core/task-manager.js。
 //
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager。
-// - 每个请求先校验 Host 白名单；Bearer 路由只检 Host + Bearer；Cookie 路由对非 GET/HEAD 强检 Origin，GET 带了 Origin 也检。
-// - 对外 JSON 一律 snake_case；任务视图不含 owner_token（列表可经 Cookie 读，避免泄露归属令牌）。
+// - 每个请求先校验 Host 白名单；Bearer 路由只检 Host + Bearer；浏览器路由免登录，对非 GET/HEAD 与 WS 强检同源 Origin，
+//   GET 带了 Origin 也检；绝不返回 CORS 放行头。
+// - 对外 JSON 一律 snake_case；任务视图不含 owner_token（列表浏览器免登录可读，避免泄露归属令牌）。
 // - WebSocket 实例只留在本层（attachWsMap），核心层只认字符串 connId；推给浏览器的消息一律经 taskView / eventView 脱敏。
 
 import http from 'node:http';
@@ -25,6 +26,8 @@ const MAX_WAIT_SEC = 600;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_TASK_EVENTS = 500;
 const WS_PING_MS = 30_000;
+/** spawn 时自动打开状态页的最小间隔：防主控连着两次 spawn 弹出两个标签页。 */
+const AUTO_OPEN_UI_INTERVAL_MS = 10_000;
 /** 停机关闭 attach 长连接用的关闭码：attach 端据此知道是 Daemon 停了，继续后台重连、不打扰原生 CLI。 */
 export const WS_CLOSE_DAEMON_STOPPING = 1001;
 
@@ -56,9 +59,13 @@ export interface HttpServerDeps {
   /** stop 的响应发完之后调用：关服务、清 runtime.json、退出进程。 */
   onStopResponded: () => void;
   log: (message: string) => void;
+  /** 可选：用系统浏览器打开本机地址（main 注入 win-process.openUrlInBrowser；测试不传或传假函数，绝不弹窗）。 */
+  openUiUrl?: (url: string) => void;
+  /** 可选：写 / 删开机自启项（main 注入真实注册表实现；测试只传假函数）。不传则无法打开开机自启。 */
+  setLaunchAtLogin?: (enabled: boolean) => Promise<void>;
 }
 
-/** createHttpServer 的返回：HTTP 服务本体 + 停机时关闭全部 WebSocket 的方法。 */
+/** createHttpServer 的返回：HTTP 服务本体 + 停机时关闭全部 WebSocket。 */
 export type AgentHubHttpServer = http.Server & { closeWebSockets(): void };
 
 class HttpError extends Error {
@@ -70,7 +77,7 @@ class HttpError extends Error {
   }
 }
 
-type Auth = 'bearer' | 'cookie' | 'either';
+type Auth = 'bearer' | 'browser' | 'either';
 type Handler = (ctx: RequestCtx) => Promise<void>;
 
 interface Route {
@@ -97,6 +104,47 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   const uiClients = new Set<WebSocket>();
   const attachWsMap = new Map<string, WebSocket>(); // connId -> WebSocket（核心层只认 connId）
   let stopping = false;
+  let lastAutoOpenAt = -Infinity;
+
+  /**
+   * spawn 成功后：开关打开（默认关）、当前没有浏览器连着状态页、距上次自动弹窗超过 10 秒，就打开状态页。
+   * 失败只记日志，绝不影响调用方。
+   */
+  const maybeAutoOpenUi = (): void => {
+    if (!deps.openUiUrl || !config.get().autoOpenUiOnSpawn || uiClients.size > 0) return;
+    const now = Date.now();
+    if (now - lastAutoOpenAt < AUTO_OPEN_UI_INTERVAL_MS) return;
+    lastAutoOpenAt = now;
+    try {
+      deps.openUiUrl(statusUrl(deps.port));
+    } catch (err) {
+      deps.log(`自动打开状态页失败（不影响使用）：${(err as Error).message}`);
+    }
+  };
+
+  /**
+   * PATCH /api/config：先校验并落盘，再按需写 / 删开机自启项；自启项改失败就把开关退回原值并报错，
+   * 绝不让界面显示“已开启”而实际没开。串行执行，连点两次也不会让开关和注册表对不上。
+   * 开关本来就关、这次也没打开时完全不碰注册表；保持打开时重写一次（顺带修正安装目录挪动后的旧路径）。
+   */
+  let configQueue: Promise<unknown> = Promise.resolve();
+  const patchConfig = (body: Record<string, unknown>): Promise<unknown> => {
+    const run = configQueue.then(async () => {
+      const before = config.get().launchAtLogin;
+      const next = await config.patch(body);
+      if (body.launchAtLogin === undefined || (!before && !next.launchAtLogin)) return next;
+      try {
+        if (!deps.setLaunchAtLogin) throw new Error('当前运行方式不支持开机自启');
+        await deps.setLaunchAtLogin(next.launchAtLogin);
+      } catch (err) {
+        await config.patch({ launchAtLogin: before });
+        throw new HttpError(500, `开机自启没有改成（其他设置已保存）：${(err as Error).message}`);
+      }
+      return next;
+    });
+    configQueue = run.catch(() => undefined);
+    return run;
+  };
 
   tm.setUiBroadcast((msg) => {
     if (uiClients.size === 0) return;
@@ -111,12 +159,6 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       pattern: /^\/api\/health$/,
       auth: 'bearer',
       handler: async ({ res }) => sendJson(res, 200, { pid: process.pid, port: deps.port, started_at: deps.startedAt }),
-    },
-    {
-      method: 'POST',
-      pattern: /^\/api\/auth\/login-code$/,
-      auth: 'bearer',
-      handler: async ({ res }) => sendJson(res, 200, { code: guard.issueOneTimeCode() }),
     },
     {
       method: 'POST',
@@ -158,8 +200,10 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           ...optStr(b, 'owner_label', 'ownerLabel'),
           ...optStr(b, 'name', 'name'),
           ...optStr(b, 'model', 'model'),
+          ...optStr(b, 'effort', 'effort'),
           ...optStr(b, 'profile', 'profile'),
         });
+        maybeAutoOpenUi();
         sendJson(res, 200, {
           task_id: r.taskId,
           display_id: `#${r.taskId}`,
@@ -302,7 +346,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/handoff$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         const r = await tm.handoff(params[0]!, b.detach === true);
@@ -312,7 +356,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/handback$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
@@ -325,7 +369,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/resume-limit$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ res, params }) => {
         const r = await tm.resumeRoundLimit(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -334,7 +378,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/retry$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ res, params }) => {
         const r = await tm.retryQuota(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -343,7 +387,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/abort$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ res, params }) => {
         const r = await tm.abort(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -352,14 +396,14 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'GET',
       pattern: /^\/api\/config$/,
-      auth: 'cookie',
+      auth: 'browser',
       handler: async ({ res }) => sendJson(res, 200, config.get()),
     },
     {
       method: 'PATCH',
       pattern: /^\/api\/config$/,
-      auth: 'cookie',
-      handler: async ({ req, res }) => sendJson(res, 200, await config.patch(await readJsonBody(req))),
+      auth: 'browser',
+      handler: async ({ req, res }) => sendJson(res, 200, await patchConfig(await readJsonBody(req))),
     },
   ];
 
@@ -413,8 +457,8 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     if (stopping) return rejectUpgrade(socket, 503, 'Service Unavailable');
 
     if (pathname === '/ws/ui') {
-      // 浏览器通道：Host + Cookie + 强检 Origin（防跨站 WebSocket 劫持）
-      if (!guard.verifyCookieRequest(host, req.headers.origin, req.headers.cookie, true)) return rejectUpgrade(socket, 401, 'Unauthorized');
+      // 浏览器通道：Host + 强检 Origin（防跨站 WebSocket 劫持）
+      if (!guard.verifyBrowserRequest(host, req.headers.origin, true)) return rejectUpgrade(socket, 403, 'Forbidden');
       wss.handleUpgrade(req, socket, head, (ws) => {
         uiClients.add(ws);
         track(ws);
@@ -466,17 +510,6 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     const url = new URL(req.url ?? '/', `http://${host}`);
     const method = req.method ?? 'GET';
 
-    if (method === 'GET' && url.pathname === '/auth/callback') {
-      const setCookie = guard.consumeOneTimeCode(url.searchParams.get('code') ?? '');
-      if (!setCookie) {
-        sendHtml(res, 403, page('登录码无效或已过期', '请在终端重新运行 <code>agenthub ui</code>。'));
-        return;
-      }
-      res.writeHead(302, { 'Set-Cookie': setCookie, Location: '/', 'Cache-Control': 'no-store' });
-      res.end();
-      return;
-    }
-
     if (url.pathname.startsWith('/api/')) {
       const matched = routes.filter((r) => r.pattern.test(url.pathname));
       if (matched.length === 0) {
@@ -489,7 +522,8 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         return;
       }
       if (!authorized(req, method, route.auth)) {
-        sendJson(res, 401, { error: '未授权' });
+        if (route.auth === 'bearer') sendJson(res, 401, { error: '未授权' });
+        else sendJson(res, 403, { error: 'Origin 不在白名单' });
         return;
       }
       const params = route.pattern.exec(url.pathname)!.slice(1);
@@ -504,8 +538,8 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     }
 
     if ((method === 'GET' || method === 'HEAD') && url.pathname in STATIC_FILES) {
-      if (!guard.verifyCookieRequest(host, req.headers.origin, req.headers.cookie, false)) {
-        sendHtml(res, 200, page('请先登录', '请在终端运行 <code>agenthub ui</code>，它会在浏览器里打开并登录本状态页。'));
+      if (!guard.verifyBrowserRequest(host, req.headers.origin, false)) {
+        sendJson(res, 403, { error: 'Origin 不在白名单' });
         return;
       }
       serveStatic(res, deps.webRoot, STATIC_FILES[url.pathname]!, deps.port);
@@ -516,11 +550,10 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
 
   function authorized(req: http.IncomingMessage, method: string, auth: Auth): boolean {
     const host = req.headers.host;
-    const bearer = auth !== 'cookie' && guard.verifyBearerRequest(host, req.headers.authorization);
-    if (bearer) return true;
+    if (auth !== 'browser' && guard.verifyBearerRequest(host, req.headers.authorization)) return true;
     if (auth === 'bearer') return false;
     const requireOrigin = method !== 'GET' && method !== 'HEAD';
-    return guard.verifyCookieRequest(host, req.headers.origin, req.headers.cookie, requireOrigin);
+    return guard.verifyBrowserRequest(host, req.headers.origin, requireOrigin);
   }
 }
 
@@ -535,6 +568,7 @@ export function taskView(t: TaskRecord): Record<string, unknown> {
     profile: t.profile,
     cwd: t.cwd,
     model: t.model ?? null,
+    effort: t.effort ?? null,
     state: t.state,
     session_id: t.sessionId,
     owner_label: t.ownerLabel ?? null,
@@ -696,7 +730,7 @@ function serveStatic(res: http.ServerResponse, webRoot: string, file: string, po
     body = fs.readFileSync(full);
   } catch {
     if (file === 'index.html') {
-      sendHtml(res, 200, page('AgentHub 已登录', '状态页将在阶段 4 切片 S6 落地。当前可用 MCP 工具与 <code>agenthub</code> 命令行操作。'));
+      sendHtml(res, 200, page('AgentHub 状态页尚未构建', '请在仓库里运行 <code>npm run build</code>。MCP 工具与 <code>agenthub</code> 命令行照常可用。'));
       return;
     }
     sendJson(res, 404, { error: '没有这个文件' });

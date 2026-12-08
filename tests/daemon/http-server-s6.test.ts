@@ -23,28 +23,31 @@ async function toHandingOff(s: TestServer): Promise<string> {
   const h = s.adapter.last;
   h.cb.onTurnCompleted(h.generation, 'ok');
   await s.settle(taskId);
-  const cookie = await s.login();
-  const r = await s.req('POST', `/api/tasks/${taskId}/handoff`, { token: null, cookie, origin: s.origin, body: { detach: false } });
+  const r = await s.req('POST', `/api/tasks/${taskId}/handoff`, { token: null, origin: s.origin, body: { detach: false } });
   assert.equal(r.status, 200, r.text);
   await s.settle(taskId);
   return taskId;
 }
 
-test('网页按钮端点只认 Cookie + 正确 Origin；Bearer 不行；状态不允许时 409', async (t) => {
+test('网页按钮端点：免登录但强制同源 Origin（主令牌也代替不了）；状态不允许时 409', async (t) => {
   const s = await startTestServer(t);
   const { taskId } = await s.working();
-  const cookie = await s.login();
-  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handoff`, { body: { detach: false } })).status, 401, 'Bearer 不能点网页按钮');
-  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handoff`, { token: null, cookie, body: {} })).status, 401, '缺 Origin');
-  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handoff`, { token: null, cookie, origin: 'http://evil.com', body: {} })).status, 401);
-  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { token: null, cookie, origin: s.origin, body: {} })).status, 409, 'working 不能交还');
-  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { token: null, cookie, origin: s.origin, body: { human_note: 5 } })).status, 400);
-  const ab = await s.req('POST', `/api/tasks/${taskId}/abort`, { token: null, cookie, origin: s.origin });
+  const web = { token: null, origin: s.origin };
+  for (const p of ['handoff', 'handback', 'resume-limit', 'retry', 'abort']) {
+    const url = `/api/tasks/${taskId}/${p}`;
+    assert.equal((await s.req('POST', url, { body: {} })).status, 403, `${p}：只带 Bearer 缺 Origin`);
+    assert.equal((await s.req('POST', url, { token: null, body: {} })).status, 403, `${p}：缺 Origin`);
+    assert.equal((await s.req('POST', url, { token: null, origin: 'http://evil.com', body: {} })).status, 403, p);
+  }
+  assert.equal(s.registry.getTask(taskId)!.state, 'working', '被拒的请求什么都没改');
+  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { ...web, body: {} })).status, 409, 'working 不能交还');
+  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { ...web, body: { human_note: 5 } })).status, 400);
+  const ab = await s.req('POST', `/api/tasks/${taskId}/abort`, web);
   assert.deepEqual(ab.body, { task_id: taskId, state: 'idle' });
-  const hd = await s.req('POST', `/api/tasks/${taskId}/handoff`, { token: null, cookie, origin: s.origin, body: { detach: true } });
+  const hd = await s.req('POST', `/api/tasks/${taskId}/handoff`, { ...web, body: { detach: true } });
   assert.deepEqual(hd.body, { task_id: taskId, state: 'handing_off', detach_mode: true });
   for (const p of ['resume-limit', 'retry']) {
-    assert.equal((await s.req('POST', `/api/tasks/${taskId}/${p}`, { token: null, cookie, origin: s.origin })).status, 409, p);
+    assert.equal((await s.req('POST', `/api/tasks/${taskId}/${p}`, web)).status, 409, p);
   }
 });
 
@@ -53,8 +56,7 @@ test('attach-spec：只认 Bearer；不在接手中 409；接手中返回 snake_
   const { taskId } = await s.working();
   assert.equal((await s.req('GET', `/api/tasks/${taskId}/attach-spec`)).status, 409);
   const id = await toHandingOff(s);
-  const cookie = await s.login();
-  assert.equal((await s.req('GET', `/api/tasks/${id}/attach-spec`, { token: null, cookie })).status, 401, 'Cookie 不能取 attach-spec');
+  assert.equal((await s.req('GET', `/api/tasks/${id}/attach-spec`, { token: null, origin: s.origin })).status, 401, '浏览器通道不能取 attach-spec');
   const r = await s.req('GET', `/api/tasks/${id}/attach-spec`);
   assert.deepEqual(r.body, { task_id: id, cwd: 'd:\\work\\proj', exe: 'C:\\fake\\claude.exe', args: ['--resume', `sess-${id}`], env_extra: { AGENTHUB_CHILD: '1' } });
 });
@@ -64,20 +66,18 @@ test('任务事件历史：GET /api/tasks/:id/events 返回该任务事件（视
   const { taskId, ownerToken } = await s.working();
   s.adapter.last.cb.onTurnCompleted(s.adapter.last.generation, '完成');
   await s.settle(taskId);
-  const cookie = await s.login();
-  const r = await s.req('GET', `/api/tasks/${taskId}/events`, { token: null, cookie });
+  const r = await s.req('GET', `/api/tasks/${taskId}/events`, { token: null });
   assert.deepEqual(r.body.events.map((e: any) => [e.type, e.reply_text]), [['turn_completed', '完成']]);
   assert.ok(!r.text.includes(ownerToken));
 });
 
-test('WS /ws/ui：无 Cookie / 错误 Origin / 伪造 Host 一律拒绝；登录后实时推送且绝不泄露 owner_token', async (t) => {
+test('WS /ws/ui：缺 / 错误 Origin 与伪造 Host 一律拒绝；同源免登录即连，实时推送且绝不泄露 owner_token', async (t) => {
   const s = await startTestServer(t);
-  const cookie = await s.login();
-  assert.equal((await openWs(s, '/ws/ui', { Origin: s.origin })).status, 401);
-  assert.equal((await openWs(s, '/ws/ui', { Cookie: cookie, Origin: 'http://evil.com' })).status, 401);
-  assert.equal((await openWs(s, '/ws/ui', { Cookie: cookie })).status, 401, 'WS 握手强制要求 Origin');
-  assert.equal((await openWs(s, '/ws/ui', { Cookie: cookie, Origin: s.origin, Host: 'evil.com' })).status, 403);
-  const { ws } = await openWs(s, '/ws/ui', { Cookie: cookie, Origin: s.origin });
+  assert.equal((await openWs(s, '/ws/ui', { Origin: 'http://evil.com' })).status, 403);
+  assert.equal((await openWs(s, '/ws/ui', {})).status, 403, 'WS 握手强制要求 Origin');
+  assert.equal((await openWs(s, '/ws/ui', { Authorization: `Bearer ${s.token}` })).status, 403, '主令牌也代替不了 Origin');
+  assert.equal((await openWs(s, '/ws/ui', { Origin: s.origin, Host: 'evil.com' })).status, 403);
+  const { ws } = await openWs(s, '/ws/ui', { Origin: s.origin });
   assert.ok(ws);
   const got: string[] = [];
   ws.on('message', (d) => got.push(String(d)));
@@ -99,6 +99,7 @@ test('WS /ws/attach：Bearer 必需；不可准入 409；接手中先收 accepte
   const { taskId: idleId } = await s.working();
   const auth = { Authorization: `Bearer ${s.token}` };
   assert.equal((await openWs(s, `/ws/attach/${idleId}`, {})).status, 401);
+  assert.equal((await openWs(s, `/ws/attach/${idleId}`, { Origin: s.origin })).status, 401, '浏览器通道进不了 attach');
   assert.equal((await openWs(s, `/ws/attach/${idleId}`, auth)).status, 409);
 
   const id = await toHandingOff(s);
@@ -153,8 +154,7 @@ test('停机关闭 WebSocket：attach 被断开但任务保持 takeover（原生
 
 test('静态页 CSP 显式放行本机 ws://127.0.0.1 与 ws://localhost', async (t) => {
   const s = await startTestServer(t);
-  const cookie = await s.login();
-  const r = await s.req('GET', '/', { token: null, cookie });
+  const r = await s.req('GET', '/', { token: null });
   assert.equal(r.status, 200);
   const csp = String(r.headers['content-security-policy']);
   assert.match(csp, new RegExp(`connect-src 'self' ws://127\\.0\\.0\\.1:${s.port} ws://localhost:${s.port}`));
