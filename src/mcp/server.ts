@@ -68,7 +68,9 @@ export const TOOL_DESCRIPTIONS = {
     'Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`.',
   cancel:
     'Interrupt a running turn and return the task to `idle` (session is preserved for later `reply`). Requires matching `owner_token`.',
-  transcript: 'Read paginated full conversation history when `wait` output is truncated (`offset`, `limit`).',
+  transcript:
+    'Read-only conversation history when `wait` output is truncated (`offset`, `limit`). Prefer `tail` (e.g. `tail: 6`) to read just the last N messages and save context; ' +
+    '`unsynced_only: true` returns only the side-panel chat the user has not synced to you yet (`unsynced_turns: 0` when there is none) without marking it as synced.',
   claim:
     'Transfer ownership of any existing `task_id` to your conversation. `owner_token` is optional — if omitted (e.g., after context compaction or in a fresh chat), a new `owner_token` is generated and returned. Previous owner is notified via `claimed`.',
 } as const;
@@ -319,6 +321,21 @@ function registerAppSurface(server: McpServer): Array<RegisteredTool | Registere
     ),
     server.registerTool('app_delete', { ...appOnly, inputSchema: byId }, (a) => act(a, 'delete')),
     server.registerTool('app_open_terminal', { ...appOnly, inputSchema: byId }, (a) => act(a, 'handoff', { detach: false })),
+    // 下面两个不改任务状态，只读总览也能用
+    server.registerTool('app_open_folder', { ...appOnly, inputSchema: byId }, (a) =>
+      appRun(async () => callDaemon('POST', `/api/tasks/${await authorize(a, false)}/open-folder`, {})),
+    ),
+    server.registerTool('app_recycle_idle', { ...appOnly, inputSchema: byId }, (a) =>
+      appRun(async () => callDaemon('POST', `/api/tasks/${await authorize(a, false)}/recycle-idle`, {})),
+    ),
+    server.registerTool('app_model_options', { ...appOnly, inputSchema: byId }, (a) =>
+      appRun(async () => callDaemon('GET', `/api/tasks/${await authorize(a, false)}/model-options`)),
+    ),
+    server.registerTool(
+      'app_set_model',
+      { ...appOnly, inputSchema: { ...byId, model: z.string().optional(), effort: z.string().optional(), fast: z.boolean().optional() } },
+      (a) => act(a, 'model', { model: a.model, effort: a.effort, fast: a.fast }),
+    ),
   );
 
   for (const item of items) item.enabled = false;
@@ -434,9 +451,14 @@ export function buildAgentHubServer(): McpServer {
         task_id: taskIdSchema,
         offset: z.number().int().min(0).optional(),
         limit: z.number().int().min(1).max(200).optional(),
+        tail: z.number().int().min(1).max(200).optional().describe('Only the last N messages (ignores offset)'),
+        unsynced_only: z.boolean().optional().describe('Only the not-yet-synced side-panel chat'),
       },
     },
-    (a) => run(() => callDaemon('GET', `/api/tasks/${idOf(a.task_id)}/transcript${query({ offset: a.offset, limit: a.limit })}`)),
+    (a) => {
+      const q = query({ offset: a.offset, limit: a.limit, tail: a.tail, unsynced_only: a.unsynced_only ? 1 : undefined });
+      return run(() => callDaemon('GET', `/api/tasks/${idOf(a.task_id)}/transcript${q}`));
+    },
   );
 
   server.registerTool(

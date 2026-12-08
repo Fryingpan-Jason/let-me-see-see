@@ -15,6 +15,7 @@ export interface TaskView {
   effort: string | null;
   fast?: boolean;
   resolved_model: string | null;
+  display_model?: string | null;
   resolved_effort: string | null;
   resolved_fast: boolean | null;
   state: string;
@@ -45,6 +46,7 @@ const ICONS: Record<string, string[]> = {
   check: ['M5 12.5l4.5 4.5L19 7.5'],
   more: ['M12 5.5h.01', 'M12 12h.01', 'M12 18.5h.01'],
   chevron: ['M9.5 6l6 6-6 6'],
+  down: ['M6 9.5l6 6 6-6'],
   send: ['M12 19V5', 'M6 11l6-6 6 6'],
   stop: ['M8 8h8v8H8z'],
   sync: ['M4 12a8 8 0 0 1 13.7-5.6L20 8.5', 'M20 4v4.5h-4.5', 'M20 12a8 8 0 0 1-13.7 5.6L4 15.5', 'M4 20v-4.5h4.5'],
@@ -112,9 +114,10 @@ export const stateText = (state: string): string => STATE_TEXT[state] ?? state;
 const HARNESS_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', antigravity: 'Antigravity' };
 export const harnessName = (h: string): string => HARNESS_NAME[h.toLowerCase()] ?? h;
 
-/** 真实模型信息：优先 CLI 回报的 resolved_*；还没回报时用入参兜底并标“启动中”。 */
+/** 真实模型信息：优先官方人类可读显示名 display_model，其次 resolved_model；还没回报时用入参兜底并标“启动中”。 */
 export function modelInfo(t: Partial<TaskView> & { harness: string }): { model: string; effort: string | null; fast: boolean; pending: boolean } {
-  if (t.resolved_model) return { model: t.resolved_model, effort: t.resolved_effort ?? t.effort ?? null, fast: t.resolved_fast === true, pending: false };
+  const display = t.display_model || t.resolved_model;
+  if (display) return { model: display, effort: t.resolved_effort ?? t.effort ?? null, fast: t.resolved_fast === true, pending: false };
   return { model: t.model || harnessName(t.harness), effort: t.effort ?? null, fast: t.fast === true, pending: true };
 }
 

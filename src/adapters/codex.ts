@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import type { AttachSpec, ModelOption, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
@@ -102,12 +102,28 @@ export function codexDisplayName(cacheJson: string, slug: string): string | unde
   }
 }
 
+/** models_cache.json → 官方可见模型与各自支持的思考档位；读不懂返回空表。 */
+export function parseCodexModels(cacheJson: string): ModelOption[] {
+  try {
+    type Cached = { slug?: unknown; display_name?: unknown; visibility?: unknown; supported_reasoning_levels?: Array<{ effort?: unknown }> };
+    const models = (JSON.parse(cacheJson) as { models?: Cached[] }).models ?? [];
+    return models.flatMap((m) => {
+      if (typeof m.slug !== 'string' || m.slug === '' || m.visibility === 'hide') return [];
+      const efforts = (m.supported_reasoning_levels ?? []).map((l) => l.effort).filter((e): e is string => typeof e === 'string');
+      return [{ id: m.slug, label: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug, efforts }];
+    });
+  } catch {
+    return [];
+  }
+}
+
 /** thread/start、thread/resume 的响应 → 真实运行参数。回合级 effort 覆盖线程默认值。 */
 export function codexRuntimeInfo(response: unknown, requestedEffort: string | undefined, displayName: (slug: string) => string | undefined): RuntimeModelInfo {
   const r = (response ?? {}) as { model?: unknown; reasoningEffort?: unknown; serviceTier?: unknown };
   const effort = requestedEffort ?? (typeof r.reasoningEffort === 'string' ? r.reasoningEffort : undefined);
   return {
-    ...(typeof r.model === 'string' ? { model: displayName(r.model) ?? r.model } : {}),
+    ...(typeof r.model === 'string' ? { model: r.model } : {}),
+    ...(typeof r.model === 'string' && displayName(r.model) ? { displayModel: displayName(r.model)! } : {}),
     ...(effort ? { effort } : {}),
     ...(r.serviceTier !== undefined ? { fast: r.serviceTier === 'priority' || r.serviceTier === 'fast' } : {}),
   };
@@ -460,6 +476,14 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   /** 交互式原生接手：codex resume <threadId>，与后台一致的“全自动 + 工作区可写”策略。 */
+  public async listModels(opts: { profileDir?: string }): Promise<ModelOption[]> {
+    try {
+      return parseCodexModels(await fs.promises.readFile(path.join(codexHome(opts.profileDir), 'models_cache.json'), 'utf8'));
+    } catch {
+      return [];
+    }
+  }
+
   public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec {
     const home = codexHome(opts.profileDir);
     return {

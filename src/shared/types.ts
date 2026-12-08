@@ -84,7 +84,8 @@ export interface TaskRecord {
   model?: string;
   effort?: string; // 推理强度（如 low / medium / high / xhigh / max），各家按自己的方式透传
   fast?: boolean; // 请求的 fast 档（默认 false；目前只有 Codex 支持）
-  resolvedModel?: string; // CLI 运行时上报的真实模型名
+  resolvedModel?: string; // CLI 运行时上报的真实模型 ID
+  displayModel?: string; // 它的人类可读显示名
   resolvedEffort?: string;
   resolvedFast?: boolean;
   masterHost?: string; // 派发它的主控（按 MCP clientInfo 识别：antigravity / claude / codex…）
@@ -241,3 +242,10 @@ export const DEFAULT_CONFIG: HubConfig = {
     agy: { default: {} },
   },
 };
+
+/** 某个 Harness 可切换到的一款模型。 */
+export interface ModelOption {
+  id: string;
+  label: string;
+  efforts: string[];
+}

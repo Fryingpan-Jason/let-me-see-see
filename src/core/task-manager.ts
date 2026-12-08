@@ -19,6 +19,7 @@ import {
   type HarnessType,
   type HubEventType,
   type HubEvent,
+  type ModelOption,
   type PanelTurnItem,
   type TakeoverChannel,
   type TaskRecord,
@@ -29,6 +30,7 @@ import {
 } from '../shared/types.js';
 import { normalizeTaskId, normalizeWinPath, ValidationError } from '../shared/paths.js';
 import { truncateText } from '../shared/protocol-utils.js';
+import { BUILTIN_MODELS, formatDisplayModel, matchModelOption, splitAgyModel } from '../shared/model-catalog.js';
 import type { ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
@@ -51,6 +53,7 @@ import {
   appendThinking,
   buildSyncMessage,
   closeTurn,
+  firstUnsyncedTurnId,
   fitHandbackBudget,
   newTurn,
   rebuildTimeline,
@@ -68,7 +71,27 @@ const MAX_HUMAN_NOTE_CHARS = 2000;
 /** 单条人类消息上限：超了直接拒绝，保证收下的原话能逐字交还。 */
 export const MAX_HUMAN_TEXT_CHARS = 20_000;
 const HUMAN_STOPPED = '用户停下了这一轮';
+export interface CurrentModel {
+  model: string | null;
+  displayModel: string | null;
+  effort: string | null;
+  fast: boolean;
+}
+
+export interface ModelOptions {
+  harness: HarnessType;
+  current: CurrentModel;
+  canSwitch: boolean;
+  supportsFast: boolean;
+  models: ModelOption[];
+}
+
 export const NO_NEW_TURN_NOTE = '（接手期间没有新回合）';
+
+/** 后台正在干活或交接中：不能回收进程。 */
+const BUSY: ReadonlySet<TaskState> = new Set(['starting', 'working', 'handing_off']);
+/** 这些状态下不能换模型。 */
+const NO_MODEL_SWITCH: ReadonlySet<TaskState> = new Set([...BUSY, 'takeover']);
 
 /** 无回合运行、无人接手、可空闲回收后台进程的状态（requirements §4 矩阵“空闲 10 分钟回收”列）。 */
 const RECYCLABLE: ReadonlySet<TaskState> = new Set(['idle', 'paused_round_limit', 'quota_exhausted']);
@@ -133,6 +156,7 @@ export interface PanelTaskDetail {
   task: Omit<TaskRecord, 'ownerToken'>;
   initialPrompt: string;
   turns: PanelTurnItem[];
+  firstUnsyncedTurnId: string | null;
   handbackPreview: HandbackPackage | null;
   conflicts: string[];
   latestSeq: number;
@@ -427,23 +451,159 @@ export class TaskManager {
   }
 
   /** 分页读完整历史（走官方接口）。只读、要等外部 I/O，所以不进锁。 */
+  /**
+   * 只读翻历史。tail：只取最后 N 条（忽略 offset）；unsyncedOnly：只取主控还没同步到的面板私聊。
+   * 两者都不改任何任务状态。
+   */
   public async transcript(
     rawTaskId: string,
     offset = 0,
     limit = 50,
-  ): Promise<{ taskId: string; total: number; offset: number; messages: TranscriptMessage[] }> {
+    opts: { tail?: number; unsyncedOnly?: boolean } = {},
+  ): Promise<{ taskId: string; total: number; offset: number; messages: TranscriptMessage[]; unsyncedTurns?: number }> {
     const id = parseTaskId(rawTaskId);
     const task = this.loadTask(id);
-    if (!task.sessionId) throw new TaskError('invalid_state', `任务 #${id} 尚未建立会话，没有历史可读`);
-    const profileDir = this.deps.config.get().profiles[task.harness][task.profile]?.configDir;
-    const all = await this.getAdapter(task.harness).readHistory({
-      cwd: task.cwd,
-      sessionId: task.sessionId,
-      ...(profileDir ? { profileDir } : {}),
+    let all: TranscriptMessage[];
+    let unsyncedTurns: number | undefined;
+    if (opts.unsyncedOnly) {
+      const from = task.unsyncedHumanFromSeq;
+      const turns = from == null ? [] : sliceHumanTurns(this.taskEvents(id, from));
+      const running = isPanelTurn(task);
+      unsyncedTurns = turns.length;
+      all = turns.flatMap((t, i): TranscriptMessage[] => [
+        { role: 'user', blocks: [{ type: 'text', text: t.text }] },
+        { role: 'assistant', blocks: [{ type: 'text', text: running && i === turns.length - 1 ? '（这一轮还在进行中）' : t.childFinal }] },
+      ]);
+    } else {
+      if (!task.sessionId) throw new TaskError('invalid_state', `任务 #${id} 尚未建立会话，没有历史可读`);
+      const profileDir = this.deps.config.get().profiles[task.harness][task.profile]?.configDir;
+      all = await this.getAdapter(task.harness).readHistory({
+        cwd: task.cwd,
+        sessionId: task.sessionId,
+        ...(profileDir ? { profileDir } : {}),
+      });
+    }
+    const clamp = (n: number): number => Math.min(Math.max(1, Math.floor(n)), MAX_TRANSCRIPT_PAGE);
+    const tail = opts.tail === undefined ? null : clamp(opts.tail);
+    const from = tail === null ? Math.max(0, Math.floor(offset)) : Math.max(0, all.length - tail);
+    return {
+      taskId: id,
+      total: all.length,
+      offset: from,
+      messages: all.slice(from, from + (tail ?? clamp(limit))),
+      ...(unsyncedTurns === undefined ? {} : { unsyncedTurns }),
+    };
+  }
+
+  /** 任务自己的工作目录。 */
+  public taskCwd(rawTaskId: string): string {
+    return this.loadTask(parseTaskId(rawTaskId)).cwd;
+  }
+
+  // ───────────────────────────── 空闲回收与换模型 ─────────────────────────────
+
+  /**
+   * 关掉空闲任务挂着的后台进程（会话号、状态、时间线原样保留），返回时进程已退出，
+   * 用户可以放心在外部 CLI 里打开同一个会话。运行中的任务不动。
+   */
+  public async recycleIdleProcess(rawTaskId: string): Promise<{ taskId: string; recycled: boolean; running: boolean }> {
+    const id = parseTaskId(rawTaskId);
+    const result = await this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      if (BUSY.has(task.state)) return { taskId: id, recycled: false, running: true };
+      const rt = this.runtime(id);
+      const recycled = rt.handle !== null;
+      if (recycled) this.retireHandle(id, rt, false);
+      return { taskId: id, recycled, running: false };
     });
-    const from = Math.max(0, Math.floor(offset));
-    const size = Math.min(Math.max(1, Math.floor(limit)), MAX_TRANSCRIPT_PAGE);
-    return { taskId: id, total: all.length, offset: from, messages: all.slice(from, from + size) };
+    if (!result.running) await this.closingProcs.get(id);
+    return result;
+  }
+
+  public async modelOptions(rawTaskId: string): Promise<ModelOptions> {
+    const id = parseTaskId(rawTaskId);
+    const task = this.loadTask(id);
+    const models = await this.listModels(task);
+    return {
+      harness: task.harness,
+      current: currentModel(this.loadTask(id), models),
+      canSwitch: !NO_MODEL_SWITCH.has(this.loadTask(id).state),
+      supportsFast: task.harness === 'codex',
+      models,
+    };
+  }
+
+  /**
+   * 空闲时换模型 / 思考强度 / fast。回收现有后台进程，下一回合按新参数 resume 原会话。
+   * 换了模型而原档位不被支持时，落到新模型的最高档。
+   */
+  public async setModel(
+    rawTaskId: string,
+    input: { model?: string; effort?: string; fast?: boolean },
+  ): Promise<{ taskId: string; current: CurrentModel; recycled: boolean }> {
+    const id = parseTaskId(rawTaskId);
+    if (input.model === undefined && input.effort === undefined && input.fast === undefined) {
+      throw new TaskError('invalid_input', 'model / effort / fast 至少给一个');
+    }
+    const models = await this.listModels(this.loadTask(id));
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      if (NO_MODEL_SWITCH.has(task.state)) throw new TaskError('invalid_state', `任务 #${id} 当前（${task.state}）不能换模型，请等它空闲`);
+      if (input.fast === true && task.harness !== 'codex') throw new TaskError('invalid_input', `${task.harness} 不支持 fast`);
+
+      const before = currentModel(task, models);
+      const currentOption = models.find((m) => m.id === before.model);
+      let wanted = input.model?.trim();
+      let effort = input.effort === undefined ? undefined : parseEffort(input.effort);
+      if (wanted !== undefined && task.harness === 'agy') {
+        const split = splitAgyModel(wanted);
+        wanted = split.base;
+        effort ??= split.effort;
+      }
+      const target = wanted === undefined ? currentOption : models.find((m) => m.id === wanted);
+      if (wanted !== undefined && !target) {
+        throw new TaskError('invalid_input', `${task.harness} 没有模型 ${JSON.stringify(input.model)}（可选：${models.map((m) => m.id).join(' / ')}）`);
+      }
+      const allowed = target ? target.efforts : [...new Set(models.flatMap((m) => m.efforts))];
+      if (effort !== undefined && !allowed.includes(effort)) {
+        throw new TaskError('invalid_input', `${target?.id ?? task.harness} 不支持思考强度 ${effort}（可选：${allowed.join(' / ')}）`);
+      }
+      if (effort === undefined && target) {
+        const keep = before.effort;
+        effort = keep === null ? undefined : target.efforts.includes(keep) ? keep : target.efforts.at(-1);
+      }
+
+      if (target) {
+        task.model = target.id;
+        // 没换模型时保留 CLI 报过的全名；agy 的全名带档位后缀，改档位就得一起换掉
+        if (target.id !== currentOption?.id || task.harness === 'agy' || !task.resolvedModel) {
+          task.resolvedModel = target.id;
+          task.displayModel = target.label;
+        }
+      }
+      if (effort !== undefined) {
+        task.effort = effort;
+        task.resolvedEffort = effort;
+      }
+      if (input.fast !== undefined) {
+        task.fast = input.fast;
+        task.resolvedFast = input.fast;
+      }
+
+      const rt = this.runtime(id);
+      const recycled = rt.handle !== null;
+      if (recycled) this.retireHandle(id, rt, false);
+      await this.save(task);
+      return { taskId: id, current: currentModel(task, models), recycled };
+    });
+  }
+
+  private async listModels(task: TaskRecord): Promise<ModelOption[]> {
+    const profileDir = this.deps.config.get().profiles[task.harness][task.profile]?.configDir;
+    const live = await this.getAdapter(task.harness)
+      .listModels?.(profileDir ? { profileDir } : {})
+      .catch(() => []);
+    return live && live.length > 0 ? live : [...BUILTIN_MODELS[task.harness]];
   }
 
   /**
@@ -1000,6 +1160,7 @@ export class TaskManager {
         task: safe,
         initialPrompt: task.initialPrompt ?? '',
         turns,
+        firstUnsyncedTurnId: task.unsyncedHumanFromSeq == null ? null : firstUnsyncedTurnId(turns, task.unsyncedHumanTurns ?? 0),
         handbackPreview: task.takeoverChannel === 'panel' ? this.buildHandback(task, 'preview', undefined, []) : null,
         conflicts: task.possibleConflicts,
         latestSeq: this.deps.events.getLatestSeq(),
@@ -1184,6 +1345,7 @@ export class TaskManager {
   public async retryQuota(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const id = parseTaskId(rawTaskId);
     if (this.needsUnarchive(id)) await this.ensureNativeUnarchived(id);
+    await this.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       const rt = this.runtime(id);
@@ -1333,9 +1495,10 @@ export class TaskManager {
 
       onRuntimeInfo: (gen, info) =>
         run(gen, 'onRuntimeInfo', async (task) => {
+          const effort = info.effort ?? (task.harness === 'agy' && info.model ? splitAgyModel(info.model).effort : undefined);
           const next = {
-            ...(info.model ? { resolvedModel: info.model } : {}),
-            ...(info.effort ? { resolvedEffort: info.effort } : {}),
+            ...(info.model ? { resolvedModel: info.model, displayModel: info.displayModel ?? formatDisplayModel(task.harness, info.model) } : {}),
+            ...(effort ? { resolvedEffort: effort } : {}),
             ...(info.fast !== undefined ? { resolvedFast: info.fast } : {}),
           };
           if (Object.entries(next).every(([k, v]) => task[k as keyof typeof next] === v)) return;
@@ -1691,6 +1854,19 @@ export class TaskManager {
 }
 
 /** 接手结束（交还 / 同步 / reply 自动补齐）：清掉接手与未同步私聊的全部标记。 */
+/** 当前模型：model 尽量归一到清单里的 id，方便界面比对高亮。 */
+function currentModel(task: TaskRecord, models: ModelOption[]): CurrentModel {
+  const raw = task.resolvedModel ?? task.model ?? null;
+  const match = raw === null ? undefined : matchModelOption(task.harness, models, raw);
+  const suffix = task.harness === 'agy' && raw !== null ? splitAgyModel(raw).effort : undefined;
+  return {
+    model: match?.id ?? raw,
+    displayModel: task.displayModel ?? match?.label ?? (raw === null ? null : formatDisplayModel(task.harness, raw)),
+    effort: task.resolvedEffort ?? task.effort ?? suffix ?? null,
+    fast: task.resolvedFast ?? task.fast === true,
+  };
+}
+
 function clearTakeover(task: TaskRecord): void {
   task.takeoverChannel = null;
   task.takeoverStartSeq = null;

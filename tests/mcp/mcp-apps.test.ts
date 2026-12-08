@@ -12,6 +12,10 @@ import { startTestServer } from '../server-harness.js';
 const MCP_ENTRY = path.join(REPO_ROOT, 'dist', 'mcp', 'server.js');
 const PLAIN_TOOLS = ['cancel', 'claim', 'reply', 'spawn', 'status', 'transcript', 'wait'];
 const APP_TOOLS = [
+  'app_model_options',
+  'app_open_folder',
+  'app_recycle_idle',
+  'app_set_model',
   'app_abort',
   'app_archive',
   'app_delete',
@@ -212,6 +216,12 @@ test('按对话隔离：scope 只看得到自己的任务、动不了别人的�
   const all = await call('app_snapshot', {});
   assert.deepEqual([all.data.scope, all.data.tasks.length], ['global', 2]);
   assert.equal((await call('app_task_detail', { task_id: '2' })).error, '', '全局可以看');
+  assert.equal((await call('app_model_options', { task_id: '2' })).data.can_switch, false);
+  assert.deepEqual((await call('app_recycle_idle', { task_id: '2' })).data, { task_id: '2', recycled: false, running: true });
+  assert.equal((await call('app_set_model', { task_id: '1', model: 'opus' })).error, GLOBAL_READONLY_MESSAGE);
+  for (const name of ['app_open_folder', 'app_recycle_idle', 'app_model_options', 'app_set_model']) {
+    assert.match((await call(name, { scope_id: scope, task_id: '2' })).error, /不属于这个对话/, name);
+  }
   for (const name of ['app_panel_takeover', 'app_human_turn', 'app_sync_to_master', 'app_archive', 'app_delete', 'app_abort', 'app_open_terminal']) {
     assert.equal((await call(name, { task_id: '1', message: 'x' })).error, GLOBAL_READONLY_MESSAGE, name);
   }

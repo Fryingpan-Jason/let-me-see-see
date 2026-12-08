@@ -9,7 +9,7 @@
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
-import { launchTrayIcon, openUrlInBrowser, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
+import { launchTrayIcon, openDirectoryInExplorer, openUrlInBrowser, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
@@ -28,6 +28,7 @@ export interface DaemonHandle {
 /** 碰用户桌面与系统的三个动作；整组可替换或关闭（测试绝不弹浏览器、绝不放托盘图标、绝不改注册表）。 */
 export interface DesktopIntegration {
   openUiUrl(url: string): void;
+  openDirectory?(dirPath: string): void;
   launchTray(info: { parentPid: number; port: number }): void;
   setLaunchAtLogin(enabled: boolean): Promise<void>;
 }
@@ -100,7 +101,11 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       return stopTasks();
     },
     ...(desktop
-      ? { openUiUrl: (url: string) => desktop.openUiUrl(url), setLaunchAtLogin: (on: boolean) => desktop.setLaunchAtLogin(on) }
+      ? {
+          openUiUrl: (url: string) => desktop.openUiUrl(url),
+          setLaunchAtLogin: (on: boolean) => desktop.setLaunchAtLogin(on),
+          ...(desktop.openDirectory ? { openDirectory: (dir: string) => desktop.openDirectory!(dir) } : {}),
+        }
       : {}),
     onStopResponded: () => {
       void finalize().then(() => exit(0));
@@ -161,6 +166,7 @@ function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (mess
   const trayFailed = (why: string): void => log(`系统托盘启动失败（不影响使用）：${why}`);
   return {
     openUiUrl: (url) => openUrlInBrowser(url),
+    openDirectory: (dirPath) => openDirectoryInExplorer(dirPath),
     setLaunchAtLogin: (enabled) => setLaunchAtLogin(enabled, layout),
     launchTray: ({ parentPid, port }) => {
       const started = launchTrayIcon(

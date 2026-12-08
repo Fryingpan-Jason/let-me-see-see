@@ -29,6 +29,19 @@ interface Detail {
   turns: Turn[];
   conflicts?: string[];
   unsynced_human_turns?: number;
+  first_unsynced_turn_id?: string | null;
+}
+interface ModelOption {
+  id: string;
+  label: string;
+  efforts: string[];
+}
+interface ModelOptions {
+  harness: string;
+  can_switch: boolean;
+  supports_fast: boolean;
+  current: { model: string | null; display_model: string | null; effort: string | null; fast: boolean };
+  models: ModelOption[];
 }
 interface Snapshot {
   daemon_ok: boolean;
@@ -60,6 +73,9 @@ let scopeMode: 'conversation' | 'global' | 'expired' = 'global';
 let ready = false;
 let polling = false;
 let copiedFor = '';
+/** 用户刚在输入框发送过消息时，等子代理回完自动把焦点平滑还回输入框。 */
+let wantComposerFocus = false;
+let lastCanChat = false;
 const drafts = new Map<string, string>();
 const openState = new Map<string, boolean>();
 const signatures = new Map<Element, string>();
@@ -172,7 +188,9 @@ function select(id: string): void {
   if (id === selected) return;
   selected = id;
   detail = null;
+  wantComposerFocus = false;
   closeMenu();
+  closeModelPop();
   render();
   void poll();
 }
@@ -370,37 +388,206 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 let copyTimer: number | undefined;
-function copySession(sessionId: string): void {
+function copySession(taskId: string, sessionId: string): void {
   void copyText(sessionId).then((ok) => {
     if (!ok) return toast('复制失败，请手动选中会话 ID', 'error');
     copiedFor = sessionId;
     render();
     window.clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => ((copiedFor = ''), render()), 1500);
+    // 顺手回收空闲后台进程，避免用户在外部 CLI 打开同一 session_id 时双进程分叉
+    void call<{ recycled: boolean; running: boolean }>('app_recycle_idle', { task_id: taskId })
+      .then((r) => {
+        if (r.running) toast('已复制 ID（任务运行中，请等本轮结束后再从外部 CLI 打开，避免会话分叉）');
+      })
+      .catch(() => undefined);
   });
+}
+
+function openFolder(taskId: string): void {
+  void call<{ opened: boolean }>('app_open_folder', { task_id: taskId }).catch((err) => {
+    toast((err as Error).message, 'error');
+  });
+}
+
+// ───────────── 模型 / 思考强度切换浮层 ─────────────
+
+let modelPopFor: string | null = null;
+let modelPopAnchor: HTMLElement | null = null;
+let modelPopData: ModelOptions | null = null;
+let modelPopBusy = false;
+
+function placePopover(pop: HTMLElement, anchor: HTMLElement): void {
+  const a = anchor.getBoundingClientRect();
+  const m = pop.getBoundingClientRect();
+  const left = Math.max(8, Math.min(a.left, window.innerWidth - m.width - 8));
+  const below = a.bottom + 6 + m.height <= window.innerHeight - 8;
+  pop.style.left = `${left}px`;
+  pop.style.top = `${below ? a.bottom + 6 : Math.max(8, a.top - m.height - 6)}px`;
+}
+
+function closeModelPop(): void {
+  if (modelPopFor === null) return;
+  modelPopFor = null;
+  modelPopData = null;
+  modelPopBusy = false;
+  modelPopAnchor?.classList.remove('open');
+  modelPopAnchor = null;
+  modelPopEl.hidden = true;
+  modelPopEl.replaceChildren();
+}
+
+function applyModelChange(taskId: string, patch: { model?: string; effort?: string; fast?: boolean }): void {
+  if (modelPopBusy) return;
+  modelPopBusy = true;
+  renderModelPop();
+  void call<{ current: ModelOptions['current'] }>('app_set_model', { task_id: taskId, ...patch })
+    .then((r) => {
+      if (modelPopData) modelPopData = { ...modelPopData, current: r.current };
+      const label = [r.current.display_model ?? r.current.model, r.current.effort, r.current.fast ? 'Fast' : ''].filter(Boolean).join(' · ');
+      toast(`已切换为 ${label}，下一轮生效`);
+      void poll();
+    })
+    .catch((err) => {
+      toast((err as Error).message, 'error');
+    })
+    .finally(() => {
+      modelPopBusy = false;
+      if (modelPopFor === taskId) renderModelPop();
+    });
+}
+
+function renderModelPop(): void {
+  const taskId = modelPopFor;
+  if (!taskId) return;
+  const data = modelPopData;
+  if (!data) {
+    modelPopEl.replaceChildren(el('div', 'pop-loading', '正在读取官方模型选项…'));
+    if (modelPopAnchor) placePopover(modelPopEl, modelPopAnchor);
+    return;
+  }
+  const out: Node[] = [];
+  const curModel = data.current.model;
+  const activeOption = data.models.find((m) => m.id === curModel) ?? data.models[0];
+
+  const modelSec = el('div', 'pop-section');
+  modelSec.append(el('div', 'pop-title', `${harnessName(data.harness)} 模型`));
+  const modelList = el('div', 'pop-models');
+  for (const m of data.models) {
+    const active = m.id === curModel;
+    const b = el('button', active ? 'pop-model active' : 'pop-model');
+    b.disabled = modelPopBusy || !data.can_switch;
+    b.append(el('span', 'ellipsis', m.label));
+    if (active) b.append(icon('check'));
+    b.onclick = () => {
+      if (active) return;
+      const keepEffort = data.current.effort && m.efforts.includes(data.current.effort) ? data.current.effort : undefined;
+      applyModelChange(taskId, keepEffort ? { model: m.id, effort: keepEffort } : { model: m.id });
+    };
+    modelList.append(b);
+  }
+  modelSec.append(modelList);
+  out.push(modelSec);
+
+  const efforts = activeOption?.efforts ?? [];
+  if (efforts.length > 0) {
+    const effSec = el('div', 'pop-section');
+    effSec.append(el('div', 'pop-title', '思考强度'));
+    const effRow = el('div', 'pop-efforts');
+    for (const ef of efforts) {
+      const active = ef === data.current.effort;
+      const b = el('button', active ? 'pop-effort active' : 'pop-effort', ef);
+      b.disabled = modelPopBusy || !data.can_switch;
+      b.onclick = () => {
+        if (active) return;
+        applyModelChange(taskId, { effort: ef });
+      };
+      effRow.append(b);
+    }
+    effSec.append(effRow);
+    out.push(effSec);
+  }
+
+  if (data.supports_fast) {
+    const fastSec = el('div', 'pop-section');
+    const row = el('button', 'pop-fast-row');
+    row.disabled = modelPopBusy || !data.can_switch;
+    const lbl = el('span', 'pop-fast-label');
+    lbl.append(icon('bolt'), el('span', '', 'Fast 模式（1.5×）'));
+    const sw = el('span', data.current.fast ? 'switch on' : 'switch');
+    row.append(lbl, sw);
+    row.onclick = () => applyModelChange(taskId, { fast: !data.current.fast });
+    fastSec.append(row);
+    out.push(fastSec);
+  }
+
+  modelPopEl.replaceChildren(...out);
+  if (modelPopAnchor) placePopover(modelPopEl, modelPopAnchor);
+}
+
+function openModelPop(task: TaskView, anchor: HTMLElement): void {
+  closeMenu();
+  if (modelPopFor === task.task_id) {
+    closeModelPop();
+    return;
+  }
+  modelPopFor = task.task_id;
+  modelPopAnchor = anchor;
+  modelPopData = null;
+  anchor.classList.add('open');
+  modelPopEl.hidden = false;
+  renderModelPop();
+  const id = task.task_id;
+  void call<ModelOptions>('app_model_options', { task_id: id })
+    .then((opts) => {
+      if (modelPopFor !== id) return;
+      modelPopData = opts;
+      renderModelPop();
+    })
+    .catch((err) => {
+      if (modelPopFor === id) closeModelPop();
+      toast((err as Error).message, 'error');
+    });
 }
 
 function renderHeader(task: TaskView): void {
   const info = modelInfo(task);
-  paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, info, copiedFor === task.session_id]), () => {
+  const canSwitch = !readonly() && !ACTIVE.includes(task.state) && task.state !== 'takeover';
+  const popOpen = modelPopFor === task.task_id;
+  paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, info, canSwitch, popOpen, copiedFor === task.session_id]), () => {
     const h = el('h1', 'title', taskName(task));
     h.title = taskName(task);
     const meta = el('div', 'meta');
+    const modelWrap = canSwitch ? el('button', popOpen ? 'meta-model-btn open' : 'meta-model-btn') : el('span', 'meta-model-wrap');
     const model = el('span', 'meta-model');
     model.append(dot(task.state, task.stalled_warning), el('span', 'ellipsis', info.model));
-    model.title = `${stateText(task.state)} · ${info.model}`;
-    meta.append(model);
-    if (info.effort) meta.append(el('span', 'tag', info.effort));
+    modelWrap.append(model);
+    if (info.effort) modelWrap.append(el('span', 'tag', info.effort));
     if (info.fast) {
       const fast = el('span', 'tag fast');
       fast.append(icon('bolt'), el('span', '', 'Fast'));
-      meta.append(fast);
+      modelWrap.append(fast);
     }
-    if (info.pending) meta.append(el('span', 'tag soft', '启动中'));
-    const cwd = el('span', 'meta-cwd');
-    cwd.title = task.cwd;
+    if (info.pending) modelWrap.append(el('span', 'tag soft', '启动中'));
+    if (canSwitch) {
+      modelWrap.append(icon('down', 'chev-down'));
+      modelWrap.title = `${stateText(task.state)} · 点击切换模型或思考强度`;
+      modelWrap.onclick = (e) => {
+        e.stopPropagation();
+        openModelPop(task, modelWrap);
+      };
+      if (popOpen) modelPopAnchor = modelWrap;
+    } else {
+      modelWrap.title = `${stateText(task.state)} · ${info.model}`;
+    }
+    meta.append(modelWrap);
+
+    const cwd = el('button', 'meta-cwd');
+    cwd.title = `点击打开文件夹：${task.cwd}`;
     cwd.append(icon('folder'), el('span', 'ellipsis', shortPath(task.cwd)));
+    cwd.onclick = () => openFolder(task.task_id);
     meta.append(cwd);
+
     if (task.session_id) {
       const sid = task.session_id;
       const copied = copiedFor === sid;
@@ -408,7 +595,7 @@ function renderHeader(task: TaskView): void {
       session.title = copied ? '已复制' : `复制会话 ID：${sid}`;
       session.append(el('span', 'session-id', sid), icon(copied ? 'check' : 'copy'));
       if (copied) session.append(el('span', 'session-done', '已复制'));
-      session.onclick = () => copySession(sid);
+      session.onclick = () => copySession(task.task_id, sid);
       meta.append(session);
     }
     return [h, meta];
@@ -594,9 +781,29 @@ function turnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLE
   return box;
 }
 
+const WAVE_NS = 'http://www.w3.org/2000/svg';
+function waveLine(): SVGSVGElement {
+  const svg = document.createElementNS(WAVE_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 120 8');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'unsynced-wave');
+  const path = document.createElementNS(WAVE_NS, 'path');
+  path.setAttribute('d', 'M0 4 Q 7.5 1.2 15 4 T 30 4 T 45 4 T 60 4 T 75 4 T 90 4 T 105 4 T 120 4');
+  svg.append(path);
+  return svg;
+}
+
+function unsyncedDivider(): HTMLElement {
+  const row = el('div', 'unsynced-divider');
+  row.append(waveLine(), el('span', 'unsynced-label', '以下对话信息主控暂未同步'), waveLine());
+  return row;
+}
+
 function renderTimeline(d: Detail): void {
   const live = ACTIVE.includes(d.task.state);
-  const key = JSON.stringify([d.task.task_id, d.initial_prompt, d.turns, live]);
+  const firstUnsynced = d.first_unsynced_turn_id ?? null;
+  const key = JSON.stringify([d.task.task_id, d.initial_prompt, d.turns, live, firstUnsynced]);
   if (signatures.get(timelineEl) === key) return;
   const switched = timelineEl.dataset.task !== d.task.task_id;
   const pinned = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight < 48;
@@ -611,6 +818,7 @@ function renderTimeline(d: Detail): void {
       out.push(el('div', live ? 'shimmer' : 'quiet', live ? '子代理准备中…' : '还没有可显示的过程。'));
     }
     d.turns.forEach((t, i) => {
+      if (firstUnsynced && t.id === firstUnsynced) out.push(unsyncedDivider());
       // 首轮主控指令只在气泡里出现一次；轮次里没带就用 initial_prompt 补
       const prompt = t.prompt || (i === 0 && t.actor === 'orchestrator' ? d.initial_prompt : '');
       out.push(turnNode(id, t, prompt, live && i === d.turns.length - 1));
@@ -672,9 +880,19 @@ function renderComposer(d: Detail): void {
     inputEl.value = drafts.get(id) ?? '';
     autosize();
   }
+  const becameChat = mode.canChat && !lastCanChat;
+  lastCanChat = mode.canChat;
   inputEl.disabled = !mode.canChat;
   inputEl.placeholder = mode.placeholder;
   boxEl.classList.toggle('locked', !mode.canChat);
+  if (mode.canChat && !acting && wantComposerFocus && dialogEl.hidden && menuFor === null && modelPopFor === null) {
+    if (becameChat) wantComposerFocus = false;
+    if (becameChat || document.activeElement !== inputEl) {
+      window.requestAnimationFrame(() => {
+        if (!inputEl.disabled && dialogEl.hidden && menuFor === null && modelPopFor === null) inputEl.focus({ preventScroll: true });
+      });
+    }
+  }
 
   const siblings = siblingsRunning(task);
   conflictEl.hidden = siblings.length === 0;
@@ -714,6 +932,7 @@ function send(): void {
   const id = inputEl.dataset.task;
   const message = inputEl.value.trim();
   if (!id || !message || inputEl.disabled || acting || readonly()) return;
+  wantComposerFocus = true;
   void act(async () => {
     await call('app_human_turn', { task_id: id, message });
     drafts.delete(id);
@@ -741,12 +960,15 @@ const emptyEl = el('div', 'empty');
 const mainEl = el('main', 'main');
 const listEl = el('aside', 'list');
 const menuEl = el('div', 'menu');
+const modelPopEl = el('div', 'model-pop');
 const dialogEl = el('div', 'overlay');
 
 toastEl.hidden = true;
 toastEl.setAttribute('role', 'status');
 menuEl.hidden = true;
 menuEl.setAttribute('role', 'menu');
+modelPopEl.hidden = true;
+modelPopEl.setAttribute('role', 'dialog');
 dialogEl.hidden = true;
 sendEl.title = '发送（Enter）';
 sendEl.setAttribute('aria-label', '发送');
@@ -769,20 +991,23 @@ composerEl.append(conflictEl, boxEl);
 readonlyEl.append(icon('eye'), el('span', '', '全局只读总览 · 到对应对话的 AgentHub 面板里才能聊天与操作'));
 mainEl.append(emptyEl, headerEl, alertsEl, timelineEl, toastEl, composerEl, readonlyEl);
 document.getElementById('root')!.replaceChildren(mainEl, listEl);
-document.body.append(menuEl, dialogEl);
+document.body.append(menuEl, modelPopEl, dialogEl);
 
 document.addEventListener('pointerdown', (e) => {
   const target = e.target as Element | null;
   if (menuFor !== null && !menuEl.contains(target) && !target?.closest('.kebab')) closeMenu();
+  if (modelPopFor !== null && !modelPopEl.contains(target) && !target?.closest('.meta-model-btn')) closeModelPop();
+  if (wantComposerFocus && target && !boxEl.contains(target)) wantComposerFocus = false;
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!dialogEl.hidden) {
     dialogEl.hidden = true;
     dialogEl.replaceChildren();
-  } else closeMenu();
+  } else if (modelPopFor !== null) closeModelPop();
+  else closeMenu();
 });
-window.addEventListener('resize', closeMenu);
+window.addEventListener('resize', () => (closeMenu(), closeModelPop()));
 listEl.addEventListener('scroll', closeMenu, { passive: true });
 
 function renderEmpty(): void {

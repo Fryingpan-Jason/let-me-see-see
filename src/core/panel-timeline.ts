@@ -147,6 +147,13 @@ export function sliceHumanTurns(events: HubEvent[]): HandbackPackage['humanTurns
   return out;
 }
 
+/** 时间线里第一条主控还没同步到的人类回合；没有则 null。 */
+export function firstUnsyncedTurnId(turns: PanelTurnItem[], unsyncedTurns: number): string | null {
+  if (unsyncedTurns <= 0) return null;
+  const human = turns.filter((t) => t.actor === 'human');
+  return (human.at(-unsyncedTurns) ?? human[0])?.id ?? null;
+}
+
 /**
  * 面板点「同步给主控」时直接发给主控的一条消息：话、结论、改动一次说清，主控不用再 wait。
  * fallbackReply：这段没有面板私聊时（停下后直接同步、或在原生终端里聊的）用它交代结论。

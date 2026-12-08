@@ -309,3 +309,18 @@ function isFile(p: string): boolean {
     return false;
   }
 }
+
+/**
+ * 用资源管理器打开一个本机目录。目录必须真实存在。
+ * explorer 把逗号当参数分隔符，所以路径整个加引号、原样传（Windows 路径里不会有引号）。
+ */
+export function openDirectoryInExplorer(dirPath: string, spawnFn: typeof spawn = spawn): void {
+  const dir = path.win32.resolve(dirPath);
+  if (!path.win32.isAbsolute(dirPath) || dir.includes('"') || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`目录不存在：${dirPath}`);
+  }
+  const explorer = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
+  const child = spawnFn(explorer, [`"${dir}"`], { detached: true, stdio: 'ignore', shell: false, windowsHide: false, windowsVerbatimArguments: true });
+  child.on('error', () => undefined);
+  child.unref();
+}

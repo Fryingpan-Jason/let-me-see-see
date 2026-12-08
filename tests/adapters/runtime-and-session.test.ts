@@ -42,11 +42,12 @@ test('Codex：默认显式传 serviceTier=default 压掉用户配置里的 prior
   assert.equal(turnStartParams('t', 'x', 'low', true).serviceTier, 'priority');
 });
 
-test('Codex：从线程响应取真实模型（映射成显示名）、档位与 fast', () => {
+test('Codex：从线程响应取真实模型 ID 与显示名、档位与 fast', () => {
   const cache = JSON.stringify({ models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6-Luna' }] });
   const name = (slug: string) => codexDisplayName(cache, slug);
   assert.deepEqual(codexRuntimeInfo({ model: 'gpt-6-luna', reasoningEffort: 'high', serviceTier: 'default' }, undefined, name), {
-    model: 'GPT-6-Luna',
+    model: 'gpt-6-luna',
+    displayModel: 'GPT-6-Luna',
     effort: 'high',
     fast: false,
   });

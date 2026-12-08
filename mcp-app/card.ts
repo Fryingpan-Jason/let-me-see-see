@@ -10,6 +10,7 @@ interface CardData {
   effort?: string | null;
   fast?: boolean;
   resolved_model?: string | null;
+  display_model?: string | null;
   resolved_effort?: string | null;
   resolved_fast?: boolean | null;
   state?: string;

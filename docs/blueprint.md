@@ -626,6 +626,12 @@
 - `store/registry-store.ts`：`removeTask`（编号不回收）。
 - `mcp/server.ts`：`detectMasterHost`、面板 scope 映射（只在内存）。
 
+### 模型清单、空闲回收与打开目录（2026-12-08 增补）
+- `shared/model-catalog.ts`（允许导入 `./types.js`）：内建模型清单、`formatDisplayModel`、`splitAgyModel`、`matchModelOption`。
+- `adapters/codex.ts`：`parseCodexModels`、`listModels()`（`HarnessAdapter` 可选方法，只读 `models_cache.json`）。
+- `core/task-manager.ts`：`transcript` 的 `tail` / `unsyncedOnly`、`recycleIdleProcess`、`modelOptions`、`setModel`、`taskCwd`；`core/panel-timeline.ts`：`firstUnsyncedTurnId`。
+- `infra/win-process.ts`：`openDirectoryInExplorer`（`%SystemRoot%\explorer.exe`，不经 shell）；由 `daemon/main.ts` 注入 `http-server`。
+
 ### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
 - `common.ts`、`card.ts`（内联卡）、`panel.ts`（右侧双列面板）、`styles.css`；`scripts/build-mcp-app.mjs` 连同 `@modelcontextprotocol/ext-apps/app-with-deps` 拼成 `dist/mcp-app/{card,panel}.html`。
 - 只用 `createElement` + `textContent`；只经 `callServerTool` 访问 AgentHub。

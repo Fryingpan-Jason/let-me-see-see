@@ -16,11 +16,12 @@ import { randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { ValidationError, normalizeTaskId } from '../shared/paths.js';
+import { formatDisplayModel } from '../shared/model-catalog.js';
 import type { LocalAuthGuard } from '../infra/security.js';
 import { ConfigError, type ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import { RegistryError, type RegistryStore } from '../store/registry-store.js';
-import { TaskError, type StopReport, type TaskManager } from '../core/task-manager.js';
+import { TaskError, type ModelOptions, type StopReport, type TaskManager } from '../core/task-manager.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 export const CHILD_FORBIDDEN_MESSAGE = '禁止子代理进程组访问 AgentHub';
@@ -66,6 +67,8 @@ export interface HttpServerDeps {
   childGuard?: { isChildConnection(remotePort: number | undefined): Promise<boolean> };
   /** 可选：用系统浏览器打开本机地址（main 注入 win-process.openUrlInBrowser；测试不传或传假函数，绝不弹窗）。 */
   openUiUrl?: (url: string) => void;
+  /** 可选：用资源管理器打开本机目录（main 注入；测试只传假函数）。 */
+  openDirectory?: (dirPath: string) => void;
   /** 可选：写 / 删开机自启项（main 注入真实注册表实现；测试只传假函数）。不传则无法打开开机自启。 */
   setLaunchAtLogin?: (enabled: boolean) => Promise<void>;
 }
@@ -260,8 +263,75 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       pattern: /^\/api\/tasks\/(\d+)\/transcript$/,
       auth: 'either',
       handler: async ({ url, res, params }) => {
-        const r = await tm.transcript(params[0]!, intParam(url.searchParams.get('offset'), 0), intParam(url.searchParams.get('limit'), 50));
-        sendJson(res, 200, { task_id: r.taskId, total: r.total, offset: r.offset, messages: r.messages });
+        const q = url.searchParams;
+        const tail = intParam(q.get('tail'), 0);
+        if (q.get('tail') && tail < 1) throw new HttpError(400, 'tail 必须是正整数');
+        const flag = q.get('unsynced_only');
+        const r = await tm.transcript(params[0]!, intParam(q.get('offset'), 0), intParam(q.get('limit'), 50), {
+          ...(tail > 0 ? { tail } : {}),
+          unsyncedOnly: flag === 'true' || flag === '1',
+        });
+        sendJson(res, 200, {
+          task_id: r.taskId,
+          total: r.total,
+          offset: r.offset,
+          messages: r.messages,
+          ...(r.unsyncedTurns === undefined ? {} : { unsynced_turns: r.unsyncedTurns }),
+        });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/open-folder$/,
+      auth: 'either',
+      handler: async ({ res, params }) => {
+        const cwd = tm.taskCwd(params[0]!); // 只开任务自己的目录，不收客户端路径
+        if (!deps.openDirectory) throw new HttpError(409, '当前运行方式不能打开资源管理器');
+        try {
+          deps.openDirectory(cwd);
+        } catch (err) {
+          throw new HttpError(409, (err as Error).message);
+        }
+        sendJson(res, 200, { task_id: params[0]!, cwd, opened: true });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/recycle-idle$/,
+      auth: 'either',
+      handler: async ({ res, params }) => {
+        const r = await tm.recycleIdleProcess(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, recycled: r.recycled, running: r.running });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/api\/tasks\/(\d+)\/model-options$/,
+      auth: 'either',
+      handler: async ({ res, params }) => {
+        const r = await tm.modelOptions(params[0]!);
+        sendJson(res, 200, {
+          harness: r.harness,
+          current: currentModelView(r.current),
+          can_switch: r.canSwitch,
+          supports_fast: r.supportsFast,
+          models: r.models,
+        });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/model$/,
+      auth: 'either',
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        const fast = optBool(b, 'fast');
+        const r = await tm.setModel(params[0]!, {
+          ...optStr(b, 'model', 'model'),
+          ...optStr(b, 'effort', 'effort'),
+          ...(fast === undefined ? {} : { fast }),
+        });
+        sendJson(res, 200, { task_id: r.taskId, current: currentModelView(r.current), recycled: r.recycled });
       },
     },
     {
@@ -433,6 +503,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           task: taskView(d.task),
           initial_prompt: d.initialPrompt,
           turns: d.turns.map(turnView),
+          first_unsynced_turn_id: d.firstUnsyncedTurnId,
           unsynced_human_turns: d.task.unsyncedHumanTurns ?? 0,
           handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
           conflicts: d.conflicts,
@@ -674,6 +745,10 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
 
 // ───────────────────────────── 视图（snake_case，对外契约） ─────────────────────────────
 
+function currentModelView(c: ModelOptions['current']): Record<string, unknown> {
+  return { model: c.model, display_model: c.displayModel, effort: c.effort, fast: c.fast };
+}
+
 export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
   return {
     task_id: t.id,
@@ -686,6 +761,7 @@ export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unkn
     effort: t.effort ?? null,
     fast: t.fast === true,
     resolved_model: t.resolvedModel ?? null,
+    display_model: t.displayModel ?? (t.resolvedModel ? formatDisplayModel(t.harness, t.resolvedModel) : null),
     resolved_effort: t.resolvedEffort ?? null,
     resolved_fast: t.resolvedFast ?? null,
     master_host: t.masterHost ?? null,

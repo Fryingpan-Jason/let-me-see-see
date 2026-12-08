@@ -3,7 +3,7 @@
 //
 // 适配器只管跟官方 CLI 说 JSON 话，通过回调向上报事件；绝不导入 store / core。
 
-import type { AttachSpec, HarnessType, TranscriptMessage } from '../shared/types.js';
+import type { AttachSpec, HarnessType, ModelOption, TranscriptMessage } from '../shared/types.js';
 
 export interface AdapterCallbacks {
   onSessionReady(generation: number, sessionId: string): void;
@@ -21,6 +21,8 @@ export interface AdapterCallbacks {
 
 export interface RuntimeModelInfo {
   model?: string;
+  /** 官方显示名；适配器查不到就不给。 */
+  displayModel?: string;
   effort?: string;
   fast?: boolean;
 }
@@ -65,6 +67,8 @@ export interface HarnessAdapter {
   startSession(opts: StartSessionOpts, generation: number, callbacks: AdapterCallbacks): Promise<RunningSessionHandle>;
   readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]>;
   buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec;
+  /** 官方当前可选的模型；没实现或返回空表时用内建清单。 */
+  listModels?(opts: { profileDir?: string }): Promise<ModelOption[]>;
   /** 原生归档 / 取消归档；CLI 没有这个能力就不实现。 */
   archiveSession?(opts: SessionRef & { archived: boolean }): Promise<NativeSessionResult>;
   /** 原生永久删除单个会话；CLI 没有这个能力就不实现（绝不手删官方内部文件）。 */

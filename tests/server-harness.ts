@@ -48,7 +48,7 @@ export interface TestServer {
   settle(id: string): Promise<void>;
 }
 
-export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: string) => void; setLaunchAtLogin?: (enabled: boolean) => Promise<void> } = {}): Promise<TestServer> {
+export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: string) => void; setLaunchAtLogin?: (enabled: boolean) => Promise<void>; openDirectory?: (dir: string) => void } = {}): Promise<TestServer> {
   const dataDir = await makeDataDir(t);
   const config = new ConfigStore(path.join(dataDir, 'config.json'));
   await config.load();
@@ -82,6 +82,7 @@ export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: 
     onStopResponded: () => undefined,
     log: () => undefined,
     ...(opts.openUiUrl ? { openUiUrl: opts.openUiUrl } : {}),
+    ...(opts.openDirectory ? { openDirectory: opts.openDirectory } : {}),
     ...(opts.setLaunchAtLogin ? { setLaunchAtLogin: opts.setLaunchAtLogin } : {}),
   });
   await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));

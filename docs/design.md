@@ -199,7 +199,11 @@ AgentHub/
 | `POST /api/daemon/stop` | Bearer | 触发优雅停机（先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP、清 `runtime.json`、落盘日志并退出；每后台进程 3 秒优雅时限，超时经 Job Object 强杀并核对 PID 存活） |
 | `POST /api/tasks` | Bearer | MCP `spawn`（对外 JSON 一律 `snake_case`，仅在 `spawn` / `claim` 返回 `owner_token`） |
 | `GET /api/tasks` | Bearer / 浏览器 | MCP `status` & 网页分页列表（`owner_token`、`limit`、`before`、`include_archived=0` 过滤归档，默认带 `archived` 字段全返回；视图含 `takeover_channel`、`interrupted_mid_turn`、`initial_prompt_preview`；任务视图与事件视图均不回传 `owner_token` 列表免登录可读） |
-| `GET /api/tasks/:id/transcript` | Bearer / 浏览器 | MCP `transcript`（`:id` 为纯数字） |
+| `GET /api/tasks/:id/transcript` | Bearer / 浏览器 | MCP `transcript`（`:id` 为纯数字）；`offset` / `limit` / `tail` / `unsynced_only`（§6.3.3） |
+| `POST /api/tasks/:id/open-folder` | Bearer / 浏览器 | 用资源管理器打开该任务自己的 `cwd`（不收客户端路径） |
+| `POST /api/tasks/:id/recycle-idle` | Bearer / 浏览器 | 回收空闲后台进程 → `{task_id, recycled, running}` |
+| `GET /api/tasks/:id/model-options` | Bearer / 浏览器 | `{harness, current, can_switch, supports_fast, models[]}` |
+| `POST /api/tasks/:id/model` | Bearer / 浏览器 | `{model?, effort?, fast?}`，仅空闲态（§6.3.3） |
 | `GET /api/tasks/:id/events` | Bearer / 浏览器 | 状态页折叠事件流读取单任务历史事件（默认 200 条、上限 500 条；不含 `owner_token`；新事件由 `WS /ws/ui` 推送） |
 | `GET /api/tasks/:id/attach-spec` | Bearer | 为 `agenthub attach` 下发原生 CLI 命令、参数与 `cwd`；**仅在 `state === 'handing_off'`（或重启重连窗口内）且 `attachConnId === null` 时放行，否则 `409 Conflict`** |
 | `POST /api/tasks/:id/reply` | Bearer | MCP `reply`（强校验 `owner_token`） |
@@ -211,7 +215,7 @@ AgentHub/
 | `POST /api/tasks/:id/handback` | Bearer / 浏览器 | 网页 `[交给主控继续]`（带可选 `human_note`，上限 2000 字；返回体含 `handback_id`、`handback_package`、`sync_message`；终端接手读回失败返回 `502` / `readback_failed` 并留在原状态） |
 | `POST /api/tasks/:id/panel-takeover` | **仅 Bearer** | 「停下来让我聊」：打断进行中的回合，进入面板接手态锁住主控 |
 | `POST /api/tasks/:id/human-turn` | **仅 Bearer** | 面板单聊（`text` ≤ 20000 字）；仅 `idle` 或面板接手态放行，运行中 `409` |
-| `GET /api/tasks/:id/panel-detail` | **仅 Bearer** | `task`、`initial_prompt`、`turns[]`、`handback_preview`、`conflicts`、`latest_seq`；不含 `owner_token` |
+| `GET /api/tasks/:id/panel-detail` | **仅 Bearer** | `task`、`initial_prompt`、`turns[]`、`first_unsynced_turn_id`、`handback_preview`、`conflicts`、`latest_seq`；不含 `owner_token` |
 | `POST /api/tasks/:id/archive` | **仅 Bearer** | `{"archived": true/false}`（默认 `true`）；进行中的任务 `409`；返回 `native_synced`、`note` |
 | `POST /api/tasks/:id/delete` | **仅 Bearer** | 停进程 → 原生删除 → 移出登记表；返回 `deleted`、`native_deleted`、`note`；原生终端开着时 `409` |
 | `POST /api/tasks/:id/resume-limit` | Bearer / 浏览器 | 网页轮数上限时的 `[交给主控继续]` |
@@ -237,14 +241,20 @@ AgentHub/
 - `POST /reply` 遇到有未同步私聊的任务：纯面板接手（`takeover_done`、未动用原生终端、没在跑）自动解锁，响应带 `unsynced_human_chat{turns[{user, assistant}], changed_files, interrupted_mid_turn}`；运行中或终端接手仍拒绝。
 
 ### 6.3.2 真实运行参数与原生会话生命周期
-- 适配器经 `onRuntimeInfo` 上报 `model` / `effort` / `fast`（Codex 取线程响应并按 `models_cache.json` 映射显示名；Claude 取 `system/init`；agy 取 `models.currentModelId` 与 `configOptions`），落到 `resolved_model` / `resolved_effort` / `resolved_fast`；`onThinking` 的推理摘要只进面板时间线。
+- 适配器经 `onRuntimeInfo` 上报 `model` / `effort` / `fast`（Codex 取线程响应并按 `models_cache.json` 查显示名；Claude 取 `system/init`；agy 取 `models.currentModelId` 与 `configOptions`），落到 `resolved_model`（原始 ID）/ `display_model`（可读名）/ `resolved_effort` / `resolved_fast`；agy 没单独报档位时从模型名后缀补；`onThinking` 的推理摘要只进面板时间线。
 - Codex 默认 `serviceTier:"default"`；`fast:true` 才用 `priority`。Claude 用 `-n <短名>` 给会话命名。
 - 原生归档过的会话，续聊 / 接手前自动取消归档。原生命令在 Job 笼子里跑、限时 10 秒，失败只告知。
+
+### 6.3.3 只读查阅、空闲回收与换模型
+- `transcript`：`tail=N` 取末尾 N 条（忽略 `offset`，返回真实 `offset` / `total`）；`unsynced_only` 从事件流取未同步私聊（用户原话与子代理最终回复成对），附 `unsynced_turns`，不改任何状态。
+- `first_unsynced_turn_id`：`turns[]` 里第一条未同步的人类回合，没有则 `null`。
+- **空闲回收**：状态不是 `starting` / `working` / `handing_off` 时关掉后台进程，会话号、状态、时间线不变，进程退出后才返回；用于在外部 CLI 打开同一会话前避免两个写入方。
+- **换模型**：状态不是 `starting` / `working` / `handing_off` / `takeover` 才允许（否则 409）。清单：Codex 读 `models_cache.json`（读不到用内建三款）、Claude 与 agy 用内建清单；不在清单内的模型或档位一律 400，`fast` 仅 Codex。换模型而原档位不支持时取新模型最高档。写卡片后回收后台进程，下一回合带新参数 resume（Codex `thread/resume` 传 `model` / `serviceTier`，`turn/start` 传 `effort`）。
 
 ### 6.4 界面形态与能力降级
 - **能力探测**（`initialize`）：`capabilities.extensions['io.modelcontextprotocol/ui']` 决定是否开界面；`['com.google.antigravity/ui'].entrypoints` 含 `aux_pane` 时 `open_panel` 额外声明 `aux_pane` + `global` 入口。
 - **无界面能力**（Codex / Claude Code CLI / `agy` CLI）：只有 7 个纯文本工具，无任何 `_meta`；界面工具与资源保持禁用（列不出、调不动）。`web/` 状态页为兼容备用。
-- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {owner_token?, task_id?}` 打开 `ui://agenthub/panel.html`，返回 `{scope_id, selected_task_id, tasks_count}`；`app_snapshot` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_sync_to_master` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_delete` / `app_open_terminal` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。
+- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {owner_token?, task_id?}` 打开 `ui://agenthub/panel.html`，返回 `{scope_id, selected_task_id, tasks_count}`；`app_snapshot` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_sync_to_master` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_delete` / `app_open_terminal` / `app_open_folder` / `app_recycle_idle` / `app_model_options` / `app_set_model` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。
 - **按对话隔离**：`owner_token` 只留在 MCP 进程内存里，界面只拿 `scope_id`。带有效 scope 时按归属过滤并逐次核对；不带 scope 为全局只读总览；scope 失效返回 `scope: "expired"`。
 - **协议层限制**：按 MCP Apps，宿主会把工具入参与完整结果转给界面，所以 `spawn` / `open_panel` 的入参和 `spawn` 的文本结果里的 `owner_token` 在协议层面到得了 iframe；本仓界面代码从不读取它们。
 - **`visibility` 只是对宿主的声明**：忽略它的界面宿主会让模型看到这些工具。
@@ -261,7 +271,7 @@ AgentHub/
 - **`reply`**：在原说明后追加：响应可能带 `unsynced_human_chat`（用户在面板里聊过但还没同步的内容），继续之前要读（原文见 `TOOL_DESCRIPTIONS.reply`）。
 - **`status`**：*"Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`."*
 - **`cancel`**：*"Interrupt a running turn and return the task to `idle` (session is preserved for later `reply`). Requires matching `owner_token`."*
-- **`transcript`**：*"Read paginated full conversation history when `wait` output is truncated (`offset`, `limit`)."*
+- **`transcript`**：*"Read-only conversation history when `wait` output is truncated (`offset`, `limit`). Prefer `tail` (e.g. `tail: 6`) to read just the last N messages and save context; `unsynced_only: true` returns only the side-panel chat the user has not synced to you yet (`unsynced_turns: 0` when there is none) without marking it as synced."*
 - **`claim`**：*"Transfer ownership of any existing `task_id` to your conversation. `owner_token` is optional — if omitted (e.g., after context compaction or in a fresh chat), a new `owner_token` is generated and returned. Previous owner is notified via `claimed`."*
 
 ### 7.2 可选精简路由 Skill（`skills/agenthub-routing/SKILL.md`）
