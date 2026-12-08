@@ -239,6 +239,14 @@ function onUi(m: UiMessage): void {
     if (m.task.task_id === selected) renderDetail();
     return;
   }
+  if (m.kind === 'task_deleted') {
+    tasks.delete(m.task_id);
+    streams.delete(m.task_id);
+    if (m.task_id === selected) selected = null;
+    renderList();
+    renderDetail();
+    return;
+  }
   const id = m.kind === 'hub_event' ? m.event.task_id : m.task_id;
   const items = streams.get(id) ?? [];
   if (!streams.has(id)) streams.set(id, items);

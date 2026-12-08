@@ -54,6 +54,7 @@ export interface PanelTurnItem {
   steps: TurnStep[];
   streamingText: string; // 进行中的流式文本；结束后清空
   finalText: string;
+  thinking?: string; // 适配器给出的推理摘要（只供界面折叠展示，不进主控）
   files: string[];
   startedAt: string;
   completedAt: string | null;
@@ -82,6 +83,16 @@ export interface TaskRecord {
   cwd: string;
   model?: string;
   effort?: string; // 推理强度（如 low / medium / high / xhigh / max），各家按自己的方式透传
+  fast?: boolean; // 请求的 fast 档（默认 false；目前只有 Codex 支持）
+  resolvedModel?: string; // CLI 运行时上报的真实模型名
+  resolvedEffort?: string;
+  resolvedFast?: boolean;
+  masterHost?: string; // 派发它的主控（按 MCP clientInfo 识别：antigravity / claude / codex…）
+  masterSessionId?: string;
+  /** 面板里还没同步给主控的私聊起点（全局事件号）；null / 缺省 = 没有。 */
+  unsyncedHumanFromSeq?: number | null;
+  unsyncedHumanTurns?: number;
+  nativeArchived?: boolean; // 原生 CLI 那边也归档了：续聊前要先取消
   sessionId: string | null; // 官方 session_id / thread_id
   ownerToken: string;
   ownerLabel?: string;
@@ -121,6 +132,7 @@ export interface HubEvent {
   actor?: EventActor; // 'human' 的事件是面板私聊过程，不推给主控的 wait
   userText?: string; // 该回合的指令原文（时间线回填用，不进对外事件视图）
   turnStartedAt?: string;
+  thinking?: string; // 时间线回填用，不进对外事件视图
   steps?: TurnStep[];
   files?: string[];
   handbackId?: string;
@@ -187,6 +199,7 @@ export interface TranscriptMessage {
  */
 export type UiStreamMessage =
   | { kind: 'task_updated'; task: TaskRecord }
+  | { kind: 'task_deleted'; taskId: string }
   | { kind: 'hub_event'; event: HubEvent }
   | {
       kind: 'activity';

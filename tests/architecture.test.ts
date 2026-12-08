@@ -38,7 +38,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/adapters/adapter.ts': ['src/shared/types.ts'],
   'src/adapters/claude.ts': [...ADAPTER_COMMON, '@anthropic-ai/claude-agent-sdk', 'node:crypto', 'node:child_process'],
   'src/adapters/codex.ts': [...ADAPTER_COMMON, 'node:fs', 'node:path', 'node:os'],
-  'src/adapters/agy.ts': [...ADAPTER_COMMON],
+  'src/adapters/agy.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os'],
   'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts'],
   // Layer 4
   'src/core/state-machine.ts': ['src/shared/types.ts'],

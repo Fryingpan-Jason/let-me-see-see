@@ -13,6 +13,28 @@ export interface AdapterCallbacks {
   onTurnCompleted(generation: number, finalText: string): void;
   onQuotaExhausted(generation: number, reason: string): void;
   onProcessExited(generation: number, exitCode: number | null, expected: boolean, stderrTail?: string): void;
+  /** CLI 报出的真实运行参数；字段缺省表示这次没报。 */
+  onRuntimeInfo?(generation: number, info: RuntimeModelInfo): void;
+  /** 推理摘要增量。 */
+  onThinking?(generation: number, text: string): void;
+}
+
+export interface RuntimeModelInfo {
+  model?: string;
+  effort?: string;
+  fast?: boolean;
+}
+
+/** 原生会话操作的结果；ok=false 时 note 说明原因。 */
+export interface NativeSessionResult {
+  ok: boolean;
+  note?: string;
+}
+
+export interface SessionRef {
+  cwd: string;
+  sessionId: string;
+  profileDir?: string;
 }
 
 export interface RunningSessionHandle {
@@ -30,6 +52,8 @@ export interface StartSessionOpts {
   profileDir?: string;
   model?: string;
   effort?: string; // 推理强度；适配器按各家方式透传，不支持的安全忽略
+  fast?: boolean; // 默认 false：不走加价的 fast / priority 档
+  name?: string; // 任务短名；支持会话命名的 CLI 会带上
   resumeSessionId?: string | null;
   initialPrompt: string;
   agyDisableDefaultCustomizations?: boolean;
@@ -40,7 +64,16 @@ export interface HarnessAdapter {
   readonly supportsMultiProfile: boolean;
   startSession(opts: StartSessionOpts, generation: number, callbacks: AdapterCallbacks): Promise<RunningSessionHandle>;
   readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]>;
-  buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec;
+  buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec;
+  /** 原生归档 / 取消归档；CLI 没有这个能力就不实现。 */
+  archiveSession?(opts: SessionRef & { archived: boolean }): Promise<NativeSessionResult>;
+  /** 原生永久删除单个会话；CLI 没有这个能力就不实现（绝不手删官方内部文件）。 */
+  deleteSession?(opts: SessionRef): Promise<NativeSessionResult>;
+}
+
+/** 原生会话命令只接受标准 UUID，防空串或像参数的字符串扩大删除范围。 */
+export function isSessionUuid(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
 
 /** 倒序找最后一条含非空 text 块的 assistant 消息（绕开 Claude 独立 thinking 块与 /compact 命令回执）。 */

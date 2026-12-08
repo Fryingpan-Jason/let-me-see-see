@@ -1,19 +1,31 @@
 // 蓝图 #16 · Layer 3：跟官方 antigravity-cli.exe 讲标准 ACP（JSON-RPC 2.0），固定入口 acp --stdio，并统一路径格式。
-// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js。
+// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:os。
 //
 // 实测（S7，agy 1.5.25）：
 // - C7：Scoop 转发壳 agy.exe 与解析出的真身 antigravity-cli.exe 行为一致；直连真身。
 // - initialize 请求 protocolVersion 2 时服务端协商回 1、不报错——“v2 回落 v1”= 以服务端返回为准，报错才改用 1 重试。
 // - agy acp 没有 --model 参数；模型经 session/set_config_option { configId: "model" } 设置（实测生效）。
+//   带档位后缀的写法（gemini-4-hydrogen-low）会被拆成 model + thought_level；ACP sessionId 就是 conversations 的会话 id。
 // - session/cancel 后 session/prompt 以 stopReason "cancelled" 返回；session/load 重放历史，session/resume 静默挂载。
 // - 运行中经 job-guard 强杀后 session/resume 立即可续聊；presence/<id>.lock 没有因 ACP 会话产生或残留，也不阻塞 resume。
 
+import fs from 'node:fs';
+import os from 'node:os';
 import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
-import { spawnInJob, type GuardedProcess } from '../infra/job-object.js';
+import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
 import { resolveRealExe } from '../infra/win-process.js';
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+import {
+  isSessionUuid,
+  type AdapterCallbacks,
+  type HarnessAdapter,
+  type NativeSessionResult,
+  type RunningSessionHandle,
+  type RuntimeModelInfo,
+  type SessionRef,
+  type StartSessionOpts,
+} from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
 const GRACEFUL_CLOSE_WAIT_MS = 5000;
@@ -22,6 +34,7 @@ const HANDSHAKE_TIMEOUT_MS = 60_000;
 /** 一个回合（session/prompt）最长等待；看门狗另行告警，这里只防永远挂起。 */
 const PROMPT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const READ_HISTORY_TIMEOUT_MS = 60_000;
+const SESSION_COMMAND_TIMEOUT_MS = 10_000;
 
 /** ACP ToolKind 里会改动文件的类别。 */
 const FILE_WRITING_KINDS = new Set(['edit', 'delete', 'move']);
@@ -50,6 +63,26 @@ export function answerPermissionRequest(params: unknown): unknown {
   const options = ((params as { options?: Array<{ optionId?: string; kind?: string }> } | null)?.options ?? []).filter((o) => o?.optionId);
   const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always');
   return allow ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : { outcome: { outcome: 'cancelled' } };
+}
+
+export function buildAgyDeleteArgs(sessionId: string): string[] {
+  // 不带 id 的 clean 会按条件批量删，所以这里只放行单个 UUID
+  if (!isSessionUuid(sessionId)) throw new Error(`会话号不是 UUID，拒绝执行：${JSON.stringify(sessionId)}`);
+  return ['conversations', 'clean', '--yes', sessionId];
+}
+
+/** session/new、session/resume、set_config_option 的响应或 config_option_update → 当前模型与思考档位。 */
+export function agyRuntimeInfo(response: unknown): RuntimeModelInfo {
+  const r = (response ?? {}) as { models?: { currentModelId?: unknown }; configOptions?: Array<{ id?: string; currentValue?: unknown }> };
+  const value = (id: string): string | undefined => {
+    const v = r.configOptions?.find((o) => o.id === id)?.currentValue;
+    return typeof v === 'string' && v !== '' ? v : undefined;
+  };
+  const base = value('model');
+  const effort = value('thought_level');
+  const current = r.models?.currentModelId;
+  const model = typeof current === 'string' && current !== '' ? current : base && effort ? `${base}-${effort}` : base;
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 // ───────────────────────────── 事件翻译（纯逻辑，单测直接喂） ─────────────────────────────
@@ -84,8 +117,16 @@ export function createAgyUpdateHandler(generation: number, cb: AdapterCallbacks,
         }
         return;
       }
+      case 'agent_thought_chunk':
+        if (u.content?.type === 'text' && typeof u.content.text === 'string') cb.onThinking?.(generation, u.content.text);
+        return;
+      case 'config_option_update': {
+        const info = agyRuntimeInfo(u);
+        if (info.model) cb.onRuntimeInfo?.(generation, info);
+        return;
+      }
       default:
-        return; // agent_thought_chunk、usage_update、available_commands_update、config_option_update 等：忽略
+        return; // usage_update、available_commands_update 等：忽略
     }
   };
 }
@@ -232,20 +273,27 @@ export class AgyAdapter implements HarnessAdapter {
 
     const ready = (async () => {
       await initializeAcp(peer);
+      let runtime: RuntimeModelInfo = {};
       if (opts.resumeSessionId) {
-        await peer.request('session/resume', { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS);
+        runtime = agyRuntimeInfo(await peer.request('session/resume', { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS));
         state.sessionId = opts.resumeSessionId;
       } else {
         const r = await peer.request<{ sessionId: string }>('session/new', { cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS);
         state.sessionId = r.sessionId;
+        runtime = agyRuntimeInfo(r);
       }
       for (const u of agyConfigUpdates(opts.model, opts.effort)) {
         // 失败只告知，不中断会话
-        await peer
-          .request('session/set_config_option', { sessionId: state.sessionId, ...u }, HANDSHAKE_TIMEOUT_MS)
-          .catch((e: Error) => cb.onActivity(generation, `设置 ${u.configId}=${u.value} 失败：${e.message}`, 'set_config_option', 'failed'));
+        await peer.request('session/set_config_option', { sessionId: state.sessionId, ...u }, HANDSHAKE_TIMEOUT_MS).then(
+          (r) => {
+            const next = agyRuntimeInfo(r);
+            if (next.model) runtime = next;
+          },
+          (e: Error) => cb.onActivity(generation, `设置 ${u.configId}=${u.value} 失败：${e.message}`, 'set_config_option', 'failed'),
+        );
       }
       cb.onSessionReady(generation, state.sessionId!);
+      if (runtime.model || runtime.effort) cb.onRuntimeInfo?.(generation, runtime);
     })();
     ready.catch((err: Error) => {
       handshakeError = `agy 握手失败：${err.message}`;
@@ -315,6 +363,21 @@ export class AgyAdapter implements HarnessAdapter {
     } finally {
       await closeProc(proc);
     }
+  }
+
+  public async deleteSession(opts: SessionRef): Promise<NativeSessionResult> {
+    let args: string[];
+    let exe: string;
+    try {
+      args = buildAgyDeleteArgs(opts.sessionId);
+      exe = resolveRealExe('agy');
+    } catch (err) {
+      return { ok: false, note: (err as Error).message };
+    }
+    const cwd = fs.existsSync(opts.cwd) ? opts.cwd : os.homedir();
+    const r = await runInJob({ exe, args, cwd, env: buildCleanChildEnv(process.env) }, SESSION_COMMAND_TIMEOUT_MS);
+    if (r.code === 0) return { ok: true };
+    return { ok: false, note: r.timedOut ? 'agy conversations clean 超时' : `agy conversations clean 失败：${truncateText(r.output || `退出码 ${r.code}`, 300).text}` };
   }
 
   /** 交互式原生接手：agy --resume <sessionId> --dangerously-skip-permissions（实测 agy --help）。 */

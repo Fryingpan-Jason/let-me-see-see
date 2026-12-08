@@ -40,22 +40,30 @@ export const CARD_URI = 'ui://agenthub/card.html';
 export const PANEL_URI = 'ui://agenthub/panel.html';
 const PANEL_LIST_LIMIT = 200;
 const PREVIEW_CHARS = 120;
-const WAKE_TURNS = 3;
-const WAKE_TEXT_CHARS = 80;
+const MAX_PANEL_SCOPES = 200;
+export const SCOPE_EXPIRED_MESSAGE = '这个面板的对话绑定已失效，请让主控重新调用 open_panel';
+export const GLOBAL_READONLY_MESSAGE = '全局总览是只读的；要操作子代理，请从派发它的对话里打开面板（open_panel 带 owner_token）';
+
+const MODEL_CHEATSHEET =
+  'Copy these model names directly; do NOT look them up in CLI help, AgentHub source, or local config files. ' +
+  '`codex`: `gpt-6-luna` (cheapest), `gpt-6.2-sol` (balanced), `gpt-6.2-astra` (flagship); effort `low|medium|high|xhigh|max|ultra` (no `ultra` on gpt-6-luna). ' +
+  '`claude`: `haiku` | `sonnet` | `opus`; effort `low|medium|high|xhigh|max`. ' +
+  '`agy`: `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-4-neon-{low,medium,high,xhigh}`, `claude-sonnet-5-5-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}` (the suffix already sets the effort). ';
 
 export const TOOL_DESCRIPTIONS = {
   spawn:
-    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `owner_token` (pass your existing `owner_token` so multiple tasks in this conversation share one token for `wait`), `name`, `model`, `effort`, `owner_label`. ' +
-    'Per-harness quick reference: `claude` — optional `model` (e.g. `opus`, `sonnet`; omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh` | `max`). `codex` — optional `model` (omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh`). `agy` — optional `model` (omit for the default), optional `effort` (`low` | `medium` | `high` | `xhigh`). ' +
-    'Omit `model` / `effort` unless the user asked for specific ones. Do NOT inspect AgentHub source code or local CLI settings files to look up flags — everything you need is in this description. ' +
+    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `owner_token` (pass your existing `owner_token` so multiple tasks in this conversation share one token for `wait`), `name`, `model`, `effort`, `fast`, `owner_label`. ' +
+    'Omit `model` / `effort` unless the user asked for specific ones. `fast` defaults to `false` to avoid the 1.5x+ Codex priority (fast) usage surcharge; only set `true` when the user explicitly asks for fast. ' +
+    MODEL_CHEATSHEET +
     'Returns immediately with numeric `task_id` (displayed as `#N`), `owner_token`, `latest_seq`, and `status_url`. Does NOT block; call `wait` with `after_seq` to collect results. ' +
-    'If an `open_panel` tool is available, you may call it once after your first `spawn` to open the live side panel for the user.',
+    'If an `open_panel` tool is available, call `open_panel({ owner_token, task_id })` once after your first `spawn` so the side panel is bound to this conversation.',
   wait:
     'Wait for new events across your tasks using cursor `after_seq` (events are never deleted on read; pass previous `last_seq` on next call). ' +
     '`timeout_seconds` defaults to 45; keep each call at 50 seconds or less to stay under host MCP hard timeouts (60–180s depending on the app). If it returns `still_running`, simply call `wait` again with the same `after_seq`. ' +
     'Returns immediately on `turn_completed`, `turn_failed`, `handback_completed` (includes optional human note, latest reply, and `handback_package` with the user\'s verbatim messages, the subagent\'s answers, changed files, and a `completeness` flag), `user_takeover` (you may work on other things instead of polling tightly), `user_detached`, `claimed`, `quota_exhausted`, `round_limit_reached`, `watchdog_timeout`, `interrupted_by_restart`, `interrupted_by_stop`, or `failed`. If `cursor_expired`, call `status` to resync.',
   reply:
-    'Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart.',
+    'Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart. ' +
+    'If the user chatted with this subagent in the side panel and has not synced it to you yet, the response carries `unsynced_human_chat` (their messages, the answers, changed files) — read it before relying on your previous understanding.',
   status:
     'Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`.',
   cancel:
@@ -67,7 +75,8 @@ export const TOOL_DESCRIPTIONS = {
 
 export const APP_TOOL_DESCRIPTIONS = {
   open_panel:
-    'Open the AgentHub side panel, where the user watches subagents live, chats with them directly and hands them back to you. Optional `task_id` preselects a task. Does not change any task.',
+    'Open the AgentHub side panel, where the user watches subagents live, chats with them directly and syncs the result back to you. ' +
+    'Pass the `owner_token` you got from `spawn` so the panel shows only this conversation\'s subagents; optional `task_id` preselects one. Without `owner_token` it is a read-only overview of all tasks. Does not change any task.',
   app: 'AgentHub side panel internal action. Only the panel UI calls this.',
 } as const;
 
@@ -164,20 +173,29 @@ function clip(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
-/** 侧栏拿它调 app.sendMessage() 叫醒主控；以用户口吻写。 */
-function wakeMessage(taskId: string, handbackId: string, pkg: Json): string {
-  const turns = (pkg.human_turns ?? []) as Array<{ text: string }>;
-  const files = (pkg.workspace_diff ?? []) as string[];
-  const said = turns.slice(-WAKE_TURNS).map((t) => `「${clip(t.text, WAKE_TEXT_CHARS)}」`);
-  const parts = [
-    `【AgentHub 交还】子代理 #${taskId} 交还给你继续了（task_id=${taskId}，handback_id=${handbackId}）。`,
-    turns.length > 0 ? `我在侧边面板和它聊了 ${turns.length} 轮：${said.join('')}。` : '我没有在面板里给它发新消息。',
-    `改动文件 ${files.length} 个。`,
-    typeof pkg.human_note === 'string' && pkg.human_note !== '' ? `我的备注：${clip(pkg.human_note, WAKE_TEXT_CHARS * 3)}` : '',
-    pkg.completeness === 'complete' ? '' : '这次的记录可能不完整，接着做之前请先核对工作区。',
-    '请调用 wait 读取 handback_completed 事件里的 handback_package，然后接着推进。',
-  ];
-  return parts.filter(Boolean).join('');
+/** MCP clientInfo.name → 主控归类；认不出就原样记下。 */
+export function detectMasterHost(clientName: string | undefined): string | undefined {
+  const name = clientName?.trim().toLowerCase();
+  if (!name) return undefined;
+  return ['antigravity', 'claude', 'codex'].find((host) => name.includes(host)) ?? name.slice(0, 64);
+}
+
+/**
+ * 面板的对话作用域：iframe 只拿到不透明的 scope_id，归属令牌只留在本进程内存里。
+ * MCP 进程重启后旧 scope_id 一律失效（绝不退化成看全部）。
+ */
+function createScopes() {
+  const owners = new Map<string, string>();
+  return {
+    bind(ownerToken: string): string {
+      for (const [id, owner] of owners) if (owner === ownerToken) return id;
+      const id = `scope_${crypto.randomUUID().replace(/-/g, '')}`;
+      owners.set(id, ownerToken);
+      if (owners.size > MAX_PANEL_SCOPES) owners.delete(owners.keys().next().value!);
+      return id;
+    },
+    owner: (scopeId: string): string | undefined => owners.get(scopeId),
+  };
 }
 
 /** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
@@ -218,68 +236,89 @@ function registerAppSurface(server: McpServer): Array<RegisteredTool | Registere
     );
   }
 
+  const scopes = createScopes();
   const openPanel = server.registerTool(
     'open_panel',
-    { description: APP_TOOL_DESCRIPTIONS.open_panel, inputSchema: { task_id: taskIdSchema.optional() } },
+    { description: APP_TOOL_DESCRIPTIONS.open_panel, inputSchema: { owner_token: z.string().optional(), task_id: taskIdSchema.optional() } },
     async (a) => {
+      const scopeId = a.owner_token ? scopes.bind(a.owner_token) : null;
       const r = await run(async () => {
-        const selected = a.task_id === undefined ? null : idOf(a.task_id);
+        const wanted = a.task_id === undefined ? null : idOf(a.task_id);
         try {
-          const list = (await callDaemon('GET', `/api/tasks${query({ include_archived: 0, limit: PANEL_LIST_LIMIT })}`)) as { tasks: unknown[] };
+          const list = (await callDaemon(
+            'GET',
+            `/api/tasks${query({ include_archived: 0, limit: PANEL_LIST_LIMIT, owner_token: a.owner_token })}`,
+          )) as { tasks: Json[] };
+          const selected = wanted !== null && list.tasks.some((x) => x.task_id === wanted) ? wanted : null;
           return { selected_task_id: selected, tasks_count: list.tasks.length, note: '' };
         } catch (err) {
           if (!(err instanceof DaemonNotRunning)) throw err;
-          return { selected_task_id: selected, tasks_count: 0, note: NOT_RUNNING_MESSAGE };
+          return { selected_task_id: wanted, tasks_count: 0, note: NOT_RUNNING_MESSAGE };
         }
       });
       if (r.isError) return r;
       const { note, ...data } = JSON.parse(r.content[0]!.text) as { note: string; selected_task_id: string | null; tasks_count: number };
-      return appResult(data, note || `已打开 AgentHub 面板（当前 ${data.tasks_count} 个任务）。`);
+      const where = scopeId ? '已绑定到本对话' : '未传 owner_token，只读总览';
+      return appResult({ scope_id: scopeId, ...data }, note || `已打开 AgentHub 面板（${where}，当前 ${data.tasks_count} 个任务）。`);
     },
   );
   items.push(openPanel);
 
   const appOnly = { _meta: { ui: { visibility: ['app'] } }, description: APP_TOOL_DESCRIPTIONS.app };
-  const byId = { task_id: taskIdSchema };
-  const post = (id: string | number, action: string, body: unknown = {}) => callDaemon('POST', `/api/tasks/${idOf(id)}/${action}`, body);
+  const byId = { task_id: taskIdSchema, scope_id: z.string().optional() };
+  type ById = { task_id: string | number; scope_id?: string | undefined };
+
+  /** 带了 scope_id 就核对任务属于那个对话；改状态的动作必须带有效 scope_id。 */
+  const authorize = async (a: ById, write: boolean): Promise<string> => {
+    const id = idOf(a.task_id);
+    if (!a.scope_id) {
+      if (write) throw new Error(GLOBAL_READONLY_MESSAGE);
+      return id;
+    }
+    const owner = scopes.owner(a.scope_id);
+    if (!owner) throw new Error(SCOPE_EXPIRED_MESSAGE);
+    await callDaemon('GET', `/api/tasks${query({ task_id: id, owner_token: owner })}`);
+    return id;
+  };
+  const act = (a: ById, action: string, body: unknown = {}) =>
+    appRun(async () => callDaemon('POST', `/api/tasks/${await authorize(a, true)}/${action}`, body));
 
   items.push(
-    server.registerTool('app_snapshot', { ...appOnly, inputSchema: {} }, () =>
+    server.registerTool('app_snapshot', { ...appOnly, inputSchema: { scope_id: z.string().optional() } }, (a) =>
       appRun(async () => {
+        const scope = a.scope_id ? 'conversation' : 'global';
+        const owner = a.scope_id ? scopes.owner(a.scope_id) : undefined;
+        if (a.scope_id && !owner) return { daemon_ok: true, scope: 'expired', error: SCOPE_EXPIRED_MESSAGE, tasks: [] };
         try {
           const [list, health] = await Promise.all([
-            callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT })}`),
+            callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_token: owner })}`),
             callDaemon('GET', '/api/health'),
           ]);
-          return { daemon_ok: true, health, ...(list as Json) };
+          return { daemon_ok: true, scope, health, ...(list as Json) };
         } catch (err) {
           if (!(err instanceof DaemonNotRunning)) throw err;
-          return { daemon_ok: false, error: NOT_RUNNING_MESSAGE };
+          return { daemon_ok: false, scope, error: NOT_RUNNING_MESSAGE };
         }
       }),
     ),
     server.registerTool('app_task_detail', { ...appOnly, inputSchema: byId }, (a) =>
-      appRun(() => callDaemon('GET', `/api/tasks/${idOf(a.task_id)}/panel-detail`)),
+      appRun(async () => callDaemon('GET', `/api/tasks/${await authorize(a, false)}/panel-detail`)),
     ),
-    server.registerTool('app_panel_takeover', { ...appOnly, inputSchema: byId }, (a) => appRun(() => post(a.task_id, 'panel-takeover'))),
+    server.registerTool('app_panel_takeover', { ...appOnly, inputSchema: byId }, (a) => act(a, 'panel-takeover')),
     server.registerTool('app_human_turn', { ...appOnly, inputSchema: { ...byId, message: z.string() } }, (a) =>
-      appRun(() => post(a.task_id, 'human-turn', { text: a.message })),
+      act(a, 'human-turn', { text: a.message }),
     ),
-    server.registerTool('app_handback', { ...appOnly, inputSchema: { ...byId, human_note: z.string().optional() } }, (a) =>
-      appRun(async () => {
-        const r = (await post(a.task_id, 'handback', a.human_note ? { human_note: a.human_note } : {})) as Json;
-        return { ...r, wake_message: wakeMessage(String(r.task_id), String(r.handback_id), r.handback_package as Json) };
-      }),
+    server.registerTool('app_sync_to_master', { ...appOnly, inputSchema: { ...byId, human_note: z.string().optional() } }, (a) =>
+      act(a, 'sync-to-master', a.human_note ? { human_note: a.human_note } : {}),
     ),
-    server.registerTool('app_resume_limit', { ...appOnly, inputSchema: byId }, (a) => appRun(() => post(a.task_id, 'resume-limit'))),
-    server.registerTool('app_retry', { ...appOnly, inputSchema: byId }, (a) => appRun(() => post(a.task_id, 'retry'))),
-    server.registerTool('app_abort', { ...appOnly, inputSchema: byId }, (a) => appRun(() => post(a.task_id, 'abort'))),
+    server.registerTool('app_resume_limit', { ...appOnly, inputSchema: byId }, (a) => act(a, 'resume-limit')),
+    server.registerTool('app_retry', { ...appOnly, inputSchema: byId }, (a) => act(a, 'retry')),
+    server.registerTool('app_abort', { ...appOnly, inputSchema: byId }, (a) => act(a, 'abort')),
     server.registerTool('app_archive', { ...appOnly, inputSchema: { ...byId, archived: z.boolean().optional() } }, (a) =>
-      appRun(() => post(a.task_id, 'archive', { archived: a.archived !== false })),
+      act(a, 'archive', { archived: a.archived !== false }),
     ),
-    server.registerTool('app_open_terminal', { ...appOnly, inputSchema: byId }, (a) =>
-      appRun(() => post(a.task_id, 'handoff', { detach: false })),
-    ),
+    server.registerTool('app_delete', { ...appOnly, inputSchema: byId }, (a) => act(a, 'delete')),
+    server.registerTool('app_open_terminal', { ...appOnly, inputSchema: byId }, (a) => act(a, 'handoff', { detach: false })),
   );
 
   for (const item of items) item.enabled = false;
@@ -289,6 +328,10 @@ function registerAppSurface(server: McpServer): Array<RegisteredTool | Registere
 export function buildAgentHubServer(): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   let ui = false;
+  const masterHost = (): Json => {
+    const host = detectMasterHost(server.server.getClientVersion()?.name);
+    return host ? { master_host: host } : {};
+  };
 
   const spawn = server.registerTool(
     'spawn',
@@ -304,10 +347,11 @@ export function buildAgentHubServer(): McpServer {
         effort: z.string().optional().describe('Reasoning effort, e.g. low / medium / high / xhigh (claude also max)'),
         profile: z.string().optional(),
         owner_label: z.string().optional(),
+        fast: z.boolean().optional().describe('Default false. Codex priority (fast) tier costs 1.5x+; set true only when the user explicitly asks'),
       },
     },
     async (a) => {
-      const r = await run(() => callDaemon('POST', '/api/tasks', a));
+      const r = await run(() => callDaemon('POST', '/api/tasks', { ...a, ...masterHost() }));
       if (!ui || r.isError) return r;
       return { ...r, structuredContent: await spawnCard(JSON.parse(r.content[0]!.text) as Json, a) };
     },
@@ -406,6 +450,7 @@ export function buildAgentHubServer(): McpServer {
         callDaemon('POST', `/api/tasks/${idOf(a.task_id)}/claim`, {
           ...(a.owner_token ? { owner_token: a.owner_token } : {}),
           ...(a.owner_label ? { owner_label: a.owner_label } : {}),
+          ...masterHost(),
         }),
       ),
   );

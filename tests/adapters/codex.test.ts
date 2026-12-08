@@ -102,8 +102,8 @@ test('额度用尽：turn 失败且 codexErrorInfo 属额度类 → onQuotaExhau
 });
 
 test('turnStartParams：effort 只放在 turn/start（schema TurnStartParams.effort）；未指定不带该字段', () => {
-  assert.deepEqual(turnStartParams('th', '干活', 'medium'), { threadId: 'th', input: [{ type: 'text', text: '干活' }], effort: 'medium' });
-  assert.deepEqual(turnStartParams('th', '干活'), { threadId: 'th', input: [{ type: 'text', text: '干活' }] });
+  assert.deepEqual(turnStartParams('th', '干活', 'medium'), { threadId: 'th', input: [{ type: 'text', text: '干活' }], serviceTier: 'default', effort: 'medium' });
+  assert.deepEqual(turnStartParams('th', '干活'), { threadId: 'th', input: [{ type: 'text', text: '干活' }], serviceTier: 'default' });
 });
 
 test('finalText 只认本轮最终 agentMessage：turn.items 为空时，中间 commentary 的流式增量不混进结论', () => {

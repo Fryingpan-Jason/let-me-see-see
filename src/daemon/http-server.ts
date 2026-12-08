@@ -207,6 +207,9 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           ...optStr(b, 'model', 'model'),
           ...optStr(b, 'effort', 'effort'),
           ...optStr(b, 'profile', 'profile'),
+          ...optStr(b, 'master_host', 'masterHost'),
+          ...optStr(b, 'master_session_id', 'masterSessionId'),
+          fast: optBool(b, 'fast') === true,
         });
         maybeAutoOpenUi();
         sendJson(res, 200, {
@@ -229,7 +232,9 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         const taskId = q.get('task_id');
         if (taskId) {
           const task = registry.getTask(normalizeTaskId(taskId));
-          if (!task) throw new HttpError(404, `任务 ${taskId} 不存在`);
+          const asOwner = q.get('owner_token');
+          // 同时带了 owner_token 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
+          if (!task || (asOwner && task.ownerToken !== asOwner)) throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
           sendJson(res, 200, { tasks: [taskView(task)], next_before: null, latest_seq: latest, status_url: statusUrl(deps.port) });
           return;
         }
@@ -266,7 +271,21 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         const r = await tm.reply(params[0]!, str(b.owner_token, 'owner_token'), str(b.message, 'message'));
-        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+        const chat = r.unsyncedHumanChat;
+        sendJson(res, 200, {
+          task_id: r.taskId,
+          state: r.state,
+          ...(chat
+            ? {
+                unsynced_human_chat: {
+                  turns: chat.turns,
+                  changed_files: chat.changedFiles,
+                  interrupted_mid_turn: chat.interruptedMidTurn,
+                  ...(chat.truncated ? { truncated: true } : {}),
+                },
+              }
+            : {}),
+        });
       },
     },
     {
@@ -289,6 +308,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           params[0]!,
           typeof b.owner_token === 'string' ? b.owner_token : undefined,
           typeof b.owner_label === 'string' ? b.owner_label : undefined,
+          typeof b.master_host === 'string' ? b.master_host : undefined,
         );
         sendJson(res, 200, { task_id: r.taskId, owner_token: r.ownerToken, state: r.state });
       },
@@ -361,24 +381,28 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         sendJson(res, 200, { task_id: r.taskId, state: r.state, detach_mode: r.detachMode });
       },
     },
-    {
-      method: 'POST',
-      pattern: /^\/api\/tasks\/(\d+)\/handback$/,
-      auth: 'either',
-      handler: async ({ req, res, params }) => {
-        const b = await readJsonBody(req);
-        if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
-          throw new HttpError(400, 'human_note 必须是字符串');
-        }
-        const r = await tm.handback(params[0]!, typeof b.human_note === 'string' ? b.human_note : undefined);
-        sendJson(res, 200, {
-          task_id: r.taskId,
-          state: r.state,
-          handback_id: r.handbackId,
-          handback_package: handbackView(r.handbackPackage),
-        });
-      },
-    },
+    // 交还与“同步给主控”是同一个动作：切出私聊、回 idle、写 handback_completed，并给一条可直接发给主控的 sync_message
+    ...['handback', 'sync-to-master'].map(
+      (action): Route => ({
+        method: 'POST',
+        pattern: new RegExp(`^/api/tasks/(\\d+)/${action}$`),
+        auth: 'either',
+        handler: async ({ req, res, params }) => {
+          const b = await readJsonBody(req);
+          if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
+            throw new HttpError(400, 'human_note 必须是字符串');
+          }
+          const r = await tm.handback(params[0]!, typeof b.human_note === 'string' ? b.human_note : undefined);
+          sendJson(res, 200, {
+            task_id: r.taskId,
+            state: r.state,
+            handback_id: r.handbackId,
+            handback_package: handbackView(r.handbackPackage),
+            sync_message: r.syncMessage,
+          });
+        },
+      }),
+    ),
     // 以下面板接口只认 Bearer：绝不开放给免登录的浏览器通道
     {
       method: 'POST',
@@ -409,6 +433,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           task: taskView(d.task),
           initial_prompt: d.initialPrompt,
           turns: d.turns.map(turnView),
+          unsynced_human_turns: d.task.unsyncedHumanTurns ?? 0,
           handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
           conflicts: d.conflicts,
           latest_seq: d.latestSeq,
@@ -421,9 +446,17 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       auth: 'bearer',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
-        if (b.archived !== undefined && typeof b.archived !== 'boolean') throw new HttpError(400, 'archived 必须是布尔值');
-        const r = await tm.archiveTask(params[0]!, b.archived !== false);
-        sendJson(res, 200, { task_id: r.taskId, archived: r.archived });
+        const r = await tm.archiveTask(params[0]!, optBool(b, 'archived') !== false);
+        sendJson(res, 200, { task_id: r.taskId, archived: r.archived, native_synced: r.nativeSynced, ...(r.note ? { note: r.note } : {}) });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/delete$/,
+      auth: 'bearer',
+      handler: async ({ res, params }) => {
+        const r = await tm.deleteTask(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, deleted: r.deleted, native_deleted: r.nativeDeleted, ...(r.note ? { note: r.note } : {}) });
       },
     },
     {
@@ -651,6 +684,12 @@ export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unkn
     cwd: t.cwd,
     model: t.model ?? null,
     effort: t.effort ?? null,
+    fast: t.fast === true,
+    resolved_model: t.resolvedModel ?? null,
+    resolved_effort: t.resolvedEffort ?? null,
+    resolved_fast: t.resolvedFast ?? null,
+    master_host: t.masterHost ?? null,
+    unsynced_human_turns: t.unsyncedHumanTurns ?? 0,
     state: t.state,
     session_id: t.sessionId,
     owner_label: t.ownerLabel ?? null,
@@ -714,6 +753,7 @@ function turnView(t: PanelTurnItem): Record<string, unknown> {
     steps: t.steps.map((s) => ({ tool_name: s.toolName ?? null, summary: s.summary, status: s.status, at: s.at })),
     streaming_text: t.streamingText,
     final_text: t.finalText,
+    thinking: t.thinking ?? '',
     files: t.files,
     started_at: t.startedAt,
     completed_at: t.completedAt,
@@ -727,6 +767,8 @@ export function uiView(msg: UiStreamMessage): Record<string, unknown> {
   switch (msg.kind) {
     case 'task_updated':
       return { kind: 'task_updated', task: taskView(msg.task) };
+    case 'task_deleted':
+      return { kind: 'task_deleted', task_id: msg.taskId };
     case 'hub_event':
       return { kind: 'hub_event', event: eventView(msg.event) };
     case 'activity':
@@ -791,6 +833,13 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
 
 function str(v: unknown, field: string): string {
   if (typeof v !== 'string') throw new HttpError(400, `缺少字段 ${field}（字符串）`);
+  return v;
+}
+
+function optBool(b: Record<string, unknown>, field: string): boolean | undefined {
+  const v = b[field];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'boolean') throw new HttpError(400, `字段 ${field} 必须是布尔值`);
   return v;
 }
 

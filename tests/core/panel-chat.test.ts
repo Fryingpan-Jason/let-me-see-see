@@ -185,7 +185,8 @@ test('Daemon 重启：接手起点与时间线不丢；跑到一半的人类回�
 
   assert.equal(h.task().state, 'takeover_done');
   assert.equal(h.task().takeoverStartSeq, startSeq);
-  await assert.rejects(h.tm.reply('1', owner, 'x'), invalid(/等待用户交还/));
+  await assert.rejects(h.tm.cancel('1', owner), invalid(/等待用户交还/));
+  assert.equal(h.task().unsyncedHumanTurns, 2);
   const detail = await h.tm.getPanelTaskDetail('1');
   assert.deepEqual(detail.turns.map((x) => [x.actor, x.prompt, x.finalText, x.interrupted]), [
     ['orchestrator', '主控的首轮指令', '主控结论', false],
@@ -239,7 +240,7 @@ test('归档：只打标记并持久化；进行中不许归档；再次使用�
   const owner = await h.working();
   await assert.rejects(h.tm.archiveTask('1'), invalid(/停下后才能归档/));
   await h.finish('x');
-  assert.deepEqual(await h.tm.archiveTask('1'), { taskId: '1', archived: true });
+  assert.deepEqual(await h.tm.archiveTask('1'), { taskId: '1', archived: true, nativeSynced: false, note: 'claude CLI 没有原生归档，只在 AgentHub 里折叠' });
   assert.equal(h.registry.listTasks({ limit: 10, excludeArchived: true }).tasks.length, 0);
   assert.equal(h.registry.listTasks({ limit: 10 }).tasks.length, 1);
   await h.restart();

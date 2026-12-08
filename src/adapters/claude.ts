@@ -26,7 +26,8 @@ const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'
 /** 仅在 is_error 的结果里匹配，兜底识别包在普通回复中的额度用尽 / 过载（Claude #53461）。 */
 const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
 
-export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string): string[] {
+export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string, name?: string): string[] {
+  const title = name?.replace(/^[-\s]+/, '').trim(); // 不让名字长得像参数
   return [
     '-p',
     '--input-format', 'stream-json',
@@ -40,6 +41,7 @@ export function buildClaudeArgs(sessionId: string, resume: boolean, model?: stri
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ...(model ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : []), // claude --help：low / medium / high / xhigh / max
+    ...(title ? ['-n', title] : []),
   ];
 }
 
@@ -51,7 +53,7 @@ export function userTurnLine(prompt: string): string {
  * 把 Claude stream-json 的每个对象翻译成适配器回调。纯逻辑、无 I/O，单测直接喂真实行。
  * 一个解析器对应一个进程（一个 generation）。
  */
-export function createClaudeStreamParser(generation: number, cb: AdapterCallbacks): (obj: unknown) => void {
+export function createClaudeStreamParser(generation: number, cb: AdapterCallbacks, requested: { effort?: string } = {}): (obj: unknown) => void {
   let sessionReported = false;
   let turnText = '';
   let quotaReason: string | null = null;
@@ -64,12 +66,22 @@ export function createClaudeStreamParser(generation: number, cb: AdapterCallback
         if (o.subtype === 'init' && typeof o.session_id === 'string' && !sessionReported) {
           sessionReported = true;
           cb.onSessionReady(generation, o.session_id);
+          if (typeof o.model === 'string') {
+            const effort = typeof o.effort === 'string' ? o.effort : requested.effort;
+            cb.onRuntimeInfo?.(generation, {
+              model: o.model,
+              ...(effort ? { effort } : {}),
+              ...(typeof o.fast_mode_state === 'string' ? { fast: o.fast_mode_state === 'on' } : {}),
+            });
+          }
         }
         return;
       case 'stream_event': {
         const ev = o.event;
         if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
           cb.onTextDelta(generation, ev.delta.text);
+        } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'thinking_delta' && typeof ev.delta.thinking === 'string') {
+          cb.onThinking?.(generation, ev.delta.thinking);
         }
         return;
       }
@@ -138,7 +150,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     const sessionId = resume ? opts.resumeSessionId! : randomUUID();
     const guarded = spawnInJob({
       exe: resolveRealExe('claude'),
-      args: buildClaudeArgs(sessionId, resume, opts.model, opts.effort),
+      args: buildClaudeArgs(sessionId, resume, opts.model, opts.effort, opts.name),
       cwd: opts.cwd,
       env: buildCleanChildEnv(process.env, opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : undefined),
     });
@@ -148,7 +160,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     let stderrTail = '';
     let requestNum = 0;
 
-    const parse = createClaudeStreamParser(generation, cb);
+    const parse = createClaudeStreamParser(generation, cb, opts.effort ? { effort: opts.effort } : {});
     child.stdout!.on('data', createLineSplitter((line) => {
       const r = safeParseJsonLine(line);
       if (r.ok) parse(r.value); // 坏行（#49640 切碎）直接丢弃，不让整条流崩溃

@@ -105,6 +105,13 @@ export class RegistryStore {
     await enqueueFileOp(fileQueueKey(this.filePath), () => writeFileAtomicUnqueued(this.filePath, this.serialize()));
   }
 
+  /** 移除一张卡片并落盘；编号不回收（nextTaskNum 照常持久化）。 */
+  public async removeTask(id: string): Promise<void> {
+    this.assertLoaded();
+    if (!this.tasks.delete(id)) return;
+    await enqueueFileOp(fileQueueKey(this.filePath), () => writeFileAtomicUnqueued(this.filePath, this.serialize()));
+  }
+
   private serialize(): string {
     const file: RegistryFile = { version: 1, nextTaskNum: this.nextTaskNum, tasks: Object.fromEntries(this.tasks) };
     return JSON.stringify(file, null, 2) + '\n';

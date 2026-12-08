@@ -7,6 +7,8 @@
 //   “invalid transport in `mcp_servers.agenthub`”并退出 1——所以只在该小节真实存在时才传。
 // - thread/start 的 sandbox 取 kebab-case 枚举 "workspace-write"（响应里才是 workspaceWrite）。
 // - 运行中经 job-guard 强杀后，新进程 thread/resume 立即可续聊且记得上下文。
+// - 用户配置 service_tier="priority" 时，thread/start 传 serviceTier:"default" 能压回普通档（响应回显 default），
+//   参数优先级高于 -c；"flex" 是另一个档位，不用。响应同时带真实 model / reasoningEffort / serviceTier。
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,15 +16,25 @@ import path from 'node:path';
 import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
-import { spawnInJob, type GuardedProcess } from '../infra/job-object.js';
+import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
 import { resolveRealExe } from '../infra/win-process.js';
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+import {
+  isSessionUuid,
+  type AdapterCallbacks,
+  type HarnessAdapter,
+  type NativeSessionResult,
+  type RunningSessionHandle,
+  type RuntimeModelInfo,
+  type SessionRef,
+  type StartSessionOpts,
+} from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
 const GRACEFUL_CLOSE_WAIT_MS = 5000;
 const DETAIL_CHARS = 300;
 const HANDSHAKE_TIMEOUT_MS = 60_000;
 const READ_HISTORY_TIMEOUT_MS = 60_000;
+const SESSION_COMMAND_TIMEOUT_MS = 10_000;
 
 /** 视为“额度用尽 / 过载”的 Codex 错误码（schema：CodexErrorInfo）。 */
 const QUOTA_ERROR_CODES = new Set([
@@ -66,9 +78,46 @@ export function buildCodexArgs(disableAgenthubMcp: boolean): string[] {
 
 export const THREAD_DEFAULTS = { approvalPolicy: 'never', sandbox: 'workspace-write' } as const;
 
+/** 默认显式压回普通档，不跟随用户配置里的 priority。 */
+export function serviceTierFor(fast: boolean | undefined): 'priority' | 'default' {
+  return fast === true ? 'priority' : 'default';
+}
+
+export function threadParams(cwd: string, opts: { model?: string; fast?: boolean }): Record<string, unknown> {
+  return { cwd, ...THREAD_DEFAULTS, serviceTier: serviceTierFor(opts.fast), ...(opts.model ? { model: opts.model } : {}) };
+}
+
 /** turn/start 参数：effort 只能放在 turn/start（schema：TurnStartParams.effort，“本回合及后续回合”生效；thread/start 没有该字段）。 */
-export function turnStartParams(threadId: string | null, prompt: string, effort?: string): Record<string, unknown> {
-  return { threadId, input: [{ type: 'text', text: prompt }], ...(effort ? { effort } : {}) };
+export function turnStartParams(threadId: string | null, prompt: string, effort?: string, fast?: boolean): Record<string, unknown> {
+  return { threadId, input: [{ type: 'text', text: prompt }], serviceTier: serviceTierFor(fast), ...(effort ? { effort } : {}) };
+}
+
+/** models_cache.json 里的原生显示名；读不懂或找不到返回 undefined。 */
+export function codexDisplayName(cacheJson: string, slug: string): string | undefined {
+  try {
+    const models = (JSON.parse(cacheJson) as { models?: Array<{ slug?: string; display_name?: string }> }).models ?? [];
+    return models.find((m) => m.slug === slug)?.display_name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** thread/start、thread/resume 的响应 → 真实运行参数。回合级 effort 覆盖线程默认值。 */
+export function codexRuntimeInfo(response: unknown, requestedEffort: string | undefined, displayName: (slug: string) => string | undefined): RuntimeModelInfo {
+  const r = (response ?? {}) as { model?: unknown; reasoningEffort?: unknown; serviceTier?: unknown };
+  const effort = requestedEffort ?? (typeof r.reasoningEffort === 'string' ? r.reasoningEffort : undefined);
+  return {
+    ...(typeof r.model === 'string' ? { model: displayName(r.model) ?? r.model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(r.serviceTier !== undefined ? { fast: r.serviceTier === 'priority' || r.serviceTier === 'fast' } : {}),
+  };
+}
+
+export function buildCodexSessionArgs(action: 'archive' | 'unarchive' | 'delete', sessionId: string, disableAgenthubMcp: boolean): string[] {
+  if (!isSessionUuid(sessionId)) throw new Error(`会话号不是 UUID，拒绝执行：${JSON.stringify(sessionId)}`);
+  const mute = disableAgenthubMcp ? ['-c', 'mcp_servers.agenthub.enabled=false'] : [];
+  // delete 默认会交互确认；--force 只接受 UUID
+  return [...mute, action, ...(action === 'delete' ? ['--force'] : []), sessionId];
 }
 
 // ───────────────────────────── 事件翻译（纯逻辑，单测直接喂） ─────────────────────────────
@@ -100,6 +149,10 @@ export function createCodexEventHandler(
   return (method, raw) => {
     const p = (raw ?? {}) as Record<string, any>;
     switch (method) {
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta':
+        if (typeof p.delta === 'string') cb.onThinking?.(generation, p.delta);
+        return;
       case 'turn/started':
         if (typeof p.turn?.id === 'string') state.activeTurnId = p.turn.id;
         return;
@@ -271,6 +324,31 @@ function spawnCodex(cwd: string, profileDir: string | undefined, onNotification:
   return { guarded, peer, closed, stderrTail: () => tail };
 }
 
+function readDisplayName(home: string, slug: string): string | undefined {
+  try {
+    return codexDisplayName(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'), slug);
+  } catch {
+    return undefined;
+  }
+}
+
+async function runSessionCommand(action: 'archive' | 'unarchive' | 'delete', opts: SessionRef): Promise<NativeSessionResult> {
+  let args: string[];
+  let exe: string;
+  try {
+    args = buildCodexSessionArgs(action, opts.sessionId, codexConfigHasAgenthub(codexHome(opts.profileDir)));
+    exe = resolveRealExe('codex');
+  } catch (err) {
+    return { ok: false, note: (err as Error).message };
+  }
+  const env = buildCleanChildEnv(process.env, opts.profileDir ? { CODEX_HOME: opts.profileDir } : undefined);
+  // 原工作目录可能已经删掉：退回用户目录，会话命令按 id 找，不依赖 cwd
+  const cwd = fs.existsSync(opts.cwd) ? opts.cwd : os.homedir();
+  const r = await runInJob({ exe, args, cwd, env }, SESSION_COMMAND_TIMEOUT_MS);
+  if (r.code === 0) return { ok: true };
+  return { ok: false, note: r.timedOut ? `codex ${action} 超时` : `codex ${action} 失败：${truncateText(r.output || `退出码 ${r.code}`, 300).text}` };
+}
+
 async function initialize(peer: JsonRpcPeer): Promise<void> {
   await peer.request('initialize', { clientInfo: { name: 'agenthub', version: '0.1.0' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
   peer.notify('initialized');
@@ -295,12 +373,13 @@ export class CodexAdapter implements HarnessAdapter {
     // 握手 → 建 / 续线程（锁外异步进行；失败就强杀，交给退出回调上报）
     const ready = (async () => {
       await initialize(peer);
-      const params = { cwd: opts.cwd, ...THREAD_DEFAULTS, ...(opts.model ? { model: opts.model } : {}) };
+      const params = threadParams(opts.cwd, opts);
       const r = opts.resumeSessionId
         ? await peer.request<{ thread: { id: string } }>('thread/resume', { threadId: opts.resumeSessionId, ...params }, HANDSHAKE_TIMEOUT_MS)
         : await peer.request<{ thread: { id: string } }>('thread/start', params, HANDSHAKE_TIMEOUT_MS);
       threadId = r.thread.id;
       cb.onSessionReady(generation, threadId);
+      cb.onRuntimeInfo?.(generation, codexRuntimeInfo(r, opts.effort, (slug) => readDisplayName(codexHome(opts.profileDir), slug)));
     })();
     ready.catch((err: Error) => {
       handshakeError = `Codex 握手失败：${err.message}`;
@@ -310,7 +389,7 @@ export class CodexAdapter implements HarnessAdapter {
     const sendTurn = async (prompt: string): Promise<void> => {
       await ready;
       resetTurnText(state);
-      const r = await peer.request<{ turn?: { id?: string } }>('turn/start', turnStartParams(threadId, prompt, opts.effort), HANDSHAKE_TIMEOUT_MS);
+      const r = await peer.request<{ turn?: { id?: string } }>('turn/start', turnStartParams(threadId, prompt, opts.effort, opts.fast), HANDSHAKE_TIMEOUT_MS);
       if (r.turn?.id) state.activeTurnId = r.turn.id;
     };
 
@@ -372,8 +451,16 @@ export class CodexAdapter implements HarnessAdapter {
     }
   }
 
+  public archiveSession(opts: SessionRef & { archived: boolean }): Promise<NativeSessionResult> {
+    return runSessionCommand(opts.archived ? 'archive' : 'unarchive', opts);
+  }
+
+  public deleteSession(opts: SessionRef): Promise<NativeSessionResult> {
+    return runSessionCommand('delete', opts);
+  }
+
   /** 交互式原生接手：codex resume <threadId>，与后台一致的“全自动 + 工作区可写”策略。 */
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec {
     const home = codexHome(opts.profileDir);
     return {
       taskId: opts.taskId,
@@ -381,6 +468,7 @@ export class CodexAdapter implements HarnessAdapter {
       exe: resolveRealExe('codex'),
       args: [
         ...(codexConfigHasAgenthub(home) ? ['-c', 'mcp_servers.agenthub.enabled=false'] : []),
+        ...(opts.fast ? [] : ['-c', 'service_tier="default"']),
         'resume',
         opts.sessionId,
         '-a',

@@ -44,6 +44,7 @@ export interface EventView {
 
 export type UiMessage =
   | { kind: 'task_updated'; task: TaskView }
+  | { kind: 'task_deleted'; task_id: string }
   | { kind: 'hub_event'; event: EventView }
   | { kind: 'activity'; task_id: string; summary: string; tool_name: string | null; status: string | null; detail: string | null; timestamp: string }
   | { kind: 'text_delta'; task_id: string; text: string };

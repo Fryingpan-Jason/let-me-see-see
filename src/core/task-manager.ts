@@ -33,7 +33,14 @@ import type { ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
 import { launchAttachTerminal, resolveInstallLayout } from '../infra/win-process.js';
-import { extractLatestAssistantText, type AdapterCallbacks, type HarnessAdapter, type RunningSessionHandle } from '../adapters/adapter.js';
+import {
+  extractLatestAssistantText,
+  type AdapterCallbacks,
+  type HarnessAdapter,
+  type NativeSessionResult,
+  type RunningSessionHandle,
+  type SessionRef,
+} from '../adapters/adapter.js';
 import { getAdapter as defaultGetAdapter } from '../adapters/index.js';
 import { transition, type StateAction, type TransitionCtx } from './state-machine.js';
 import { ConflictTracker } from './conflict-tracker.js';
@@ -41,6 +48,8 @@ import {
   addTurnFiles,
   appendStep,
   appendStream,
+  appendThinking,
+  buildSyncMessage,
   closeTurn,
   fitHandbackBudget,
   newTurn,
@@ -87,6 +96,22 @@ export interface SpawnInput {
   effort?: string;
   profile?: string;
   parentTaskId?: string;
+  fast?: boolean;
+  masterHost?: string;
+  masterSessionId?: string;
+}
+
+export interface UnsyncedHumanChat {
+  turns: Array<{ user: string; assistant: string }>;
+  changedFiles: string[];
+  interruptedMidTurn: boolean;
+  truncated?: boolean;
+}
+
+export interface ReplyResult {
+  taskId: string;
+  state: TaskState;
+  unsyncedHumanChat?: UnsyncedHumanChat;
 }
 
 export interface SpawnResult {
@@ -101,6 +126,7 @@ export interface HandbackResult {
   state: TaskState;
   handbackId: string;
   handbackPackage: HandbackPackage;
+  syncMessage: string;
 }
 
 export interface PanelTaskDetail {
@@ -161,6 +187,9 @@ export class TaskManager {
   private readonly retiring = new Map<string, RunningSessionHandle>();
   /** 任务号 → 旧进程关闭完成的承诺：同一会话要换写入方前先等它（单写者）。 */
   private readonly closingProcs = new Map<string, Promise<void>>();
+  /** 任务号 → 进行中的原生归档 / 取消归档：续聊前先等它落定。 */
+  private readonly nativeOps = new Map<string, Promise<unknown>>();
+  private readonly deleting = new Set<string>();
   private uiBroadcast: (msg: UiStreamMessage) => void = () => undefined;
   private disconnectAttachConn: (connId: string) => void = () => undefined;
   private readonly launchTerminal: (taskId: string) => void;
@@ -217,6 +246,9 @@ export class TaskManager {
       cwd,
       ...(input.model ? { model: input.model.trim() } : {}),
       ...(input.effort ? { effort: parseEffort(input.effort) } : {}),
+      fast: input.fast === true,
+      ...(input.masterHost?.trim() ? { masterHost: truncateText(input.masterHost.trim(), MAX_NAME_CHARS).text } : {}),
+      ...(input.masterSessionId?.trim() ? { masterSessionId: truncateText(input.masterSessionId.trim(), MAX_OWNER_TOKEN_CHARS).text } : {}),
       sessionId: null,
       ownerToken,
       ...(input.ownerLabel ? { ownerLabel: truncateText(input.ownerLabel.trim(), MAX_NAME_CHARS).text } : {}),
@@ -252,43 +284,80 @@ export class TaskManager {
     });
   }
 
-  public async reply(rawTaskId: string, ownerToken: string, message: string): Promise<{ taskId: string; state: TaskState }> {
+  public async reply(rawTaskId: string, ownerToken: string, message: string): Promise<ReplyResult> {
     const id = parseTaskId(rawTaskId);
     const text = parseNonEmpty(message, 'message');
-    return this.withTaskLock(id, async () => {
-      const task = this.loadTask(id);
-      this.assertOwner(task, ownerToken);
-      this.assertNotPanelTurn(task);
-      this.apply(task, 'reply');
-      delete task.lastError;
-      delete task.archived;
-      task.lastPrompt = text;
-      task.stalledWarning = false;
-      task.lastActivityAt = this.iso();
-      const rt = this.runtime(id);
-      clearTimeout(rt.idleTimer);
-      this.beginTurn(task, rt, 'orchestrator', text);
-      await this.save(task);
+    if (this.needsUnarchive(id)) {
+      this.assertOwner(this.loadTask(id), ownerToken); // 归属不对就别去动原生会话
+      await this.ensureNativeUnarchived(id);
+    }
+    for (;;) {
+      const closing = this.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
+      if (closing) await closing;
+      const result = await this.withTaskLock(id, async () => (this.closingProcs.has(id) ? null : this.replyInLock(id, ownerToken, text)));
+      if (result) return result;
+    }
+  }
 
-      if (rt.handle) {
-        const h = rt.handle;
-        h.sendTurn(text).catch((e: Error) => {
-          this.log(`任务 #${id} 发送回合失败，强杀进程交给退出回调处理：${e.message}`);
-          void h.forceKill().catch(() => undefined);
-        });
-        this.armWatchdog(id, rt);
-      } else {
-        // 后台进程已被空闲回收（或尚未挂载）：按 session_id 无感 resume，并把这条消息作为首轮发出
-        const err = await this.startProcess(task, rt, this.getAdapter(task.harness), text, task.sessionId);
-        if (err) {
-          this.apply(task, 'turn_failed');
-          task.lastError = err;
-          await this.save(task);
-          await this.emit(task, 'turn_failed', { error: err, ...this.endTurn(rt, { error: err }) });
+  /**
+   * 锁内的主控回合。用户在面板里聊过还没同步时：纯面板接手（没在跑、没动过原生终端）自动解锁，
+   * 把那段私聊随本次返回带给主控，杜绝信息断层。
+   */
+  private async replyInLock(id: string, ownerToken: string, text: string): Promise<ReplyResult> {
+    const task = this.loadTask(id);
+    this.assertOwner(task, ownerToken);
+    this.assertNotPanelTurn(task);
+    let chat: UnsyncedHumanChat | undefined;
+    if (task.unsyncedHumanFromSeq != null) {
+      const lockedByPanel = task.state === 'takeover_done' && task.takeoverChannel === 'panel' && !task.terminalUsed;
+      if (lockedByPanel || task.state === 'idle') {
+        chat = this.unsyncedChat(task);
+        if (lockedByPanel) {
+          this.apply(task, 'handback_succeeded');
+          task.autoRounds = 0;
         }
+        clearTakeover(task);
       }
-      return { taskId: id, state: task.state };
-    });
+    }
+    this.apply(task, 'reply');
+    delete task.lastError;
+    delete task.archived;
+    task.lastPrompt = text;
+    task.stalledWarning = false;
+    task.lastActivityAt = this.iso();
+    const rt = this.runtime(id);
+    clearTimeout(rt.idleTimer);
+    this.beginTurn(task, rt, 'orchestrator', text);
+    await this.save(task);
+
+    if (rt.handle) {
+      const h = rt.handle;
+      h.sendTurn(text).catch((e: Error) => {
+        this.log(`任务 #${id} 发送回合失败，强杀进程交给退出回调处理：${e.message}`);
+        void h.forceKill().catch(() => undefined);
+      });
+      this.armWatchdog(id, rt);
+    } else {
+      // 后台进程已被空闲回收（或尚未挂载）：按 session_id 无感 resume，并把这条消息作为首轮发出
+      const err = await this.startProcess(task, rt, this.getAdapter(task.harness), text, task.sessionId);
+      if (err) {
+        this.apply(task, 'turn_failed');
+        task.lastError = err;
+        await this.save(task);
+        await this.emit(task, 'turn_failed', { error: err, ...this.endTurn(rt, { error: err }) });
+      }
+    }
+    return { taskId: id, state: task.state, ...(chat ? { unsyncedHumanChat: chat } : {}) };
+  }
+
+  private unsyncedChat(task: TaskRecord): UnsyncedHumanChat {
+    const pkg = this.buildHandback({ ...task, takeoverStartSeq: task.unsyncedHumanFromSeq ?? null, takeoverChannel: 'panel' }, 'unsynced', undefined, []);
+    return {
+      turns: pkg.humanTurns.map((t) => ({ user: t.text, assistant: t.childFinal })),
+      changedFiles: pkg.workspaceDiff,
+      interruptedMidTurn: pkg.interruptedMidTurn,
+      ...(pkg.truncated ? { truncated: true } : {}),
+    };
   }
 
   /**
@@ -336,6 +405,7 @@ export class TaskManager {
     rawTaskId: string,
     ownerToken?: string,
     ownerLabel?: string,
+    masterHost?: string,
   ): Promise<{ taskId: string; ownerToken: string; state: TaskState }> {
     const id = parseTaskId(rawTaskId);
     const next = ownerToken === undefined || ownerToken === '' ? newOwnerToken() : parseOwnerToken(ownerToken);
@@ -348,6 +418,7 @@ export class TaskManager {
         return { taskId: id, ownerToken: next, state: task.state };
       }
       task.ownerToken = next;
+      if (masterHost?.trim()) task.masterHost = truncateText(masterHost.trim(), MAX_NAME_CHARS).text;
       task.lastActivityAt = this.iso();
       await this.save(task);
       await this.emit(task, 'claimed', {}, prevOwner);
@@ -485,6 +556,7 @@ export class TaskManager {
    */
   public async handoff(rawTaskId: string, detach: boolean): Promise<{ taskId: string; state: TaskState; detachMode: boolean }> {
     const id = parseTaskId(rawTaskId);
+    if (this.needsUnarchive(id)) await this.ensureNativeUnarchived(id);
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       const rt = this.runtime(id);
@@ -583,6 +655,7 @@ export class TaskManager {
         taskId: id,
         cwd: task.cwd,
         sessionId: task.sessionId!,
+        fast: task.fast === true,
         ...(profileDir ? { profileDir } : {}),
       });
     });
@@ -672,6 +745,7 @@ export class TaskManager {
     if (text.length > MAX_HUMAN_TEXT_CHARS) throw new TaskError('invalid_input', `单条消息最多 ${MAX_HUMAN_TEXT_CHARS} 字，请分开发`);
     const before = this.loadTask(id);
     this.assertCanChat(before);
+    if (this.needsUnarchive(id)) await this.ensureNativeUnarchived(id);
     await this.tracker.markBaseline(before.cwd).catch(() => undefined); // 本轮改动的起点
 
     for (;;) {
@@ -690,6 +764,8 @@ export class TaskManager {
         task.lastActivityAt = this.iso();
         clearTimeout(rt.idleTimer);
         const turn = this.beginTurn(task, rt, 'human', text); // 须在写事件之前：时间线回填不能把本轮算两遍
+        task.unsyncedHumanFromSeq ??= this.deps.events.getLatestSeq();
+        task.unsyncedHumanTurns = (task.unsyncedHumanTurns ?? 0) + 1;
         await this.save(task);
         if (entering) await this.emit(task, 'user_takeover');
         await this.emit(task, 'human_message', { actor: 'human', userText: text });
@@ -773,13 +849,11 @@ export class TaskManager {
       }
       const reply = truncateText(body, this.deps.config.get().maxWaitTextChars);
 
+      const syncMessage = buildSyncMessage(task, pkg, snap.panelOnly ? task.lastTurnSummary : reply.text);
       task.autoRounds = 0;
       task.detachMode = false;
       task.stalledWarning = false;
-      task.takeoverChannel = null;
-      task.takeoverStartSeq = null;
-      task.terminalUsed = false;
-      task.interruptedMidTurn = false;
+      clearTakeover(task);
       task.lastHandbackId = pkg.handbackId;
       delete task.lastError;
       task.lastActivityAt = this.iso();
@@ -794,21 +868,124 @@ export class TaskManager {
         handbackPackage: pkg,
       });
       this.armIdleRecycle(id, rt);
-      return { taskId: id, state: task.state, handbackId: pkg.handbackId, handbackPackage: pkg };
+      return { taskId: id, state: task.state, handbackId: pkg.handbackId, handbackPackage: pkg, syncMessage };
     });
   }
 
-  /** 归档只影响面板分组；任务没有终点，再次 reply / 单聊 / 接手会自动取消归档。 */
-  public async archiveTask(rawTaskId: string, archived = true): Promise<{ taskId: string; archived: boolean }> {
+  /**
+   * 归档 / 取消归档（任务没有终点，再次 reply / 单聊 / 接手会自动取消）。CLI 有原生归档就顺手同步；
+   * 原生失败只告知，不挡本地状态。
+   */
+  public async archiveTask(rawTaskId: string, archived = true): Promise<{ taskId: string; archived: boolean; nativeSynced: boolean; note?: string }> {
     const id = parseTaskId(rawTaskId);
-    return this.withTaskLock(id, async () => {
-      const task = this.loadTask(id);
-      if (archived && ['starting', 'working', 'handing_off', 'takeover'].includes(task.state)) {
+    const task = await this.withTaskLock(id, async () => {
+      const t = this.loadTask(id);
+      if (archived && ['starting', 'working', 'handing_off', 'takeover'].includes(t.state)) {
         throw new TaskError('invalid_state', `任务 #${id} 还在进行中，停下后才能归档`);
       }
-      task.archived = archived;
-      await this.save(task);
-      return { taskId: id, archived };
+      t.archived = archived;
+      await this.save(t);
+      if (archived) this.retireHandle(id, this.runtime(id), false); // 后台进程还开着会话时不能归档它
+      return t;
+    });
+    const done = (nativeSynced: boolean, note?: string) => ({ taskId: id, archived, nativeSynced, ...(note ? { note } : {}) });
+    if (!task.sessionId) return done(false, '任务没有建立会话，只在 AgentHub 里归档');
+    const adapter = this.getAdapter(task.harness);
+    if (!adapter.archiveSession) return done(false, `${task.harness} CLI 没有原生归档，只在 AgentHub 里折叠`);
+
+    const op = (async () => {
+      await this.closingProcs.get(id);
+      const r = await settleNative(adapter.archiveSession!({ ...this.sessionRef(task), archived }));
+      if (r.ok) {
+        await this.withTaskLock(id, async () => {
+          const t = this.loadTask(id);
+          if (archived) t.nativeArchived = true;
+          else delete t.nativeArchived;
+          await this.save(t);
+        });
+      }
+      return r;
+    })();
+    this.nativeOps.set(id, op);
+    try {
+      const r = await op;
+      if (r.ok) return done(true);
+      this.log(`任务 #${id} 原生${archived ? '归档' : '取消归档'}失败：${r.note ?? '未知原因'}`);
+      return done(false, `${r.note ?? '原生归档失败'}（AgentHub 里的状态已更新）`);
+    } finally {
+      if (this.nativeOps.get(id) === op) this.nativeOps.delete(id);
+    }
+  }
+
+  /**
+   * 永久删除：先停掉后台进程并等它退出，再用 CLI 的原生删除（没有就如实说明），最后从登记表移除。
+   * 原生终端还开着时拒绝。
+   */
+  public async deleteTask(rawTaskId: string): Promise<{ taskId: string; deleted: true; nativeDeleted: boolean; note?: string }> {
+    const id = parseTaskId(rawTaskId);
+    const task = await this.withTaskLock(id, async () => {
+      const t = this.loadTask(id);
+      const rt = this.runtime(id);
+      if (t.state === 'handing_off' || t.state === 'takeover' || rt.attachConnId !== null) {
+        throw new TaskError('invalid_state', `任务 #${id} 的原生终端正开着，请先退出终端再删除`);
+      }
+      this.deleting.add(id); // 此后一切操作按“不存在”处理
+      clearTimeout(rt.attachWaitTimer);
+      clearTimeout(rt.handoffInterruptTimer);
+      this.retireHandle(id, rt, true);
+      rt.turn = null;
+      return t;
+    });
+    try {
+      await this.nativeOps.get(id)?.catch(() => undefined);
+      await this.closingProcs.get(id);
+      let native: NativeSessionResult = { ok: false, note: '任务没有建立会话，没有原生会话可删' };
+      if (task.sessionId) {
+        const adapter = this.getAdapter(task.harness);
+        if (adapter.deleteSession) {
+          native = await settleNative(adapter.deleteSession(this.sessionRef(task)));
+          if (!native.ok) native.note = `${native.note ?? '原生删除失败'}（会话号 ${task.sessionId}，可稍后手动删除）；已从 AgentHub 移除`;
+        } else {
+          const label = task.harness === 'claude' ? 'Claude' : task.harness;
+          native = { ok: false, note: `${label} CLI 不支持单会话删除，已从 AgentHub 移除` };
+        }
+      }
+      await this.withTaskLock(id, async () => {
+        await this.deps.registry.removeTask(id);
+        this.runtimes.delete(id);
+        this.tracker.forgetTask(task.cwd, id);
+        this.uiBroadcast({ kind: 'task_deleted', taskId: id });
+      });
+      return { taskId: id, deleted: true, nativeDeleted: native.ok, ...(native.note ? { note: native.note } : {}) };
+    } finally {
+      this.deleting.delete(id);
+    }
+  }
+
+  private sessionRef(task: TaskRecord): SessionRef {
+    const profileDir = this.deps.config.get().profiles[task.harness][task.profile]?.configDir;
+    return { cwd: task.cwd, sessionId: task.sessionId!, ...(profileDir ? { profileDir } : {}) };
+  }
+
+  private needsUnarchive(taskId: string): boolean {
+    return this.nativeOps.has(taskId) || this.deps.registry.getTask(taskId)?.nativeArchived === true;
+  }
+
+  private async ensureNativeUnarchived(taskId: string): Promise<void> {
+    await this.nativeOps.get(taskId)?.catch(() => undefined);
+    const task = this.deps.registry.getTask(taskId);
+    if (!task?.nativeArchived || !task.sessionId) return;
+    const adapter = this.getAdapter(task.harness);
+    if (!adapter.archiveSession) return;
+    const r = await settleNative(adapter.archiveSession({ ...this.sessionRef(task), archived: false }));
+    if (!r.ok) {
+      this.log(`任务 #${taskId} 续聊前取消原生归档失败（仍尝试继续）：${r.note ?? ''}`);
+      return;
+    }
+    await this.withTaskLock(taskId, async () => {
+      const t = this.loadTask(taskId);
+      delete t.nativeArchived;
+      await this.save(t);
     });
   }
 
@@ -1006,6 +1183,7 @@ export class TaskManager {
   /** 网页 [重试]：quota_exhausted → working，原样重发 lastPrompt；后台进程已回收则自动 resume。 */
   public async retryQuota(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const id = parseTaskId(rawTaskId);
+    if (this.needsUnarchive(id)) await this.ensureNativeUnarchived(id);
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       const rt = this.runtime(id);
@@ -1151,6 +1329,24 @@ export class TaskManager {
           if (task.state === 'starting') this.apply(task, 'session_started');
           else if (!changed) return;
           await this.save(task);
+        }),
+
+      onRuntimeInfo: (gen, info) =>
+        run(gen, 'onRuntimeInfo', async (task) => {
+          const next = {
+            ...(info.model ? { resolvedModel: info.model } : {}),
+            ...(info.effort ? { resolvedEffort: info.effort } : {}),
+            ...(info.fast !== undefined ? { resolvedFast: info.fast } : {}),
+          };
+          if (Object.entries(next).every(([k, v]) => task[k as keyof typeof next] === v)) return;
+          Object.assign(task, next);
+          await this.save(task);
+        }),
+
+      onThinking: (gen, text) =>
+        run(gen, 'onThinking', (task, rt) => {
+          if (rt.turn) appendThinking(rt.turn, text);
+          if (task.state === 'working') this.armWatchdog(taskId, rt);
         }),
 
       onTextDelta: (gen, text) =>
@@ -1300,6 +1496,8 @@ export class TaskManager {
           resumeSessionId,
           ...(task.model ? { model: task.model } : {}),
           ...(task.effort ? { effort: task.effort } : {}),
+          fast: task.fast === true,
+          name: task.name,
           ...(profileDir ? { profileDir } : {}),
           agyDisableDefaultCustomizations: cfg.agyDisableDefaultCustomizations,
         },
@@ -1440,7 +1638,7 @@ export class TaskManager {
 
   /** 每次进锁后重新读取最新卡片（铁律 ③ 的另一半：绝不信任进锁前读到的旧状态）。 */
   private loadTask(taskId: string): TaskRecord {
-    const task = this.deps.registry.getTask(taskId);
+    const task = this.deleting.has(taskId) ? undefined : this.deps.registry.getTask(taskId);
     if (!task) throw new TaskError('not_found', `任务 #${taskId} 不存在`);
     return task;
   }
@@ -1490,6 +1688,21 @@ export class TaskManager {
   private iso(): string {
     return new Date(this.now()).toISOString();
   }
+}
+
+/** 接手结束（交还 / 同步 / reply 自动补齐）：清掉接手与未同步私聊的全部标记。 */
+function clearTakeover(task: TaskRecord): void {
+  task.takeoverChannel = null;
+  task.takeoverStartSeq = null;
+  task.terminalUsed = false;
+  task.interruptedMidTurn = false;
+  task.unsyncedHumanFromSeq = null;
+  task.unsyncedHumanTurns = 0;
+}
+
+/** 原生会话操作绝不往外抛。 */
+function settleNative(op: Promise<NativeSessionResult>): Promise<NativeSessionResult> {
+  return op.catch((e: Error) => ({ ok: false, note: e.message }));
 }
 
 /** 正在跑的是面板里的人类回合。 */

@@ -79,6 +79,10 @@ export class ConflictTracker {
     return [...(this.touched.get(normalizeWinPath(cwd))?.keys() ?? [])];
   }
 
+  public forgetTask(cwd: string, taskId: string): void {
+    this.touched.get(normalizeWinPath(cwd))?.delete(taskId);
+  }
+
   public touchedBy(cwd: string, taskId: string): string[] {
     return [...(this.touched.get(normalizeWinPath(cwd))?.get(taskId) ?? [])];
   }

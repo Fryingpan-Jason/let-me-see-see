@@ -618,6 +618,14 @@
 ### 25. `web/`（4 个极简文件 + `tsconfig.web.json` 零打包编译）
 - `web/index.html`、`web/styles.css`、`web/api.ts`、`web/app.ts`：由 `tsc -p tsconfig.web.json` 直接编成 `dist/web/*.js` 浏览器原生 ES Module，Daemon 直接静态托管；界面展示纯数字 `id` 为 `#${task.id}`。
 
+### 运行参数、同步与原生会话（2026-12-08 增补）
+- `adapters/adapter.ts`：`AdapterCallbacks` 增 `onRuntimeInfo?` / `onThinking?`；`HarnessAdapter` 增可选 `archiveSession?` / `deleteSession?`；`isSessionUuid`。
+- `adapters/agy.ts` 允许导入增加 `node:fs`、`node:os`（原生删除时兜底工作目录）。
+- `infra/job-object.ts`：`runInJob()` 在笼子里跑短命令（限时、整树强杀、不抛错）。
+- `core/task-manager.ts`：`archiveTask`（含原生同步）、`deleteTask`、`reply` 自动补齐、未同步私聊计数；`core/panel-timeline.ts`：`buildSyncMessage`、`appendThinking`。
+- `store/registry-store.ts`：`removeTask`（编号不回收）。
+- `mcp/server.ts`：`detectMasterHost`、面板 scope 映射（只在内存）。
+
 ### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
 - `common.ts`、`card.ts`（内联卡）、`panel.ts`（右侧双列面板）、`styles.css`；`scripts/build-mcp-app.mjs` 连同 `@modelcontextprotocol/ext-apps/app-with-deps` 拼成 `dist/mcp-app/{card,panel}.html`。
 - 只用 `createElement` + `textContent`；只经 `callServerTool` 访问 AgentHub。

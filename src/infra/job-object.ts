@@ -72,6 +72,39 @@ export function observeJobs(observer: JobObserver): () => void {
   return () => void observers.delete(observer);
 }
 
+/** 在笼子里跑一条短命令并收集输出；超时整树强杀。绝不抛错。 */
+export async function runInJob(opts: SpawnInJobOpts, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+  let guarded: GuardedProcess;
+  try {
+    guarded = spawnInJob(opts);
+  } catch (err) {
+    return { code: null, output: (err as Error).message, timedOut: false };
+  }
+  const { child } = guarded;
+  let output = '';
+  const collect = (d: Buffer): void => {
+    output = (output + d.toString('utf8')).slice(-2000);
+  };
+  child.stdout!.on('data', collect);
+  child.stderr!.on('data', collect);
+  child.stdin!.on('error', () => undefined);
+  child.stdin!.end();
+  let timer: NodeJS.Timeout | undefined;
+  const code = await Promise.race([
+    new Promise<number | null>((resolve) => {
+      child.once('close', (c) => resolve(c));
+      child.once('error', () => resolve(null));
+    }),
+    new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), timeoutMs))),
+  ]);
+  clearTimeout(timer);
+  if (code === 'timeout') {
+    await guarded.forceKillTree();
+    return { code: null, output: output.trim(), timedOut: true };
+  }
+  return { code, output: output.trim(), timedOut: false };
+}
+
 export function spawnInJob(opts: SpawnInJobOpts): GuardedProcess {
   assertRealExe(opts.exe);
   const guardExe = opts.jobGuardExe ?? defaultJobGuardPath();

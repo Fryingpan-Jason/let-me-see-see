@@ -207,11 +207,13 @@ AgentHub/
 | `POST /api/tasks/:id/claim` | Bearer | MCP `claim`（随时允许，向原 owner 发 `claimed`） |
 | `GET /api/events/wait` | Bearer | MCP `wait` & `agenthub watch`（`after_seq` 全局游标，须带 `owner_token` 或 `task_ids`，上限 600s；返回 `ok` / `still_running` / `cursor_expired`；客户端断连立刻注销等待者；**`actor=human` 的事件不推送**） |
 | `POST /api/tasks/:id/handoff` | Bearer / 浏览器 | 网页 `[点开亲自聊]`（`detach=false`；旧 `detached` 任务传 `true`） |
-| `POST /api/tasks/:id/handback` | Bearer / 浏览器 | 网页 `[交给主控继续]`（带可选 `human_note`，上限 2000 字；返回体含 `handback_id`、`handback_package`；终端接手读回失败返回 `502` / `readback_failed` 并留在原状态） |
+| `POST /api/tasks/:id/sync-to-master` | Bearer / 浏览器 | 与 `handback` 同一动作（面板的「同步给主控」） |
+| `POST /api/tasks/:id/handback` | Bearer / 浏览器 | 网页 `[交给主控继续]`（带可选 `human_note`，上限 2000 字；返回体含 `handback_id`、`handback_package`、`sync_message`；终端接手读回失败返回 `502` / `readback_failed` 并留在原状态） |
 | `POST /api/tasks/:id/panel-takeover` | **仅 Bearer** | 「停下来让我聊」：打断进行中的回合，进入面板接手态锁住主控 |
 | `POST /api/tasks/:id/human-turn` | **仅 Bearer** | 面板单聊（`text` ≤ 20000 字）；仅 `idle` 或面板接手态放行，运行中 `409` |
 | `GET /api/tasks/:id/panel-detail` | **仅 Bearer** | `task`、`initial_prompt`、`turns[]`、`handback_preview`、`conflicts`、`latest_seq`；不含 `owner_token` |
-| `POST /api/tasks/:id/archive` | **仅 Bearer** | `{"archived": true/false}`（默认 `true`）；进行中的任务 `409` |
+| `POST /api/tasks/:id/archive` | **仅 Bearer** | `{"archived": true/false}`（默认 `true`）；进行中的任务 `409`；返回 `native_synced`、`note` |
+| `POST /api/tasks/:id/delete` | **仅 Bearer** | 停进程 → 原生删除 → 移出登记表；返回 `deleted`、`native_deleted`、`note`；原生终端开着时 `409` |
 | `POST /api/tasks/:id/resume-limit` | Bearer / 浏览器 | 网页轮数上限时的 `[交给主控继续]` |
 | `POST /api/tasks/:id/retry` | Bearer / 浏览器 | 网页 `[重试]`（额度用尽后重发最后指令） |
 | `POST /api/tasks/:id/abort` | Bearer / 浏览器 | 网页 `[停下]` |
@@ -229,10 +231,22 @@ AgentHub/
 - **预算**（`maxWaitTextChars`）：人类原话逐字保留 > 子代理最终回复（新的优先，最后一轮至少 500 字）> 文件清单。
 - **改动文件**：取自 git 工作区差量（含修改时间与大小指纹），不只信适配器事件；同目录有别的任务在跑时不归属差量，非 git 目录只有工具事件。
 
+### 6.3.1 未同步私聊与自动补齐
+- 面板第一句私聊记 `unsyncedHumanFromSeq`，每句累加 `unsyncedHumanTurns`（都在任务卡片上）；同步、交还或自动补齐后清零。
+- `sync_message`：用户原话 + 子代理最终回复（不含工具过程）+ 改动文件 + 打断 / 不完整提示，明确告诉主控不用再 `wait`。
+- `POST /reply` 遇到有未同步私聊的任务：纯面板接手（`takeover_done`、未动用原生终端、没在跑）自动解锁，响应带 `unsynced_human_chat{turns[{user, assistant}], changed_files, interrupted_mid_turn}`；运行中或终端接手仍拒绝。
+
+### 6.3.2 真实运行参数与原生会话生命周期
+- 适配器经 `onRuntimeInfo` 上报 `model` / `effort` / `fast`（Codex 取线程响应并按 `models_cache.json` 映射显示名；Claude 取 `system/init`；agy 取 `models.currentModelId` 与 `configOptions`），落到 `resolved_model` / `resolved_effort` / `resolved_fast`；`onThinking` 的推理摘要只进面板时间线。
+- Codex 默认 `serviceTier:"default"`；`fast:true` 才用 `priority`。Claude 用 `-n <短名>` 给会话命名。
+- 原生归档过的会话，续聊 / 接手前自动取消归档。原生命令在 Job 笼子里跑、限时 10 秒，失败只告知。
+
 ### 6.4 界面形态与能力降级
 - **能力探测**（`initialize`）：`capabilities.extensions['io.modelcontextprotocol/ui']` 决定是否开界面；`['com.google.antigravity/ui'].entrypoints` 含 `aux_pane` 时 `open_panel` 额外声明 `aux_pane` + `global` 入口。
 - **无界面能力**（Codex / Claude Code CLI / `agy` CLI）：只有 7 个纯文本工具，无任何 `_meta`；界面工具与资源保持禁用（列不出、调不动）。`web/` 状态页为兼容备用。
-- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {task_id?}` 打开 `ui://agenthub/panel.html`；`app_snapshot` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_handback` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_open_terminal` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。`app_handback` 附 `wake_message`，面板用 `ui/message` 叫醒主控（宿主不支持则退到 `updateModelContext` 或提示用户）。
+- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {owner_token?, task_id?}` 打开 `ui://agenthub/panel.html`，返回 `{scope_id, selected_task_id, tasks_count}`；`app_snapshot` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_sync_to_master` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_delete` / `app_open_terminal` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。
+- **按对话隔离**：`owner_token` 只留在 MCP 进程内存里，界面只拿 `scope_id`。带有效 scope 时按归属过滤并逐次核对；不带 scope 为全局只读总览；scope 失效返回 `scope: "expired"`。
+- **协议层限制**：按 MCP Apps，宿主会把工具入参与完整结果转给界面，所以 `spawn` / `open_panel` 的入参和 `spawn` 的文本结果里的 `owner_token` 在协议层面到得了 iframe；本仓界面代码从不读取它们。
 - **`visibility` 只是对宿主的声明**：忽略它的界面宿主会让模型看到这些工具。
 - **界面产物**：`mcp-app/` 经 `tsc` + `scripts/build-mcp-app.mjs` 拼成两个自包含 HTML（< 1 MiB，不引用外部资源，构建时摘掉依赖包里的动态执行入口）。内联卡是派发时的静态快照、不轮询；面板所有调用串行（在途最多 1 个），轮询间隔 2s / 5s / 隐藏时 12s。
 
@@ -242,9 +256,9 @@ AgentHub/
 
 ### 7.1 7 个 MCP 工具的面向模型说明文案（写入 `src/mcp/server.ts`）
 每个工具的 `description` 必须精准引导主控正确协作，不靠猜：
-- **`spawn`**：内置三家 `model` / `effort` 参数速查（`claude`：`model` 如 `opus`/`sonnet`、`effort` `low|medium|high|xhigh|max`；`codex` / `agy`：`model`、`effort` `low|medium|high|xhigh`），并明确提示省略即走默认、**不要为了查参数去翻 AgentHub 源码或本机 CLI 配置文件**（原文见 `src/mcp/server.ts` `TOOL_DESCRIPTIONS.spawn`）。
+- **`spawn`**：内置三家当前实测可用的模型名与档位速查，注明直接复制、不要翻 CLI 帮助 / 源码 / 配置；省略 `model` / `effort` 即走默认；`fast` 默认 `false`（避开 Codex priority 加价）；提示首次 `spawn` 后调 `open_panel({owner_token, task_id})`（原文见 `src/mcp/server.ts`）。
 - **`wait`**：明确提示默认超时 45 秒、**单次 `timeout_seconds` 保持 ≤ 50 秒**以避开各家主控 60s–180s 硬超时（Antigravity 实测 180s），返回 `still_running` 时用同一 `after_seq` 重调即可（原文见 `src/mcp/server.ts` `TOOL_DESCRIPTIONS.wait`）。
-- **`reply`**：*"Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart."*
+- **`reply`**：在原说明后追加：响应可能带 `unsynced_human_chat`（用户在面板里聊过但还没同步的内容），继续之前要读（原文见 `TOOL_DESCRIPTIONS.reply`）。
 - **`status`**：*"Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`."*
 - **`cancel`**：*"Interrupt a running turn and return the task to `idle` (session is preserved for later `reply`). Requires matching `owner_token`."*
 - **`transcript`**：*"Read paginated full conversation history when `wait` output is truncated (`offset`, `limit`)."*
