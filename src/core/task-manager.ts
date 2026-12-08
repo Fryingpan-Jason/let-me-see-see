@@ -124,6 +124,7 @@ export interface SpawnInput {
   masterHost?: string;
   masterSessionId?: string;
   conversationId?: string;
+  conversationTitle?: string;
 }
 
 export interface UnsyncedHumanChat {
@@ -255,6 +256,8 @@ export class TaskManager {
     const prompt = parseNonEmpty(input.prompt, 'prompt');
     const rawConversationId = input.conversationId?.trim();
     const conversationId = rawConversationId ? truncateText(rawConversationId, MAX_OWNER_TOKEN_CHARS).text : undefined;
+    const rawConversationTitle = input.conversationTitle?.trim();
+    const conversationTitle = rawConversationTitle ? truncateText(rawConversationTitle, MAX_NAME_CHARS).text : undefined;
     const ownerToken =
       input.ownerToken !== undefined
         ? parseOwnerToken(input.ownerToken)
@@ -283,6 +286,7 @@ export class TaskManager {
       ...(input.masterHost?.trim() ? { masterHost: truncateText(input.masterHost.trim(), MAX_NAME_CHARS).text } : {}),
       ...(input.masterSessionId?.trim() ? { masterSessionId: truncateText(input.masterSessionId.trim(), MAX_OWNER_TOKEN_CHARS).text } : {}),
       ...(conversationId ? { conversationId } : {}),
+      ...(conversationTitle ? { conversationTitle } : {}),
       sessionId: null,
       ownerToken,
       ...(input.ownerLabel ? { ownerLabel: truncateText(input.ownerLabel.trim(), MAX_NAME_CHARS).text } : {}),

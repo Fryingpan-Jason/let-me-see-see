@@ -213,6 +213,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           ...optStr(b, 'master_host', 'masterHost'),
           ...optStr(b, 'master_session_id', 'masterSessionId'),
           ...optStr(b, 'conversation_id', 'conversationId'),
+          ...optStr(b, 'conversation_title', 'conversationTitle'),
           fast: optBool(b, 'fast') === true,
         });
         maybeAutoOpenUi();
@@ -767,6 +768,7 @@ export function taskView(t: TaskRecord | Omit<TaskRecord, 'ownerToken'>): Record
     resolved_fast: t.resolvedFast ?? null,
     master_host: t.masterHost ?? null,
     conversation_id: t.conversationId ?? null,
+    conversation_title: t.conversationTitle ?? null,
     ...('ownerToken' in t && typeof t.ownerToken === 'string' ? { owner_group: ownerGroupOf(t.ownerToken) } : {}),
     unsynced_human_turns: t.unsyncedHumanTurns ?? 0,
     state: t.state,

@@ -1,8 +1,7 @@
-// 右侧双列面板：左列是当前子代理的会话（标题 / 真实模型 / 对话流 / 唯一输入框），右列是本对话的全部子代理。
-// 所有后台调用排成一条队（在途最多 1 个 callServerTool）；DOM 分区按内容签名重画，输入框常驻不重建（焦点与草稿不丢）。
+// 右侧双列面板：左列是当前子代理的会话（标题 / 真实模型 / 对话流 / 唯一输入框），右列是本对话子代理或宿主对话树。
+// 零外部依赖（复用 common.ts SEP-1865 桥）；所有后台调用排成一条队（在途最多 1 个 callServerTool）；DOM 分区按内容签名重画，输入框常驻不重建。
 
-import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps/app-with-deps';
-import { ICONS, brandIcon, dot, el, harnessName, icon, modelInfo, taskName, tone, type TaskView } from './common.js';
+import { ICONS, brandIcon, createMcpAppBridge, dot, el, harnessName, icon, modelInfo, taskName, tone, type TaskView } from './common.js';
 
 Object.assign(ICONS, {
   copy: ['M9 9h10v10H9z', 'M5 15V5h10'],
@@ -100,16 +99,19 @@ interface ModelOptions {
   current: { model: string | null; display_model: string | null; effort: string | null; fast: boolean };
   models: ModelOption[];
 }
-interface ScopeOption {
-  id: string;
-  label: string;
+interface ConversationSummary {
+  group_id: string;
+  title: string;
+  conversation_id: string | null;
   count: number;
+  latest_at: string;
 }
 interface Snapshot {
   daemon_ok: boolean;
+  mode?: 'conversation' | 'host_tree';
   scope?: 'conversation' | 'global' | 'expired';
-  active_scope_id?: string;
-  scopes?: ScopeOption[];
+  host_name?: string;
+  conversations?: ConversationSummary[];
   error?: string;
   tasks?: TaskView[];
   selected_detail?: Detail | null;
@@ -132,41 +134,27 @@ let daemonError = '';
 let acting = false;
 let showArchived = false;
 let timer: number | undefined;
-/** 本面板绑定的对话（open_panel 返回）与当前切换选中的对话；空 = 由服务端默认到最近活跃对话或全部。 */
-let boundScopeId = '';
+/** 绑定的对话 scope_id（由 open_panel 传入）；空 = 手动通过插件菜单打开的宿主两级对话树。 */
 let scopeId = '';
-let scopeMode: 'conversation' | 'global' | 'expired' = 'global';
-let scopes: ScopeOption[] = [];
+let panelMode: 'conversation' | 'host_tree' = 'host_tree';
+let hostName = 'AgentHub';
+let conversations: ConversationSummary[] = [];
 /** open_panel 的结果到了（或短等 80ms 后）即拉首屏快照。 */
 let ready = false;
 let polling = false;
 let copiedFor = '';
+let copiedConvId = '';
 /** 用户刚在输入框发送过消息时，等子代理回完自动把焦点平滑还回输入框。 */
 let wantComposerFocus = false;
 let lastCanChat = false;
+let lastAutoExpandedTask: string | null = null;
 const drafts = new Map<string, string>();
 const openState = new Map<string, boolean>();
+const convOpenState = new Map<string, boolean>();
 const signatures = new Map<Element, string>();
 
-function createPanelApp(onContext: () => void): { app: App; connect: () => Promise<void> } {
-  const instance = new App({ name: 'agenthub-panel', version: '0.1.0' }, {}, { autoResize: false });
-  const apply = (): void => {
-    const context = instance.getHostContext();
-    if (context?.theme) applyDocumentTheme(context.theme);
-    if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
-    onContext();
-  };
-  instance.onhostcontextchanged = apply;
-  return {
-    app: instance,
-    connect: async () => {
-      await instance.connect();
-      apply();
-    },
-  };
-}
-
-const { app, connect } = createPanelApp(() => render());
+const app = createMcpAppBridge({ name: 'agenthub-panel', version: '0.1.0', autoResize: false });
+app.onhostcontextchanged = () => render();
 
 const hostCanMessage = (): boolean => Boolean(app.getHostCapabilities()?.message);
 
@@ -176,8 +164,7 @@ let chain: Promise<unknown> = Promise.resolve();
 
 function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   const next = chain.then(async () => {
-    const attachScope = scopeId && (name === 'app_snapshot' || scopeId !== 'all');
-    const r = await app.callServerTool({ name, arguments: attachScope ? { ...args, scope_id: scopeId } : args });
+    const r = await app.callServerTool({ name, arguments: scopeId ? { ...args, scope_id: scopeId } : args });
     if (r.isError) {
       const first = r.content?.[0];
       throw new Error(first?.type === 'text' ? first.text : '操作失败');
@@ -192,8 +179,9 @@ async function refresh(): Promise<void> {
   const reqArgs: Record<string, unknown> = {};
   if (selected) reqArgs.selected_task_id = selected;
   const snap = await call<Snapshot>('app_snapshot', reqArgs);
-  if (snap.scope) scopeMode = snap.scope;
-  if (Array.isArray(snap.scopes)) scopes = snap.scopes;
+  panelMode = snap.mode ?? (scopeId ? 'conversation' : 'host_tree');
+  if (snap.host_name) hostName = snap.host_name;
+  conversations = Array.isArray(snap.conversations) ? snap.conversations : [];
   daemonError = !snap.daemon_ok
     ? '连不上 AgentHub。请在独立终端运行 agenthub start。'
     : snap.scope === 'expired'
@@ -201,14 +189,16 @@ async function refresh(): Promise<void> {
       : '';
   if (daemonError) return render();
 
-  if (snap.active_scope_id && (!scopeId || snap.pending_select_task_id)) {
-    scopeId = snap.active_scope_id;
-  }
   tasks = snap.tasks ?? [];
   if (snap.pending_select_task_id && tasks.some((t) => t.task_id === snap.pending_select_task_id)) {
     selected = snap.pending_select_task_id;
   } else if (!selected || !tasks.some((t) => t.task_id === selected)) {
     selected = snap.selected_detail?.task.task_id ?? defaultSelection();
+  }
+  if (panelMode === 'host_tree' && selected && selected !== lastAutoExpandedTask) {
+    lastAutoExpandedTask = selected;
+    const hit = tasks.find((t) => t.task_id === selected);
+    if (hit && !hit.archived) convOpenState.set(hit.owner_group || 'grp_unknown', true);
   }
 
   const id = selected;
@@ -244,7 +234,6 @@ async function act(fn: () => Promise<void>): Promise<void> {
   if (acting) return;
   acting = true;
   closeMenu();
-  closeScopePop();
   render();
   try {
     await fn();
@@ -300,84 +289,25 @@ function select(id: string): void {
   wantComposerFocus = false;
   closeMenu();
   closeModelPop();
-  closeScopePop();
   render();
   void poll();
 }
 
-let scopePopOpen = false;
-let scopePopAnchor: HTMLElement | null = null;
-
-function scopeDisplayLabel(opt: ScopeOption): string {
-  if (opt.id === 'all') return '全部子代理';
-  if (boundScopeId && opt.id === boundScopeId && (opt.label === '本对话' || opt.label === '当前对话')) return '本对话';
-  return opt.label;
+let convCopyTimer: number | undefined;
+function copyConversationId(conversationId: string): void {
+  void copyText(conversationId).then((ok) => {
+    if (!ok) return toast('复制失败', 'error');
+    copiedConvId = conversationId;
+    toast('已复制对话 ID');
+    render();
+    window.clearTimeout(convCopyTimer);
+    convCopyTimer = window.setTimeout(() => ((copiedConvId = ''), render()), 1500);
+  });
 }
 
-function currentScopeTitle(): string {
-  const hit = scopes.find((s) => s.id === scopeId);
-  if (hit) return scopeDisplayLabel(hit);
-  return scopeMode === 'conversation' ? '本对话' : '全部子代理';
-}
-
-function closeScopePop(): void {
-  if (!scopePopOpen) return;
-  scopePopOpen = false;
-  scopePopAnchor?.classList.remove('open');
-  scopePopAnchor = null;
-  scopePopEl.hidden = true;
-  scopePopEl.replaceChildren();
-}
-
-function switchScope(nextId: string): void {
-  closeScopePop();
-  if (nextId === scopeId && !daemonError) return;
-  scopeId = nextId;
-  scopeMode = nextId === 'all' ? 'global' : 'conversation';
-  daemonError = '';
-  tasks = [];
-  selected = null;
-  detail = null;
-  render();
-  void poll();
-}
-
-function openScopePop(anchor: HTMLElement): void {
-  closeMenu();
-  closeModelPop();
-  if (scopePopOpen) {
-    closeScopePop();
-    return;
-  }
-  const options: ScopeOption[] = scopes.length > 0 ? scopes : [{ id: 'all', label: '全部子代理', count: tasks.length }];
-  scopePopOpen = true;
-  scopePopAnchor = anchor;
-  anchor.classList.add('open');
-  const items: Node[] = [];
-  for (const opt of options) {
-    const active = opt.id === (scopeId || 'all');
-    const b = el('button', active ? 'scope-item active' : 'scope-item');
-    b.setAttribute('role', 'menuitemradio');
-    b.setAttribute('aria-checked', String(active));
-    const left = el('span', 'scope-item-label ellipsis', scopeDisplayLabel(opt));
-    const right = el('span', 'scope-item-meta');
-    right.append(el('span', 'list-count', String(opt.count)));
-    if (active) right.append(icon('check'));
-    b.append(left, right);
-    b.onclick = (e) => {
-      e.stopPropagation();
-      switchScope(opt.id);
-    };
-    items.push(b);
-  }
-  scopePopEl.replaceChildren(...items);
-  scopePopEl.hidden = false;
-  const a = anchor.getBoundingClientRect();
-  const m = scopePopEl.getBoundingClientRect();
-  const left = Math.max(8, Math.min(a.left, window.innerWidth - m.width - 8));
-  const below = a.bottom + 4 + m.height <= window.innerHeight - 8;
-  scopePopEl.style.left = `${left}px`;
-  scopePopEl.style.top = `${below ? a.bottom + 4 : Math.max(8, a.top - m.height - 4)}px`;
+function groupRank(t: TaskView): number {
+  const g = groupOf(t);
+  return g === '需关注' ? 0 : g === '干活中' ? 1 : g === '待命' ? 2 : 3;
 }
 
 function rowNode(t: TaskView): HTMLElement {
@@ -406,44 +336,139 @@ function rowNode(t: TaskView): HTMLElement {
   return row;
 }
 
+function archivedSection(archived: TaskView[]): HTMLElement {
+  const group = el('div', showArchived ? 'group archived open' : 'group archived');
+  const head = el('button', 'group-toggle');
+  head.setAttribute('aria-expanded', String(showArchived));
+  head.append(icon('chevron', 'turn-chev'), el('span', '', '已归档'), el('span', 'list-count', String(archived.length)));
+  head.onclick = () => ((showArchived = !showArchived), render());
+  group.append(head);
+  if (showArchived) group.append(...archived.map(rowNode));
+  return group;
+}
+
 function renderList(): void {
-  const live = GROUPS.map((g) => ({ g, items: tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
   const archived = tasks.filter((t) => t.archived);
-  const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.harness, t.state, t.stalled_warning, ago(t.last_activity_at)];
-  const scopeSig = scopes.map((s) => [s.id, s.label, s.count]);
-  const key = JSON.stringify([selected, showArchived, scopeId, boundScopeId, scopeMode, scopePopOpen, scopeSig, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+  const activeCount = tasks.length - archived.length;
+  const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.harness, t.state, t.stalled_warning, ago(t.last_activity_at), t.owner_group ?? ''];
+
+  if (panelMode === 'conversation') {
+    const live = GROUPS.map((g) => ({ g, items: tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
+    const key = JSON.stringify(['conversation', selected, showArchived, activeCount, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+    paint(listEl, key, () => {
+      const out: Node[] = [];
+      const top = el('div', 'list-head');
+      top.append(el('span', 'list-title ellipsis', '本对话的子代理'));
+      if (activeCount > 0) top.append(el('span', 'list-count', String(activeCount)));
+      out.push(top);
+      for (const { g, items } of live) {
+        const group = el('div', 'group');
+        group.append(el('div', 'group-label', g), ...items.map(rowNode));
+        out.push(group);
+      }
+      if (archived.length > 0) out.push(archivedSection(archived));
+      if (tasks.length === 0 && !daemonError) out.push(el('div', 'list-empty', '暂无子代理'));
+      return out;
+    });
+    return;
+  }
+
+  const activeTasks = tasks.filter((t) => !t.archived);
+  const byGroup = new Map<string, TaskView[]>();
+  for (const t of activeTasks) {
+    const gid = t.owner_group || 'grp_unknown';
+    let list = byGroup.get(gid);
+    if (!list) {
+      list = [];
+      byGroup.set(gid, list);
+    }
+    list.push(t);
+  }
+  const treeEntries: Array<{ conv: ConversationSummary; items: TaskView[] }> = [];
+  const seenGroups = new Set<string>();
+  for (const conv of conversations) {
+    const items = byGroup.get(conv.group_id);
+    if (!items || items.length === 0) continue;
+    seenGroups.add(conv.group_id);
+    items.sort((a, b) => groupRank(a) - groupRank(b));
+    treeEntries.push({ conv, items });
+  }
+  for (const [gid, items] of byGroup) {
+    if (seenGroups.has(gid)) continue;
+    items.sort((a, b) => groupRank(a) - groupRank(b));
+    const first = items[0]!;
+    treeEntries.push({
+      conv: {
+        group_id: gid,
+        title: first.conversation_title || (first.conversation_id ? `对话 ${first.conversation_id.slice(0, 8)}` : '未命名对话'),
+        conversation_id: first.conversation_id ?? null,
+        count: items.length,
+        latest_at: first.last_activity_at,
+      },
+      items,
+    });
+  }
+
+  const selectedTask = activeTasks.find((t) => t.task_id === selected);
+  const selectedGroup = selectedTask ? selectedTask.owner_group || 'grp_unknown' : null;
+  const openFlags = treeEntries.map(({ conv }, idx) =>
+    convOpenState.has(conv.group_id) ? convOpenState.get(conv.group_id)! : selectedGroup ? conv.group_id === selectedGroup : idx === 0,
+  );
+
+  const key = JSON.stringify([
+    'host_tree',
+    hostName,
+    selected,
+    showArchived,
+    copiedConvId,
+    activeCount,
+    treeEntries.map(({ conv, items }, idx) => [conv.group_id, conv.title, conv.conversation_id, openFlags[idx], items.map(brief)]),
+    archived.map(brief),
+  ]);
+
   paint(listEl, key, () => {
     const out: Node[] = [];
     const top = el('div', 'list-head');
-    const switcher = el('button', scopePopOpen ? 'scope-btn open' : 'scope-btn');
-    switcher.title = '切换对话分组';
-    switcher.setAttribute('aria-haspopup', 'menu');
-    switcher.setAttribute('aria-expanded', String(scopePopOpen));
-    switcher.append(el('span', 'ellipsis', currentScopeTitle()));
-    if (tasks.length) switcher.append(el('span', 'list-count', String(tasks.length - archived.length)));
-    switcher.append(icon('down', 'chev-down'));
-    switcher.onclick = (e) => {
-      e.stopPropagation();
-      openScopePop(switcher);
-    };
-    if (scopePopOpen) scopePopAnchor = switcher;
-    top.append(switcher);
+    top.append(el('span', 'list-title ellipsis', `${hostName} 的对话`));
+    if (activeCount > 0) top.append(el('span', 'list-count', String(activeCount)));
     out.push(top);
-    for (const { g, items } of live) {
-      const group = el('div', 'group');
-      group.append(el('div', 'group-label', g), ...items.map(rowNode));
-      out.push(group);
-    }
-    if (archived.length > 0) {
-      const group = el('div', showArchived ? 'group archived open' : 'group archived');
-      const head = el('button', 'group-toggle');
-      head.setAttribute('aria-expanded', String(showArchived));
-      head.append(icon('chevron', 'turn-chev'), el('span', '', '已归档'), el('span', 'list-count', String(archived.length)));
-      head.onclick = () => ((showArchived = !showArchived), render());
-      group.append(head);
-      if (showArchived) group.append(...archived.map(rowNode));
-      out.push(group);
-    }
+
+    treeEntries.forEach(({ conv, items }, idx) => {
+      const isOpen = openFlags[idx] === true;
+      const node = el('div', isOpen ? 'tree-node open' : 'tree-node');
+      const headRow = el('div', 'tree-head-row');
+      const toggle = el('button', 'tree-toggle');
+      toggle.title = conv.title;
+      toggle.setAttribute('aria-expanded', String(isOpen));
+      toggle.append(icon('chevron', 'turn-chev'), el('span', 'tree-title ellipsis', conv.title), el('span', 'list-count', String(items.length)));
+      toggle.onclick = () => {
+        convOpenState.set(conv.group_id, !isOpen);
+        render();
+      };
+      headRow.append(toggle);
+      if (conv.conversation_id) {
+        const cid = conv.conversation_id;
+        const copied = copiedConvId === cid;
+        const copyBtn = el('button', copied ? 'tree-copy copied' : 'tree-copy');
+        copyBtn.title = copied ? '已复制对话 ID' : `复制对话 ID：${cid}`;
+        copyBtn.setAttribute('aria-label', '复制对话 ID');
+        copyBtn.append(icon(copied ? 'check' : 'copy'));
+        copyBtn.onclick = (e) => {
+          e.stopPropagation();
+          copyConversationId(cid);
+        };
+        headRow.append(copyBtn);
+      }
+      node.append(headRow);
+      if (isOpen) {
+        const children = el('div', 'tree-children');
+        children.append(...items.map(rowNode));
+        node.append(children);
+      }
+      out.push(node);
+    });
+
+    if (archived.length > 0) out.push(archivedSection(archived));
     if (tasks.length === 0 && !daemonError) out.push(el('div', 'list-empty', '暂无子代理'));
     return out;
   });
@@ -466,7 +491,6 @@ function menuItem(label: string, ico: string, onClick: () => void, danger = fals
 }
 
 function openMenu(t: TaskView, anchor: HTMLElement): void {
-  closeScopePop();
   closeModelPop();
   menuFor = t.task_id;
   const id = t.task_id;
@@ -723,7 +747,6 @@ function renderModelPop(): void {
 
 function openModelPop(task: TaskView, anchor: HTMLElement): void {
   closeMenu();
-  closeScopePop();
   if (modelPopFor === task.task_id) {
     closeModelPop();
     return;
@@ -1043,6 +1066,37 @@ async function syncToMaster(id: string): Promise<void> {
   toast('已同步。请回到主控对话告诉它继续', 'ok');
 }
 
+function confirmSync(id: string): void {
+  const card = el('div', 'dialog');
+  card.setAttribute('role', 'alertdialog');
+  card.setAttribute('aria-modal', 'true');
+  const badge = el('div', 'dialog-icon info');
+  badge.append(icon('sync'));
+  const body = el('div', 'dialog-body');
+  body.append(
+    el('div', 'dialog-title', '确认同步给主控？'),
+    el('p', '', '当前是通过插件菜单手动打开的，会把结论同步到左侧当前打开的对话窗口，确认同步吗？'),
+  );
+  const cancel = el('button', 'btn', '取消');
+  const ok = el('button', 'btn primary', '确认同步');
+  const actions = el('div', 'dialog-actions');
+  actions.append(cancel, ok);
+  card.append(badge, body, actions);
+  dialogEl.replaceChildren(card);
+  dialogEl.hidden = false;
+  const close = (): void => {
+    dialogEl.hidden = true;
+    dialogEl.replaceChildren();
+  };
+  dialogEl.onclick = (e) => e.target === dialogEl && close();
+  cancel.onclick = close;
+  ok.onclick = () => {
+    close();
+    void act(() => syncToMaster(id));
+  };
+  cancel.focus();
+}
+
 interface ComposerMode {
   canChat: boolean;
   placeholder: string;
@@ -1098,7 +1152,7 @@ function renderComposer(d: Detail): void {
     conflictEl.replaceChildren(el('span', 'conflict-dot'), el('span', 'ellipsis', `同目录还有 ${names}${siblings.length > 2 ? ` 等 ${siblings.length} 个` : ''}在跑，注意别互相覆盖文件`));
   }
 
-  paint(actionsEl, JSON.stringify([id, mode.action, mode.canChat, canSync, unsynced, replying, acting]), () => {
+  paint(actionsEl, JSON.stringify([id, panelMode, mode.action, mode.canChat, canSync, unsynced, replying, acting]), () => {
     const out: Node[] = [];
     if (canSync) {
       const sync = el('button', 'btn sync');
@@ -1106,7 +1160,7 @@ function renderComposer(d: Detail): void {
       sync.append(icon('sync'), el('span', '', '同步给主控'));
       if (unsynced > 0) sync.append(el('span', 'pill', `${unsynced} 轮`));
       sync.disabled = acting || replying;
-      sync.onclick = () => void act(() => syncToMaster(id));
+      sync.onclick = () => (panelMode === 'host_tree' ? confirmSync(id) : void act(() => syncToMaster(id)));
       out.push(sync);
     }
     if (mode.action) {
@@ -1121,8 +1175,11 @@ function renderComposer(d: Detail): void {
 }
 
 function autosize(): void {
+  inputEl.style.overflowY = 'hidden';
   inputEl.style.height = 'auto';
-  inputEl.style.height = `${Math.min(inputEl.scrollHeight, 168)}px`;
+  const h = inputEl.scrollHeight;
+  inputEl.style.height = `${Math.min(h, 168)}px`;
+  inputEl.style.overflowY = h > 168 ? 'auto' : 'hidden';
 }
 
 function send(): void {
@@ -1157,7 +1214,6 @@ const mainEl = el('main', 'main');
 const listEl = el('aside', 'list');
 const menuEl = el('div', 'menu');
 const modelPopEl = el('div', 'model-pop');
-const scopePopEl = el('div', 'scope-pop');
 const dialogEl = el('div', 'overlay');
 
 toastEl.hidden = true;
@@ -1166,14 +1222,13 @@ menuEl.hidden = true;
 menuEl.setAttribute('role', 'menu');
 modelPopEl.hidden = true;
 modelPopEl.setAttribute('role', 'dialog');
-scopePopEl.hidden = true;
-scopePopEl.setAttribute('role', 'menu');
 dialogEl.hidden = true;
 sendEl.title = '发送（Enter）';
 sendEl.setAttribute('aria-label', '发送');
 sendEl.append(icon('send'));
 inputEl.rows = 1;
 inputEl.maxLength = 20_000;
+inputEl.style.overflowY = 'hidden';
 inputEl.oninput = () => {
   if (inputEl.dataset.task) drafts.set(inputEl.dataset.task, inputEl.value);
   sendEl.disabled = inputEl.disabled || acting || inputEl.value.trim() === '';
@@ -1189,13 +1244,29 @@ boxEl.append(inputEl, actionsEl);
 composerEl.append(conflictEl, boxEl);
 mainEl.append(emptyEl, headerEl, alertsEl, timelineEl, toastEl, composerEl);
 document.getElementById('root')!.replaceChildren(mainEl, listEl);
-document.body.append(menuEl, modelPopEl, scopePopEl, dialogEl);
+document.body.append(menuEl, modelPopEl, dialogEl);
+
+function bindScrollFade(node: HTMLElement): void {
+  let fadeTimer: number | undefined;
+  node.addEventListener(
+    'scroll',
+    () => {
+      node.classList.add('scrolling');
+      window.clearTimeout(fadeTimer);
+      fadeTimer = window.setTimeout(() => node.classList.remove('scrolling'), 900);
+    },
+    { passive: true },
+  );
+}
+bindScrollFade(timelineEl);
+bindScrollFade(listEl);
+bindScrollFade(inputEl);
+bindScrollFade(modelPopEl);
 
 document.addEventListener('pointerdown', (e) => {
   const target = e.target as Element | null;
   if (menuFor !== null && !menuEl.contains(target) && !target?.closest('.kebab')) closeMenu();
   if (modelPopFor !== null && !modelPopEl.contains(target) && !target?.closest('.meta-model-btn')) closeModelPop();
-  if (scopePopOpen && !scopePopEl.contains(target) && !target?.closest('.scope-btn')) closeScopePop();
   if (wantComposerFocus && target && !boxEl.contains(target)) wantComposerFocus = false;
 });
 document.addEventListener('keydown', (e) => {
@@ -1204,11 +1275,10 @@ document.addEventListener('keydown', (e) => {
     dialogEl.hidden = true;
     dialogEl.replaceChildren();
   } else if (modelPopFor !== null) closeModelPop();
-  else if (scopePopOpen) closeScopePop();
   else closeMenu();
 });
-window.addEventListener('resize', () => (closeMenu(), closeModelPop(), closeScopePop()));
-listEl.addEventListener('scroll', () => (closeMenu(), closeScopePop()), { passive: true });
+window.addEventListener('resize', () => (closeMenu(), closeModelPop()));
+listEl.addEventListener('scroll', () => closeMenu(), { passive: true });
 
 function renderEmpty(): void {
   const key = JSON.stringify([daemonError, selected, ready]);
@@ -1254,14 +1324,14 @@ app.ontoolinput = (params) => preselect(params.arguments?.task_id);
 app.ontoolresult = (result) => {
   const data = result.structuredContent as { selected_task_id?: unknown; scope_id?: unknown } | undefined;
   const next = typeof data?.scope_id === 'string' ? data.scope_id : '';
-  boundScopeId = next;
   if (next !== scopeId) {
     scopeId = next;
     tasks = [];
     selected = null;
     detail = null;
+    lastAutoExpandedTask = null;
   }
-  scopeMode = scopeId ? 'conversation' : 'global';
+  panelMode = scopeId ? 'conversation' : 'host_tree';
   preselect(data?.selected_task_id);
   if (ready) void poll();
   else begin();
@@ -1271,12 +1341,12 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render();
-void connect().then(() => {
+void app.connect().then(() => {
   // 面板被内联在聊天里时给一个固定高度；在侧边栏里由宿主决定尺寸
   if (app.getHostContext()?.displayMode === 'inline') {
     document.documentElement.style.height = `${INLINE_HEIGHT_PX}px`;
-    void app.sendSizeChanged({ height: INLINE_HEIGHT_PX });
+    app.sendSizeChanged({ height: INLINE_HEIGHT_PX });
   }
-  // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉最近活跃对话
+  // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉宿主对话树
   timer = window.setTimeout(begin, SCOPE_WAIT_MS);
 });

@@ -91,6 +91,7 @@ export interface TaskRecord {
   masterHost?: string; // 派发它的主控（按 MCP clientInfo 识别：antigravity / claude / codex…）
   masterSessionId?: string;
   conversationId?: string; // 宿主原生对话 ID（用于确定性归组，不靠模型手动传 owner_token）
+  conversationTitle?: string; // 宿主对话可读标题（用于面板树状展示）
   /** 面板里还没同步给主控的私聊起点（全局事件号）；null / 缺省 = 没有。 */
   unsyncedHumanFromSeq?: number | null;
   unsyncedHumanTurns?: number;

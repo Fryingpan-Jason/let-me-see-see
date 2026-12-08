@@ -633,7 +633,7 @@
 - `infra/win-process.ts`：`openDirectoryInExplorer`（`%SystemRoot%\explorer.exe`，不经 shell）；由 `daemon/main.ts` 注入 `http-server`。
 
 ### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
-- `common.ts`（零外部依赖，含纯内联 SVG 品牌图标）、`card.ts`（极轻零依赖内联卡，内置 SEP-1865 JSON-RPC 客户端，< 20 KB）、`panel.ts`（右侧双列面板，单次往返快照 + 对话切换器）、`styles.css`；`scripts/build-mcp-app.mjs` 编出 `dist/mcp-app/{card,panel}.html`（仅 `panel.html` 内联 `@modelcontextprotocol/ext-apps/app-with-deps`）。
+- `common.ts`（零外部依赖，含共享 SEP-1865 JSON-RPC 2.0 `postMessage` 桥与纯内联 SVG 品牌图标）、`card.ts`（极轻零依赖内联卡，< 20 KB）、`panel.ts`（右侧双列面板，单次往返快照 + 单对话隔离 / 宿主两级对话树 + 同步二次确认，< 80 KB）、`styles.css`；`scripts/build-mcp-app.mjs` 编出 `dist/mcp-app/{card,panel}.html`（均不内联 `@modelcontextprotocol/ext-apps/app-with-deps`）。
 - 只用 `createElement` / `createElementNS` + `textContent`；只经 MCP `tools/call` 访问 AgentHub。
 - `plugin/`：可选的 Antigravity 插件清单。
 

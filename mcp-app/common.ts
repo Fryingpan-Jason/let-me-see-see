@@ -1,4 +1,4 @@
-// MCP Apps 前端公共部分：DOM 小工具、内联 SVG 图标与品牌图标、状态与模型文案、宿主主题适配。
+// MCP Apps 前端公共部分：零依赖 SEP-1865 JSON-RPC 桥、DOM 小工具、内联 SVG 图标与品牌图标、状态与模型文案、宿主主题适配。
 // 零外部依赖；只用 createElement / createElementNS + textContent 建界面；构建时与页面脚本拼进单文件 HTML（scripts/build-mcp-app.mjs）。
 
 export interface TaskView {
@@ -10,6 +10,7 @@ export interface TaskView {
   session_id: string | null;
   master_host?: string | null;
   conversation_id?: string | null;
+  conversation_title?: string | null;
   owner_group?: string;
   model: string | null;
   effort: string | null;
@@ -33,7 +34,49 @@ export interface TaskView {
 
 export interface HostThemeContext {
   theme?: string;
+  displayMode?: string;
   styles?: { variables?: Record<string, string | undefined> };
+  [key: string]: unknown;
+}
+
+export interface HostCapabilities {
+  message?: Record<string, unknown>;
+  updateModelContext?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ContentBlock {
+  type: 'text';
+  text: string;
+}
+
+export interface ToolInputParams {
+  arguments?: Record<string, unknown>;
+}
+
+export interface ToolResultParams {
+  isError?: boolean;
+  content?: Array<{ type?: string; text?: string }>;
+  structuredContent?: Record<string, unknown>;
+}
+
+export interface McpAppBridgeOptions {
+  name: string;
+  version: string;
+  autoResize?: boolean;
+}
+
+export interface McpAppBridge {
+  ontoolinput?: (params: ToolInputParams) => void;
+  ontoolresult?: (params: ToolResultParams) => void;
+  onhostcontextchanged?: (context: HostThemeContext | undefined) => void;
+  connect(): Promise<void>;
+  callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResultParams>;
+  sendMessage(params: { role: 'user'; content: ContentBlock[] }): Promise<{ isError?: boolean }>;
+  updateModelContext(params: { content?: ContentBlock[]; structuredContent?: Record<string, unknown> }): Promise<unknown>;
+  sendSizeChanged(params: { width?: number; height?: number }): void;
+  getHostCapabilities(): HostCapabilities | undefined;
+  getHostContext(): HostThemeContext | undefined;
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
@@ -57,6 +100,134 @@ export function applyThemeContext(context: HostThemeContext | undefined): void {
       if (typeof v === 'string') root.style.setProperty(k, v);
     }
   }
+}
+
+// ───────────── 零依赖 SEP-1865 JSON-RPC 2.0 通信桥（card 与 panel 共用） ─────────────
+
+const SEP_1865_PROTOCOL_VERSION = '2026-01-26';
+
+export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
+  let nextId = 1;
+  let initialized = false;
+  let hostCapabilities: HostCapabilities | undefined;
+  let hostContext: HostThemeContext | undefined;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  const post = (msg: Record<string, unknown>): void => {
+    window.parent?.postMessage(msg, '*');
+  };
+
+  const request = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      post({ jsonrpc: '2.0', id, method, params });
+    });
+
+  const notify = (method: string, params: Record<string, unknown> = {}): void => {
+    post({ jsonrpc: '2.0', method, params });
+  };
+
+  const startAutoResize = (): void => {
+    let scheduled = false;
+    let lastW = 0;
+    let lastH = 0;
+    const report = (): void => {
+      if (scheduled) return;
+      scheduled = true;
+      window.requestAnimationFrame(() => {
+        scheduled = false;
+        const rootEl = document.documentElement;
+        const prev = rootEl.style.height;
+        rootEl.style.height = 'max-content';
+        const h = Math.ceil(rootEl.getBoundingClientRect().height);
+        rootEl.style.height = prev;
+        const w = Math.ceil(window.innerWidth);
+        if (w !== lastW || h !== lastH) {
+          lastW = w;
+          lastH = h;
+          notify('ui/notifications/size-changed', { width: w, height: h });
+        }
+      });
+    };
+    report();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(report);
+      ro.observe(document.documentElement);
+      ro.observe(document.body);
+    }
+  };
+
+  const bridge: McpAppBridge = {
+    async connect(): Promise<void> {
+      const res = (await request('ui/initialize', {
+        appInfo: { name: opts.name, version: opts.version },
+        appCapabilities: {},
+        protocolVersion: SEP_1865_PROTOCOL_VERSION,
+      })) as { hostCapabilities?: HostCapabilities; hostContext?: HostThemeContext } | undefined;
+      hostCapabilities = res?.hostCapabilities;
+      hostContext = res?.hostContext;
+      applyThemeContext(hostContext);
+      notify('ui/notifications/initialized', {});
+      initialized = true;
+      if (opts.autoResize) startAutoResize();
+      bridge.onhostcontextchanged?.(hostContext);
+    },
+    callServerTool: async (params) => {
+      if (!initialized) throw new Error('界面尚未完成初始化');
+      return request<ToolResultParams>('tools/call', { name: params.name, arguments: params.arguments ?? {} });
+    },
+    sendMessage: async (params) => {
+      if (!initialized) throw new Error('界面尚未完成初始化');
+      return request<{ isError?: boolean }>('ui/message', params as unknown as Record<string, unknown>);
+    },
+    updateModelContext: async (params) => {
+      if (!initialized) throw new Error('界面尚未完成初始化');
+      return request('ui/update-model-context', params as unknown as Record<string, unknown>);
+    },
+    sendSizeChanged: (params) => notify('ui/notifications/size-changed', params as Record<string, unknown>),
+    getHostCapabilities: () => hostCapabilities,
+    getHostContext: () => hostContext,
+  };
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
+    const msg = event.data as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { message?: string } };
+    if (msg.id !== undefined && !msg.method) {
+      const slot = typeof msg.id === 'number' ? pending.get(msg.id) : undefined;
+      if (!slot) return;
+      pending.delete(msg.id as number);
+      if (msg.error) slot.reject(new Error(msg.error.message || 'RPC error'));
+      else slot.resolve(msg.result);
+      return;
+    }
+    if (!msg.method) return;
+    if (msg.id !== undefined) {
+      if (msg.method === 'ping' || msg.method === 'ui/resource-teardown') {
+        post({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }
+      return;
+    }
+    if (msg.method === 'ui/notifications/tool-input') {
+      bridge.ontoolinput?.((msg.params ?? {}) as ToolInputParams);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      bridge.ontoolresult?.((msg.params ?? {}) as ToolResultParams);
+    } else if (msg.method === 'ui/notifications/host-context-changed') {
+      const patch = (msg.params ?? {}) as HostThemeContext;
+      const nextStyles = patch.styles
+        ? {
+            ...hostContext?.styles,
+            ...patch.styles,
+            variables: { ...hostContext?.styles?.variables, ...patch.styles.variables },
+          }
+        : hostContext?.styles;
+      hostContext = { ...hostContext, ...patch, ...(nextStyles ? { styles: nextStyles } : {}) };
+      applyThemeContext(patch);
+      bridge.onhostcontextchanged?.(hostContext);
+    }
+  });
+
+  return bridge;
 }
 
 // ───────────── 图标（24×24 线性，currentColor 描边） ─────────────

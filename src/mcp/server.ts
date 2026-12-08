@@ -52,7 +52,7 @@ const MODEL_CHEATSHEET =
 
 export const TOOL_DESCRIPTIONS = {
   spawn:
-    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `conversation_id` (ALWAYS pass your host\'s native conversation ID, e.g. Antigravity\'s Conversation ID from `<user_information>`, so all tasks in this conversation deterministically share one `owner_token` and group together in the panel), `owner_token` (or pass your existing `owner_token` when `conversation_id` is unavailable), `name` (name by task intent such as `fix-login-bug`, NOT by model or harness name), `model`, `effort`, `fast`, `owner_label`. ' +
+    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `conversation_id` (ALWAYS pass your host\'s native conversation ID, e.g. Antigravity\'s Conversation ID from `<user_information>`, so all tasks in this conversation deterministically share one `owner_token` and group together in the panel), `conversation_title` (optional short readable title of the current conversation so the panel tree labels it clearly), `owner_token` (or pass your existing `owner_token` when `conversation_id` is unavailable), `name` (name by task intent such as `fix-login-bug`, NOT by model or harness name), `model`, `effort`, `fast`, `owner_label`. ' +
     'Omit `model` / `effort` unless the user asked for specific ones. `fast` defaults to `false` to avoid the 1.5x+ Codex priority (fast) usage surcharge; only set `true` when the user explicitly asks for fast. ' +
     'Cost & context discipline: start a fresh `spawn` with a concise handoff for each new independent work unit — especially when an older session has been idle > 55 minutes (prompt cache expired) — instead of continuously `reply`ing to a huge old session. ' +
     MODEL_CHEATSHEET +
@@ -79,7 +79,7 @@ export const TOOL_DESCRIPTIONS = {
 export const APP_TOOL_DESCRIPTIONS = {
   open_panel:
     'Open the AgentHub side panel, where the user watches subagents live, chats with them directly and syncs the result back to you. ' +
-    'Pass `conversation_id` (preferred when available, e.g. Antigravity\'s Conversation ID from `<user_information>`) or the `owner_token` from `spawn` so the panel binds to this conversation; optional `task_id` preselects one. Without either it defaults to the active conversation or all tasks and remains interactive. Does not change any task.',
+    'Pass `conversation_id` (preferred when available, e.g. Antigravity\'s Conversation ID from `<user_information>`) or the `owner_token` from `spawn` so the panel binds strictly to this conversation; optional `task_id` preselects one. Without either it opens a host-scoped conversation tree and remains interactive. Does not change any task.',
   app: 'AgentHub side panel internal action. Only the panel UI calls this.',
 } as const;
 
@@ -183,6 +183,26 @@ export function detectMasterHost(clientName: string | undefined): string | undef
   return ['antigravity', 'claude', 'codex'].find((host) => name.includes(host)) ?? name.slice(0, 64);
 }
 
+/** 宿主规范名 → 面板展示用可读名。 */
+export function formatHostName(host: string | undefined): string {
+  if (host === 'antigravity') return 'Antigravity';
+  if (host === 'claude') return 'Claude';
+  if (host === 'codex') return 'Codex';
+  return 'AgentHub';
+}
+
+/** 判断一条任务是否属于当前连接的 MCP 客户端宿主（严禁跨宿主串任务）。 */
+function belongsToHost(task: Json, currentHost: string | undefined): boolean {
+  if (!currentHost) return true;
+  const host = typeof task.master_host === 'string' ? task.master_host.trim().toLowerCase() : '';
+  if (host) return host === currentHost;
+  if (currentHost === 'antigravity') {
+    const label = typeof task.owner_label === 'string' ? task.owner_label.trim().toLowerCase() : '';
+    return label.startsWith('antigravity');
+  }
+  return false;
+}
+
 interface ScopeEntry {
   ownerToken: string;
   groupId: string;
@@ -190,10 +210,12 @@ interface ScopeEntry {
   conversationId?: string;
 }
 
-interface ScopeSummary {
-  id: string;
-  label: string;
+interface ConversationSummary {
+  group_id: string;
+  title: string;
+  conversation_id: string | null;
   count: number;
+  latest_at: string;
 }
 
 const ACTIVE_STATES = new Set(['starting', 'working', 'handing_off']);
@@ -221,19 +243,17 @@ function defaultSelectedTaskId(tasks: Json[]): string | null {
 }
 
 /**
- * 面板的对话作用域：iframe 只拿到不透明的 scope_id / grp_id，归属令牌只留在本进程内存里。
- * MCP 进程重启后旧 scope_id 失效（返回 expired）；同时跟踪最近活跃对话供手动打开面板直达。
+ * 面板的对话作用域：iframe 只拿到不透明的 scope_id，归属令牌只留在本进程内存里。
+ * MCP 进程重启后旧 scope_id 失效（返回 expired）。
  */
 function createScopes() {
   const entries = new Map<string, ScopeEntry>();
-  let activeId: string | null = null;
   return {
     bind(ownerToken: string, meta?: { label?: string; conversationId?: string }): string {
       for (const [id, entry] of entries) {
         if (entry.ownerToken === ownerToken) {
-          if (meta?.label?.trim()) entry.label = clip(meta.label, 32);
+          if (meta?.label?.trim()) entry.label = clip(meta.label, 48);
           if (meta?.conversationId?.trim()) entry.conversationId = meta.conversationId.trim();
-          activeId = id;
           return id;
         }
       }
@@ -241,82 +261,64 @@ function createScopes() {
       entries.set(id, {
         ownerToken,
         groupId: ownerGroupOf(ownerToken),
-        ...(meta?.label?.trim() ? { label: clip(meta.label, 32) } : {}),
+        ...(meta?.label?.trim() ? { label: clip(meta.label, 48) } : {}),
         ...(meta?.conversationId?.trim() ? { conversationId: meta.conversationId.trim() } : {}),
       });
       if (entries.size > MAX_PANEL_SCOPES) {
         const oldest = entries.keys().next().value!;
         entries.delete(oldest);
-        if (activeId === oldest) activeId = null;
       }
-      activeId = id;
       return id;
     },
     get: (scopeId: string): ScopeEntry | undefined => entries.get(scopeId),
     owner: (scopeId: string): string | undefined => entries.get(scopeId)?.ownerToken,
-    lastActive: (): string | null => (activeId && entries.has(activeId) ? activeId : null),
-    findByGroup(groupId: string): { id: string; entry: ScopeEntry } | undefined {
-      for (const [id, entry] of entries) if (entry.groupId === groupId) return { id, entry };
-      return undefined;
-    },
   };
 }
 
 type Scopes = ReturnType<typeof createScopes>;
 
-/** 基于 Daemon 任务列表构造对话切换下拉选项（绝不含 owner_token）。 */
-function buildScopeList(allTasks: Json[], scopes: Scopes, activeScopeId: string): ScopeSummary[] {
-  const byGroup = new Map<string, { tasks: Json[]; ownerLabel: string | null }>();
-  for (const t of allTasks) {
+/** 按宿主内任务的 owner_group 聚合成按最近活跃降序排列的父对话清单（绝不含 owner_token）。 */
+function buildConversations(tasks: Json[]): ConversationSummary[] {
+  const timeOf = (t: Json): string =>
+    typeof t.last_activity_at === 'string' && t.last_activity_at
+      ? t.last_activity_at
+      : typeof t.created_at === 'string'
+        ? t.created_at
+        : '';
+  const ordered = [...tasks].sort((a, b) => timeOf(b).localeCompare(timeOf(a)));
+  const byGroup = new Map<
+    string,
+    { group_id: string; convTitle: string | null; ownerLabel: string | null; convId: string | null; count: number; latest_at: string }
+  >();
+  for (const t of ordered) {
     const groupId = typeof t.owner_group === 'string' && t.owner_group ? t.owner_group : 'grp_unknown';
     let bucket = byGroup.get(groupId);
     if (!bucket) {
-      bucket = { tasks: [], ownerLabel: null };
+      bucket = { group_id: groupId, convTitle: null, ownerLabel: null, convId: null, count: 0, latest_at: '' };
       byGroup.set(groupId, bucket);
     }
-    bucket.tasks.push(t);
+    bucket.count += 1;
+    const at = timeOf(t);
+    if (at && (!bucket.latest_at || at > bucket.latest_at)) bucket.latest_at = at;
+    if (!bucket.convTitle && typeof t.conversation_title === 'string' && t.conversation_title.trim()) {
+      bucket.convTitle = clip(t.conversation_title, 48);
+    }
     if (!bucket.ownerLabel && typeof t.owner_label === 'string' && t.owner_label.trim()) {
-      bucket.ownerLabel = clip(t.owner_label, 28);
+      bucket.ownerLabel = clip(t.owner_label, 48);
+    }
+    if (!bucket.convId && typeof t.conversation_id === 'string' && t.conversation_id.trim()) {
+      bucket.convId = t.conversation_id.trim();
     }
   }
-
-  const lastActive = scopes.lastActive();
-  const out: ScopeSummary[] = [];
-  const seen = new Set<string>();
-
-  for (const [groupId, bucket] of byGroup) {
-    const bound = scopes.findByGroup(groupId);
-    const id = bound ? bound.id : groupId;
-    seen.add(id);
-    const newest = bucket.tasks[0];
-    const newestName = typeof newest?.name === 'string' && newest.name.trim() ? clip(newest.name, 22) : '';
-    const isCurrent = id === lastActive;
-    const label = bound?.entry.label || bucket.ownerLabel || (isCurrent ? '本对话' : newestName || '历史对话');
-    out.push({ id, label, count: bucket.tasks.length });
-  }
-
-  // 若当前绑定的对话还没有任务（刚开面板或任务全删），仍保留它的选项
-  const ensure = (id: string | null): void => {
-    if (!id || id === 'all' || seen.has(id)) return;
-    const entry = scopes.get(id);
-    if (!entry) return;
-    seen.add(id);
-    out.unshift({ id, label: entry.label || '本对话', count: 0 });
-  };
-  ensure(activeScopeId);
-  ensure(lastActive);
-
-  // 把当前对话排在最前面，方便一眼切回
-  if (lastActive) {
-    const idx = out.findIndex((s) => s.id === lastActive);
-    if (idx > 0) {
-      const [item] = out.splice(idx, 1);
-      out.unshift(item!);
-    }
-  }
-
-  out.push({ id: 'all', label: '全部子代理', count: allTasks.length });
-  return out;
+  return [...byGroup.values()]
+    .map((b) => ({
+      group_id: b.group_id,
+      title: b.convTitle || b.ownerLabel || (b.convId ? `对话 ${b.convId.slice(0, 8)}` : '未命名对话'),
+      conversation_id: b.convId,
+      count: b.count,
+      latest_at: b.latest_at,
+    }))
+    .sort((a, b) => b.latest_at.localeCompare(a.latest_at));
 }
 
 /** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
@@ -342,7 +344,11 @@ async function spawnCard(spawned: Json, args: Json): Promise<Json> {
 }
 
 /** 注册 MCP Apps 的资源与工具，全部默认禁用；返回的开关在 initialize 之后按能力打开。 */
-function registerAppSurface(server: McpServer, scopes: Scopes): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool } {
+function registerAppSurface(
+  server: McpServer,
+  scopes: Scopes,
+  getHost: () => string | undefined,
+): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool } {
   const items: Array<RegisteredTool | RegisteredResource> = [];
   let pendingSelectTaskId: string | null = null;
 
@@ -372,6 +378,7 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
       const convId = a.conversation_id?.trim() || undefined;
       const effectiveOwner = a.owner_token?.trim() || (convId ? deriveConversationOwnerToken(convId) : undefined);
       const scopeId = effectiveOwner ? scopes.bind(effectiveOwner, { conversationId: convId }) : null;
+      const currentHost = getHost();
       const r = await run(async () => {
         const wanted = a.task_id === undefined ? null : idOf(a.task_id);
         try {
@@ -379,8 +386,9 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
             'GET',
             `/api/tasks${query({ include_archived: 0, limit: PANEL_LIST_LIMIT, owner_token: effectiveOwner })}`,
           )) as { tasks: Json[] };
-          const selected = wanted !== null && list.tasks.some((x) => x.task_id === wanted) ? wanted : null;
-          return { selected_task_id: selected, tasks_count: list.tasks.length, note: '' };
+          const visible = effectiveOwner ? list.tasks : list.tasks.filter((t) => belongsToHost(t, currentHost));
+          const selected = wanted !== null && visible.some((x) => x.task_id === wanted) ? wanted : null;
+          return { selected_task_id: selected, tasks_count: visible.length, note: '' };
         } catch (err) {
           if (!(err instanceof DaemonNotRunning)) throw err;
           return { selected_task_id: wanted, tasks_count: 0, note: NOT_RUNNING_MESSAGE };
@@ -388,7 +396,7 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
       });
       if (r.isError) return r;
       const { note, ...data } = JSON.parse(r.content[0]!.text) as { note: string; selected_task_id: string | null; tasks_count: number };
-      const where = scopeId ? '已绑定到本对话' : '全部任务';
+      const where = scopeId ? '已绑定到本对话' : `${formatHostName(currentHost)} 对话树`;
       return appResult({ scope_id: scopeId, ...data }, note || `已打开 AgentHub 面板（${where}，当前 ${data.tasks_count} 个任务）。`);
     },
   );
@@ -400,19 +408,12 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
 
   /**
    * 核对任务归属：
-   * - 未传 scope_id 或 scope_id === 'all'：直接放行（手动点 + / Plugins 打开同样可交互）；
-   * - 传了 grp_...：核对任务属于该对话分组；
-   * - 传了 scope_...：核对绑定未过期且任务属于该 owner_token（防止跨对话误操作）。
+   * - 未传 scope_id：放行（手动点 + / Plugins 打开的宿主树模式同样可交互）；
+   * - 传了 scope_id：核对绑定未过期且任务严格属于该 owner_token（防止跨对话误操作）。
    */
   const authorize = async (a: ById): Promise<string> => {
     const id = idOf(a.task_id);
-    if (!a.scope_id || a.scope_id === 'all') return id;
-    if (a.scope_id.startsWith('grp_')) {
-      const res = (await callDaemon('GET', `/api/tasks${query({ task_id: id })}`)) as { tasks?: Json[] };
-      const task = res.tasks?.[0];
-      if (!task || task.owner_group !== a.scope_id) throw new Error(`任务 ${id} 不存在或不属于这个对话`);
-      return id;
-    }
+    if (!a.scope_id) return id;
     const owner = scopes.owner(a.scope_id);
     if (!owner) throw new Error(SCOPE_EXPIRED_MESSAGE);
     await callDaemon('GET', `/api/tasks${query({ task_id: id, owner_token: owner })}`);
@@ -428,46 +429,75 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
       (a) =>
         appRun(async () => {
           const reqScope = a.scope_id?.trim() || undefined;
-          if (reqScope && reqScope !== 'all' && !reqScope.startsWith('grp_') && !scopes.get(reqScope)) {
-            return { daemon_ok: true, scope: 'expired', error: SCOPE_EXPIRED_MESSAGE, tasks: [], scopes: [] };
+          const currentHost = getHost();
+          const hostName = formatHostName(currentHost);
+
+          if (reqScope) {
+            const entry = scopes.get(reqScope);
+            if (!entry) {
+              return { daemon_ok: true, mode: 'conversation', scope: 'expired', host_name: hostName, error: SCOPE_EXPIRED_MESSAGE, tasks: [] };
+            }
+            try {
+              const [list, health] = (await Promise.all([
+                callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_token: entry.ownerToken })}`),
+                callDaemon('GET', '/api/health'),
+              ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json];
+              const tasks = list.tasks ?? [];
+
+              let pendingSelect: string | null = null;
+              if (pendingSelectTaskId !== null && tasks.some((t) => t.task_id === pendingSelectTaskId)) {
+                pendingSelect = pendingSelectTaskId;
+                pendingSelectTaskId = null;
+              }
+
+              let targetId: string | null = null;
+              if (pendingSelect) {
+                targetId = pendingSelect;
+              } else if (a.selected_task_id !== undefined) {
+                const wanted = idOf(a.selected_task_id);
+                targetId = tasks.some((t) => t.task_id === wanted) ? wanted : defaultSelectedTaskId(tasks);
+              } else {
+                targetId = defaultSelectedTaskId(tasks);
+              }
+              const selectedDetail = targetId
+                ? await callDaemon('GET', `/api/tasks/${targetId}/panel-detail`).catch(() => null)
+                : null;
+
+              return {
+                daemon_ok: true,
+                mode: 'conversation',
+                scope: 'conversation',
+                host_name: hostName,
+                health,
+                tasks,
+                next_before: list.next_before ?? null,
+                latest_seq: list.latest_seq,
+                status_url: list.status_url,
+                selected_detail: selectedDetail,
+                ...(pendingSelect ? { pending_select_task_id: pendingSelect } : {}),
+              };
+            } catch (err) {
+              if (!(err instanceof DaemonNotRunning)) throw err;
+              return { daemon_ok: false, mode: 'conversation', scope: 'conversation', host_name: hostName, error: NOT_RUNNING_MESSAGE };
+            }
           }
-          let effectiveScopeId = reqScope ?? scopes.lastActive() ?? 'all';
-          const initialScopeKind = effectiveScopeId === 'all' ? 'global' : 'conversation';
+
           try {
             const [allList, health] = (await Promise.all([
               callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT })}`),
               callDaemon('GET', '/api/health'),
             ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json];
-            const allTasks = allList.tasks ?? [];
+            const tasks = (allList.tasks ?? []).filter((t) => belongsToHost(t, currentHost));
+            const conversations = buildConversations(tasks);
 
-            // 消费内联卡点击写下的待选中任务；若它在其他对话里，自动切到对应对话让面板直达
             let pendingSelect: string | null = null;
-            if (pendingSelectTaskId !== null) {
+            if (pendingSelectTaskId !== null && tasks.some((t) => t.task_id === pendingSelectTaskId)) {
               pendingSelect = pendingSelectTaskId;
               pendingSelectTaskId = null;
-              const hit = allTasks.find((t) => t.task_id === pendingSelect);
-              if (hit && effectiveScopeId !== 'all') {
-                const hitGroup = typeof hit.owner_group === 'string' ? hit.owner_group : null;
-                const curGroup = effectiveScopeId.startsWith('grp_') ? effectiveScopeId : scopes.get(effectiveScopeId)?.groupId ?? null;
-                if (hitGroup && hitGroup !== curGroup) {
-                  effectiveScopeId = scopes.findByGroup(hitGroup)?.id ?? hitGroup;
-                }
-              }
             }
 
-            const scopeKind = effectiveScopeId === 'all' ? 'global' : 'conversation';
-            const filterGroup =
-              effectiveScopeId === 'all'
-                ? null
-                : effectiveScopeId.startsWith('grp_')
-                  ? effectiveScopeId
-                  : scopes.get(effectiveScopeId)?.groupId ?? null;
-            const tasks = filterGroup ? allTasks.filter((t) => t.owner_group === filterGroup) : allTasks;
-            const scopeList = buildScopeList(allTasks, scopes, effectiveScopeId);
-
-            // 单次往返同时带回当前选中任务的完整详情，消除首屏二次 RPC
             let targetId: string | null = null;
-            if (pendingSelect && tasks.some((t) => t.task_id === pendingSelect)) {
+            if (pendingSelect) {
               targetId = pendingSelect;
             } else if (a.selected_task_id !== undefined) {
               const wanted = idOf(a.selected_task_id);
@@ -481,9 +511,10 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
 
             return {
               daemon_ok: true,
-              scope: scopeKind,
-              active_scope_id: effectiveScopeId,
-              scopes: scopeList,
+              mode: 'host_tree',
+              scope: 'global',
+              host_name: hostName,
+              conversations,
               health,
               tasks,
               next_before: allList.next_before ?? null,
@@ -494,7 +525,7 @@ function registerAppSurface(server: McpServer, scopes: Scopes): Array<Registered
             };
           } catch (err) {
             if (!(err instanceof DaemonNotRunning)) throw err;
-            return { daemon_ok: false, scope: initialScopeKind, error: NOT_RUNNING_MESSAGE };
+            return { daemon_ok: false, mode: 'host_tree', scope: 'global', host_name: hostName, error: NOT_RUNNING_MESSAGE };
           }
         }),
     ),
@@ -547,8 +578,9 @@ export function buildAgentHubServer(): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const scopes = createScopes();
   let ui = false;
+  const getHost = (): string | undefined => detectMasterHost(server.server.getClientVersion()?.name);
   const masterHost = (): Json => {
-    const host = detectMasterHost(server.server.getClientVersion()?.name);
+    const host = getHost();
     return host ? { master_host: host } : {};
   };
 
@@ -561,6 +593,7 @@ export function buildAgentHubServer(): McpServer {
         cwd: z.string().describe('Absolute working directory for the subagent'),
         prompt: z.string(),
         conversation_id: z.string().optional().describe('Host native conversation ID (e.g. Antigravity Conversation ID) for deterministic grouping'),
+        conversation_title: z.string().optional().describe('Short readable title of the current conversation for panel tree grouping'),
         owner_token: z.string().optional(),
         name: z.string().optional(),
         model: z.string().optional(),
@@ -575,7 +608,7 @@ export function buildAgentHubServer(): McpServer {
       if (r.isError) return r;
       const spawned = JSON.parse(r.content[0]!.text) as Json;
       if (typeof spawned.owner_token === 'string' && spawned.owner_token) {
-        scopes.bind(spawned.owner_token, { label: a.owner_label, conversationId: a.conversation_id?.trim() });
+        scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: a.conversation_id?.trim() });
       }
       if (!ui) return r;
       return { ...r, structuredContent: await spawnCard(spawned, a) };
@@ -685,7 +718,7 @@ export function buildAgentHubServer(): McpServer {
       ),
   );
 
-  const appSurface = registerAppSurface(server, scopes);
+  const appSurface = registerAppSurface(server, scopes, getHost);
   // 能力要到 initialize 才知道，而资源能力必须在连接前注册：所以先全部注册、默认禁用，这里再按客户端打开
   server.server.oninitialized = () => {
     const support = detectUiSupport(server.server.getClientCapabilities());
