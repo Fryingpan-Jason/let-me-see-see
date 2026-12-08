@@ -1,7 +1,64 @@
 // 右侧双列面板：左列是当前子代理的会话（标题 / 真实模型 / 对话流 / 唯一输入框），右列是本对话的全部子代理。
 // 所有后台调用排成一条队（在途最多 1 个 callServerTool）；DOM 分区按内容签名重画，输入框常驻不重建（焦点与草稿不丢）。
 
-import { ago, createApp, dot, el, harnessName, icon, modelInfo, stateText, taskName, type TaskView } from './common.js';
+import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps/app-with-deps';
+import { ICONS, brandIcon, dot, el, harnessName, icon, modelInfo, taskName, tone, type TaskView } from './common.js';
+
+Object.assign(ICONS, {
+  copy: ['M9 9h10v10H9z', 'M5 15V5h10'],
+  check: ['M5 12.5l4.5 4.5L19 7.5'],
+  more: ['M12 5.5h.01', 'M12 12h.01', 'M12 18.5h.01'],
+  chevron: ['M9.5 6l6 6-6 6'],
+  down: ['M6 9.5l6 6 6-6'],
+  send: ['M12 19V5', 'M6 11l6-6 6 6'],
+  stop: ['M8 8h8v8H8z'],
+  sync: ['M4 12a8 8 0 0 1 13.7-5.6L20 8.5', 'M20 4v4.5h-4.5', 'M20 12a8 8 0 0 1-13.7 5.6L4 15.5', 'M4 20v-4.5h4.5'],
+  archive: ['M4 5h16v4H4z', 'M5.5 9v10h13V9', 'M10 13h4'],
+  unarchive: ['M4 5h16v4H4z', 'M5.5 9v10h13V9', 'M12 17v-5', 'M9.5 14.5L12 12l2.5 2.5'],
+  trash: ['M4.5 7h15', 'M10 7V4.5h4V7', 'M6.5 7l1 12.5h9l1-12.5', 'M10.5 11v5', 'M13.5 11v5'],
+  file: ['M7 3.5h7l4 4v13H7z', 'M14 3.5v4h4'],
+  folder: ['M3.5 6.5h6l2 2h9v10h-17z'],
+  pause: ['M9 6v12', 'M15 6v12'],
+  play: ['M8 5.5l11 6.5-11 6.5z'],
+  retry: ['M4.5 12a7.5 7.5 0 1 0 2.2-5.3', 'M4.5 4.5v4h4'],
+  bolt: ['M13 3L5.5 13.5H12L11 21l7.5-10.5H12z'],
+  x: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
+  arrow: ['M5 12h13', 'M13 7l5 5-5 5'],
+});
+
+const STATE_TEXT: Record<string, string> = {
+  starting: '启动中',
+  working: '干活中',
+  handing_off: '交接中',
+  idle: '待命',
+  takeover: '终端接手中',
+  takeover_done: '待命',
+  detached: '已转原生终端',
+  paused_round_limit: '轮数用尽',
+  quota_exhausted: '额度用尽',
+  failed: '出错',
+};
+const stateText = (state: string): string => STATE_TEXT[state] ?? state;
+
+function ago(iso: string, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (!Number.isFinite(s)) return '';
+  if (s < 45) return '刚刚';
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟前`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} 小时前`;
+  if (s < 172_800) return '昨天';
+  return `${Math.floor(s / 86_400)} 天前`;
+}
+
+/** 列表行左侧品牌图标：运行中带蓝色呼吸角标，异常带红色角标，待命与私聊态保持安静无角标。 */
+function brandBadge(harness: string, state: string, stalled = false): HTMLElement {
+  const wrap = el('span', 'brand-wrap');
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.append(brandIcon(harness));
+  const kind = tone(state, stalled);
+  if (kind === 'busy' || kind === 'alert') wrap.append(el('span', `brand-badge ${kind}`));
+  return wrap;
+}
 
 interface Step {
   tool_name: string | null;
@@ -43,17 +100,26 @@ interface ModelOptions {
   current: { model: string | null; display_model: string | null; effort: string | null; fast: boolean };
   models: ModelOption[];
 }
+interface ScopeOption {
+  id: string;
+  label: string;
+  count: number;
+}
 interface Snapshot {
   daemon_ok: boolean;
   scope?: 'conversation' | 'global' | 'expired';
+  active_scope_id?: string;
+  scopes?: ScopeOption[];
   error?: string;
   tasks?: TaskView[];
+  selected_detail?: Detail | null;
+  pending_select_task_id?: string;
 }
 
 const POLL_ACTIVE_MS = 2000;
 const POLL_IDLE_MS = 5000;
 const POLL_HIDDEN_MS = 12_000;
-const SCOPE_WAIT_MS = 2500;
+const SCOPE_WAIT_MS = 80;
 const INLINE_HEIGHT_PX = 560;
 const LONG_PROMPT_CHARS = 400;
 const ACTIVE = ['starting', 'working', 'handing_off'];
@@ -66,10 +132,12 @@ let daemonError = '';
 let acting = false;
 let showArchived = false;
 let timer: number | undefined;
-/** 本面板绑定的对话（open_panel 返回）；空 = 全局只读总览。 */
+/** 本面板绑定的对话（open_panel 返回）与当前切换选中的对话；空 = 由服务端默认到最近活跃对话或全部。 */
+let boundScopeId = '';
 let scopeId = '';
 let scopeMode: 'conversation' | 'global' | 'expired' = 'global';
-/** open_panel 的结果到了（或等够了）才开始拉快照，免得先闪一下全部任务。 */
+let scopes: ScopeOption[] = [];
+/** open_panel 的结果到了（或短等 80ms 后）即拉首屏快照。 */
 let ready = false;
 let polling = false;
 let copiedFor = '';
@@ -80,9 +148,27 @@ const drafts = new Map<string, string>();
 const openState = new Map<string, boolean>();
 const signatures = new Map<Element, string>();
 
-const readonly = (): boolean => scopeMode !== 'conversation';
+function createPanelApp(onContext: () => void): { app: App; connect: () => Promise<void> } {
+  const instance = new App({ name: 'agenthub-panel', version: '0.1.0' }, {}, { autoResize: false });
+  const apply = (): void => {
+    const context = instance.getHostContext();
+    if (context?.theme) applyDocumentTheme(context.theme);
+    if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
+    onContext();
+  };
+  instance.onhostcontextchanged = apply;
+  return {
+    app: instance,
+    connect: async () => {
+      await instance.connect();
+      apply();
+    },
+  };
+}
 
-const { app, connect } = createApp('agenthub-panel', false);
+const { app, connect } = createPanelApp(() => render());
+
+const hostCanMessage = (): boolean => Boolean(app.getHostCapabilities()?.message);
 
 // ───────────── 后台调用（严格串行） ─────────────
 
@@ -90,7 +176,8 @@ let chain: Promise<unknown> = Promise.resolve();
 
 function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   const next = chain.then(async () => {
-    const r = await app.callServerTool({ name, arguments: scopeId ? { ...args, scope_id: scopeId } : args });
+    const attachScope = scopeId && (name === 'app_snapshot' || scopeId !== 'all');
+    const r = await app.callServerTool({ name, arguments: attachScope ? { ...args, scope_id: scopeId } : args });
     if (r.isError) {
       const first = r.content?.[0];
       throw new Error(first?.type === 'text' ? first.text : '操作失败');
@@ -102,15 +189,37 @@ function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
 }
 
 async function refresh(): Promise<void> {
-  const snap = await call<Snapshot>('app_snapshot');
+  const reqArgs: Record<string, unknown> = {};
+  if (selected) reqArgs.selected_task_id = selected;
+  const snap = await call<Snapshot>('app_snapshot', reqArgs);
   if (snap.scope) scopeMode = snap.scope;
-  daemonError = !snap.daemon_ok ? '连不上 AgentHub。请在独立终端运行 agenthub start。' : snap.scope === 'expired' ? (snap.error ?? '这个面板绑定的对话已失效。') : '';
+  if (Array.isArray(snap.scopes)) scopes = snap.scopes;
+  daemonError = !snap.daemon_ok
+    ? '连不上 AgentHub。请在独立终端运行 agenthub start。'
+    : snap.scope === 'expired'
+      ? (snap.error ?? '这个面板绑定的对话已失效。')
+      : '';
   if (daemonError) return render();
+
+  if (snap.active_scope_id && (!scopeId || snap.pending_select_task_id)) {
+    scopeId = snap.active_scope_id;
+  }
   tasks = snap.tasks ?? [];
-  if (!selected || !tasks.some((t) => t.task_id === selected)) selected = defaultSelection();
+  if (snap.pending_select_task_id && tasks.some((t) => t.task_id === snap.pending_select_task_id)) {
+    selected = snap.pending_select_task_id;
+  } else if (!selected || !tasks.some((t) => t.task_id === selected)) {
+    selected = snap.selected_detail?.task.task_id ?? defaultSelection();
+  }
+
   const id = selected;
-  const fresh = id ? await call<Detail>('app_task_detail', { task_id: id }) : null;
-  if (id === selected) detail = fresh; // 请求在路上时用户可能已经换了任务
+  if (!id) {
+    detail = null;
+  } else if (snap.selected_detail && snap.selected_detail.task.task_id === id) {
+    detail = snap.selected_detail;
+  } else {
+    const fresh = await call<Detail>('app_task_detail', { task_id: id });
+    if (id === selected) detail = fresh; // 请求在路上时用户可能已经换了任务
+  }
   render();
 }
 
@@ -135,6 +244,7 @@ async function act(fn: () => Promise<void>): Promise<void> {
   if (acting) return;
   acting = true;
   closeMenu();
+  closeScopePop();
   render();
   try {
     await fn();
@@ -160,15 +270,14 @@ function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
   toastTimer = window.setTimeout(() => (toastEl.hidden = true), kind === 'ok' ? 2400 : 6000);
 }
 
-// ───────────── 右列：会话清单 ─────────────
+// ───────────── 右列：会话清单与对话切换 ─────────────
 
-const GROUPS = ['需关注', '干活中', '等你同步', '待命'] as const;
+const GROUPS = ['需关注', '干活中', '待命'] as const;
 
 function groupOf(t: TaskView): string {
   if (t.archived) return '已归档';
   if (t.stalled_warning || ['failed', 'quota_exhausted', 'paused_round_limit'].includes(t.state)) return '需关注';
   if (ACTIVE.includes(t.state)) return '干活中';
-  if (['takeover', 'takeover_done', 'detached'].includes(t.state) || t.unsynced_human_turns > 0) return '等你同步';
   return '待命';
 }
 
@@ -191,30 +300,103 @@ function select(id: string): void {
   wantComposerFocus = false;
   closeMenu();
   closeModelPop();
+  closeScopePop();
   render();
   void poll();
+}
+
+let scopePopOpen = false;
+let scopePopAnchor: HTMLElement | null = null;
+
+function scopeDisplayLabel(opt: ScopeOption): string {
+  if (opt.id === 'all') return '全部子代理';
+  if (boundScopeId && opt.id === boundScopeId && (opt.label === '本对话' || opt.label === '当前对话')) return '本对话';
+  return opt.label;
+}
+
+function currentScopeTitle(): string {
+  const hit = scopes.find((s) => s.id === scopeId);
+  if (hit) return scopeDisplayLabel(hit);
+  return scopeMode === 'conversation' ? '本对话' : '全部子代理';
+}
+
+function closeScopePop(): void {
+  if (!scopePopOpen) return;
+  scopePopOpen = false;
+  scopePopAnchor?.classList.remove('open');
+  scopePopAnchor = null;
+  scopePopEl.hidden = true;
+  scopePopEl.replaceChildren();
+}
+
+function switchScope(nextId: string): void {
+  closeScopePop();
+  if (nextId === scopeId && !daemonError) return;
+  scopeId = nextId;
+  scopeMode = nextId === 'all' ? 'global' : 'conversation';
+  daemonError = '';
+  tasks = [];
+  selected = null;
+  detail = null;
+  render();
+  void poll();
+}
+
+function openScopePop(anchor: HTMLElement): void {
+  closeMenu();
+  closeModelPop();
+  if (scopePopOpen) {
+    closeScopePop();
+    return;
+  }
+  const options: ScopeOption[] = scopes.length > 0 ? scopes : [{ id: 'all', label: '全部子代理', count: tasks.length }];
+  scopePopOpen = true;
+  scopePopAnchor = anchor;
+  anchor.classList.add('open');
+  const items: Node[] = [];
+  for (const opt of options) {
+    const active = opt.id === (scopeId || 'all');
+    const b = el('button', active ? 'scope-item active' : 'scope-item');
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', String(active));
+    const left = el('span', 'scope-item-label ellipsis', scopeDisplayLabel(opt));
+    const right = el('span', 'scope-item-meta');
+    right.append(el('span', 'list-count', String(opt.count)));
+    if (active) right.append(icon('check'));
+    b.append(left, right);
+    b.onclick = (e) => {
+      e.stopPropagation();
+      switchScope(opt.id);
+    };
+    items.push(b);
+  }
+  scopePopEl.replaceChildren(...items);
+  scopePopEl.hidden = false;
+  const a = anchor.getBoundingClientRect();
+  const m = scopePopEl.getBoundingClientRect();
+  const left = Math.max(8, Math.min(a.left, window.innerWidth - m.width - 8));
+  const below = a.bottom + 4 + m.height <= window.innerHeight - 8;
+  scopePopEl.style.left = `${left}px`;
+  scopePopEl.style.top = `${below ? a.bottom + 4 : Math.max(8, a.top - m.height - 4)}px`;
 }
 
 function rowNode(t: TaskView): HTMLElement {
   const row = el('div', t.task_id === selected ? 'row selected' : 'row');
   row.tabIndex = 0;
   row.setAttribute('role', 'button');
-  row.title = `${taskName(t)}\n${stateText(t.state)} · ${t.cwd}`;
-  row.append(dot(t.state, t.stalled_warning), el('span', 'row-name ellipsis', taskName(t)));
-  if (t.unsynced_human_turns > 0) row.append(el('span', 'pill', String(t.unsynced_human_turns)));
+  row.title = `${taskName(t)}\n${harnessName(t.harness)} · ${stateText(t.state)} · ${t.cwd}`;
+  row.append(brandBadge(t.harness, t.state, t.stalled_warning), el('span', 'row-name ellipsis', taskName(t)));
   row.append(el('span', 'row-time', ago(t.last_activity_at)));
-  if (!readonly()) {
-    const more = el('button', 'kebab');
-    more.title = '更多操作';
-    more.setAttribute('aria-label', `「${taskName(t)}」的更多操作`);
-    more.append(icon('more'));
-    more.onclick = (e) => {
-      e.stopPropagation();
-      if (menuFor === t.task_id) closeMenu();
-      else openMenu(t, more);
-    };
-    row.append(more);
-  }
+  const more = el('button', 'kebab');
+  more.title = '更多操作';
+  more.setAttribute('aria-label', `「${taskName(t)}」的更多操作`);
+  more.append(icon('more'));
+  more.onclick = (e) => {
+    e.stopPropagation();
+    if (menuFor === t.task_id) closeMenu();
+    else openMenu(t, more);
+  };
+  row.append(more);
   row.onclick = () => select(t.task_id);
   row.onkeydown = (e) => {
     if (e.target !== row || (e.key !== 'Enter' && e.key !== ' ')) return;
@@ -227,13 +409,25 @@ function rowNode(t: TaskView): HTMLElement {
 function renderList(): void {
   const live = GROUPS.map((g) => ({ g, items: tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
   const archived = tasks.filter((t) => t.archived);
-  const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.state, t.stalled_warning, t.unsynced_human_turns, ago(t.last_activity_at)];
-  const key = JSON.stringify([selected, showArchived, readonly(), live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+  const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.harness, t.state, t.stalled_warning, ago(t.last_activity_at)];
+  const scopeSig = scopes.map((s) => [s.id, s.label, s.count]);
+  const key = JSON.stringify([selected, showArchived, scopeId, boundScopeId, scopeMode, scopePopOpen, scopeSig, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
   paint(listEl, key, () => {
     const out: Node[] = [];
     const top = el('div', 'list-head');
-    top.append(el('span', '', readonly() ? '全部子代理' : '本对话的子代理'));
-    if (tasks.length) top.append(el('span', 'list-count', String(tasks.length - archived.length)));
+    const switcher = el('button', scopePopOpen ? 'scope-btn open' : 'scope-btn');
+    switcher.title = '切换对话分组';
+    switcher.setAttribute('aria-haspopup', 'menu');
+    switcher.setAttribute('aria-expanded', String(scopePopOpen));
+    switcher.append(el('span', 'ellipsis', currentScopeTitle()));
+    if (tasks.length) switcher.append(el('span', 'list-count', String(tasks.length - archived.length)));
+    switcher.append(icon('down', 'chev-down'));
+    switcher.onclick = (e) => {
+      e.stopPropagation();
+      openScopePop(switcher);
+    };
+    if (scopePopOpen) scopePopAnchor = switcher;
+    top.append(switcher);
     out.push(top);
     for (const { g, items } of live) {
       const group = el('div', 'group');
@@ -272,6 +466,8 @@ function menuItem(label: string, ico: string, onClick: () => void, danger = fals
 }
 
 function openMenu(t: TaskView, anchor: HTMLElement): void {
+  closeScopePop();
+  closeModelPop();
   menuFor = t.task_id;
   const id = t.task_id;
   menuEl.replaceChildren(
@@ -527,6 +723,7 @@ function renderModelPop(): void {
 
 function openModelPop(task: TaskView, anchor: HTMLElement): void {
   closeMenu();
+  closeScopePop();
   if (modelPopFor === task.task_id) {
     closeModelPop();
     return;
@@ -552,7 +749,7 @@ function openModelPop(task: TaskView, anchor: HTMLElement): void {
 
 function renderHeader(task: TaskView): void {
   const info = modelInfo(task);
-  const canSwitch = !readonly() && !ACTIVE.includes(task.state) && task.state !== 'takeover';
+  const canSwitch = !ACTIVE.includes(task.state) && task.state !== 'takeover';
   const popOpen = modelPopFor === task.task_id;
   paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, info, canSwitch, popOpen, copiedFor === task.session_id]), () => {
     const h = el('h1', 'title', taskName(task));
@@ -605,13 +802,13 @@ function renderHeader(task: TaskView): void {
 function renderAlerts(task: TaskView): void {
   const id = task.task_id;
   const siblings = siblingsRunning(task);
-  const key = JSON.stringify([id, task.state, task.last_error, task.stalled_warning, task.possible_conflicts, siblings.length, acting, readonly()]);
+  const key = JSON.stringify([id, task.state, task.last_error, task.stalled_warning, task.possible_conflicts, siblings.length, acting]);
   paint(alertsEl, key, () => {
     const items: Node[] = [];
     const add = (kind: 'warn' | 'danger', ico: string, text: string, action?: HTMLButtonElement): void => {
       const bar = el('div', `alert ${kind}`);
       bar.append(icon(ico), el('span', 'alert-text', text));
-      if (action && !readonly()) bar.append(action);
+      if (action) bar.append(action);
       items.push(bar);
     };
     if (task.state === 'paused_round_limit') {
@@ -872,7 +1069,7 @@ function renderComposer(d: Detail): void {
   const id = task.task_id;
   const mode = composerMode(task);
   const unsynced = d.unsynced_human_turns ?? task.unsynced_human_turns ?? 0;
-  const canSync = unsynced > 0 || task.state === 'takeover_done';
+  const canSync = hostCanMessage() && (unsynced > 0 || task.state === 'takeover_done');
   const replying = task.state === 'working' && task.takeover_channel === 'panel';
 
   if (inputEl.dataset.task !== id) {
@@ -931,7 +1128,7 @@ function autosize(): void {
 function send(): void {
   const id = inputEl.dataset.task;
   const message = inputEl.value.trim();
-  if (!id || !message || inputEl.disabled || acting || readonly()) return;
+  if (!id || !message || inputEl.disabled || acting) return;
   wantComposerFocus = true;
   void act(async () => {
     await call('app_human_turn', { task_id: id, message });
@@ -955,12 +1152,12 @@ const actionsEl = el('div', 'composer-actions');
 const sendEl = el('button', 'send');
 const boxEl = el('div', 'composer-box');
 const composerEl = el('div', 'composer');
-const readonlyEl = el('div', 'readonly');
 const emptyEl = el('div', 'empty');
 const mainEl = el('main', 'main');
 const listEl = el('aside', 'list');
 const menuEl = el('div', 'menu');
 const modelPopEl = el('div', 'model-pop');
+const scopePopEl = el('div', 'scope-pop');
 const dialogEl = el('div', 'overlay');
 
 toastEl.hidden = true;
@@ -969,6 +1166,8 @@ menuEl.hidden = true;
 menuEl.setAttribute('role', 'menu');
 modelPopEl.hidden = true;
 modelPopEl.setAttribute('role', 'dialog');
+scopePopEl.hidden = true;
+scopePopEl.setAttribute('role', 'menu');
 dialogEl.hidden = true;
 sendEl.title = '发送（Enter）';
 sendEl.setAttribute('aria-label', '发送');
@@ -988,15 +1187,15 @@ inputEl.onkeydown = (e) => {
 sendEl.onclick = send;
 boxEl.append(inputEl, actionsEl);
 composerEl.append(conflictEl, boxEl);
-readonlyEl.append(icon('eye'), el('span', '', '全局只读总览 · 到对应对话的 AgentHub 面板里才能聊天与操作'));
-mainEl.append(emptyEl, headerEl, alertsEl, timelineEl, toastEl, composerEl, readonlyEl);
+mainEl.append(emptyEl, headerEl, alertsEl, timelineEl, toastEl, composerEl);
 document.getElementById('root')!.replaceChildren(mainEl, listEl);
-document.body.append(menuEl, modelPopEl, dialogEl);
+document.body.append(menuEl, modelPopEl, scopePopEl, dialogEl);
 
 document.addEventListener('pointerdown', (e) => {
   const target = e.target as Element | null;
   if (menuFor !== null && !menuEl.contains(target) && !target?.closest('.kebab')) closeMenu();
   if (modelPopFor !== null && !modelPopEl.contains(target) && !target?.closest('.meta-model-btn')) closeModelPop();
+  if (scopePopOpen && !scopePopEl.contains(target) && !target?.closest('.scope-btn')) closeScopePop();
   if (wantComposerFocus && target && !boxEl.contains(target)) wantComposerFocus = false;
 });
 document.addEventListener('keydown', (e) => {
@@ -1005,10 +1204,11 @@ document.addEventListener('keydown', (e) => {
     dialogEl.hidden = true;
     dialogEl.replaceChildren();
   } else if (modelPopFor !== null) closeModelPop();
+  else if (scopePopOpen) closeScopePop();
   else closeMenu();
 });
-window.addEventListener('resize', () => (closeMenu(), closeModelPop()));
-listEl.addEventListener('scroll', closeMenu, { passive: true });
+window.addEventListener('resize', () => (closeMenu(), closeModelPop(), closeScopePop()));
+listEl.addEventListener('scroll', () => (closeMenu(), closeScopePop()), { passive: true });
 
 function renderEmpty(): void {
   const key = JSON.stringify([daemonError, selected, ready]);
@@ -1022,14 +1222,12 @@ function renderEmpty(): void {
 }
 
 function render(): void {
-  document.body.classList.toggle('is-readonly', readonly());
   renderList();
   const d = detail && detail.task.task_id === selected && !daemonError ? detail : null;
   emptyEl.hidden = d !== null;
   if (!d) renderEmpty();
   headerEl.hidden = timelineEl.hidden = d === null;
-  composerEl.hidden = d === null || readonly();
-  readonlyEl.hidden = d === null || !readonly();
+  composerEl.hidden = d === null;
   if (!d) {
     alertsEl.hidden = true;
     return;
@@ -1037,7 +1235,7 @@ function render(): void {
   renderHeader(d.task);
   renderAlerts(d.task);
   renderTimeline(d);
-  if (!readonly()) renderComposer(d);
+  renderComposer(d);
 }
 
 function preselect(value: unknown): void {
@@ -1056,6 +1254,7 @@ app.ontoolinput = (params) => preselect(params.arguments?.task_id);
 app.ontoolresult = (result) => {
   const data = result.structuredContent as { selected_task_id?: unknown; scope_id?: unknown } | undefined;
   const next = typeof data?.scope_id === 'string' ? data.scope_id : '';
+  boundScopeId = next;
   if (next !== scopeId) {
     scopeId = next;
     tasks = [];
@@ -1078,6 +1277,6 @@ void connect().then(() => {
     document.documentElement.style.height = `${INLINE_HEIGHT_PX}px`;
     void app.sendSizeChanged({ height: INLINE_HEIGHT_PX });
   }
-  // 正常情况下 open_panel 的结果会先到（带 scope_id）；宿主没转发结果时兜底按全局只读打开
+  // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉最近活跃对话
   timer = window.setTimeout(begin, SCOPE_WAIT_MS);
 });

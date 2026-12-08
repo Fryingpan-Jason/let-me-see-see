@@ -35,6 +35,7 @@ import type { ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
 import { launchAttachTerminal, resolveInstallLayout } from '../infra/win-process.js';
+import { deriveConversationOwnerToken } from '../infra/security.js';
 import {
   extractLatestAssistantText,
   type AdapterCallbacks,
@@ -122,6 +123,7 @@ export interface SpawnInput {
   fast?: boolean;
   masterHost?: string;
   masterSessionId?: string;
+  conversationId?: string;
 }
 
 export interface UnsyncedHumanChat {
@@ -251,7 +253,14 @@ export class TaskManager {
     const harness = parseHarness(input.harness);
     const cwd = parseCwd(input.cwd);
     const prompt = parseNonEmpty(input.prompt, 'prompt');
-    const ownerToken = input.ownerToken === undefined ? newOwnerToken() : parseOwnerToken(input.ownerToken);
+    const rawConversationId = input.conversationId?.trim();
+    const conversationId = rawConversationId ? truncateText(rawConversationId, MAX_OWNER_TOKEN_CHARS).text : undefined;
+    const ownerToken =
+      input.ownerToken !== undefined
+        ? parseOwnerToken(input.ownerToken)
+        : rawConversationId
+          ? deriveConversationOwnerToken(rawConversationId)
+          : newOwnerToken();
     let adapter: HarnessAdapter;
     try {
       adapter = this.getAdapter(harness);
@@ -273,6 +282,7 @@ export class TaskManager {
       fast: input.fast === true,
       ...(input.masterHost?.trim() ? { masterHost: truncateText(input.masterHost.trim(), MAX_NAME_CHARS).text } : {}),
       ...(input.masterSessionId?.trim() ? { masterSessionId: truncateText(input.masterSessionId.trim(), MAX_OWNER_TOKEN_CHARS).text } : {}),
+      ...(conversationId ? { conversationId } : {}),
       sessionId: null,
       ownerToken,
       ...(input.ownerLabel ? { ownerLabel: truncateText(input.ownerLabel.trim(), MAX_NAME_CHARS).text } : {}),

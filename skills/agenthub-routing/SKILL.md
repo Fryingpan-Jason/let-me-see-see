@@ -7,14 +7,16 @@ description: 用 AgentHub 的 MCP 工具（spawn / wait / reply / status / cance
 
 AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
 
-如果工具列表里有 `open_panel`（宿主支持界面时才有），首次 `spawn` 后调一次 `open_panel({ owner_token, task_id })`：带上 `owner_token`，面板才只显示本对话的子代理、才能把结果同步回来。没有这个工具就不用管。
+如果工具列表里有 `open_panel`（宿主支持界面时才有），首次 `spawn` 后调一次 `open_panel({ conversation_id, task_id })`（优先传宿主原生 `conversation_id`，没有时传 `owner_token`），让侧边面板绑定到本对话并自动选中该子代理。没有这个工具就不用管。
 
 ## 1. 什么时候委派给另一家
 
 - **值得委派**：任务能独立描述清楚、有明确产出（改好某模块、跑通某测试、写一份调研），且另一家更擅长或你想并行推进。
 - **适合并行**：两件互不依赖的事，分给两个子代理同时做，你用 `wait` 收结果。
 - **不要委派**：一两步就能做完的小事；需要和用户来回确认的事；你需要立刻拿结果才能继续的那一步（等子代理反而更慢）。
-- 派发时 `prompt` 写清目标、边界和“完成长什么样”；同一对话里多个任务传同一个 `owner_token`，这样一次 `wait` 就能收齐。
+- 派发时 `prompt` 写清目标、边界和“完成长什么样”；**始终传入宿主的原生 `conversation_id`**（如 Antigravity `<user_information>` 中的 Conversation ID），同一对话里的多次 `spawn` 与 `open_panel` 会确定性归入同一分组并共享 `owner_token`（无 `conversation_id` 时沿用已有 `owner_token`），一次 `wait` 就能收齐。
+- **按任务意图起名**：`name` 写清楚要干什么（如 `fix-login-bug`、`audit-auth-flow`），**不要**按模型或 Harness 名字起名（如 `codex-1`、`claude-review`）。
+- **省钱与上下文纪律**：新的独立工作单元优先带着简明交接摘要重新 `spawn` 一个干净子代理——尤其是旧会话已经空闲超过 **55 分钟**（prompt cache 已失效）时——不要反复 `reply` 一个上下文已经很庞大的老会话。
 - 子代理只被授权在 `cwd` 内读写与跑常规本地命令；提交、推送、安装、发布、付费等动作它会停下来回报你，由你转告用户决定。
 
 ## 2. 并行改代码：worktree 由你决定，失败就停

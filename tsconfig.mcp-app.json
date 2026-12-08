@@ -9,6 +9,7 @@
     "noUncheckedIndexedAccess": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
+    "removeComments": true,
     "rootDir": "mcp-app",
     "outDir": "dist/mcp-app/js"
   },

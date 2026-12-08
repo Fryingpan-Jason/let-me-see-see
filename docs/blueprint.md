@@ -495,7 +495,7 @@
 
 ### 20. `src/core/task-manager.ts`
 - **大白话**：大管家——把任务卡片、状态机、定时器和三家适配器串在一起；坚持“锁内不干等、旧代际回调和旧定时器直接扔、唯一触发点弹终端”。
-- **允许导入**：`../shared/*`、`../infra/win-process.js`、`../store/*`、`../adapters/adapter.js`、`../adapters/index.js`、`./state-machine.js`、`./conflict-tracker.js`、`./panel-timeline.js`（**绝不导入 `ws`！**）。
+- **允许导入**：`../shared/*`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../adapters/adapter.js`、`../adapters/index.js`、`./state-machine.js`、`./conflict-tracker.js`、`./panel-timeline.js`（**绝不导入 `ws`！**）。
 - **关键结构与非阻塞锁伪代码**：
   ```ts
   interface TaskRuntime {
@@ -603,7 +603,7 @@
 
 ### 23. `src/mcp/server.ts`
 - **大白话**：插在三大主控上的 7 工具插座（宿主支持界面时再加面板工具）——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。
-- **允许导入**：`node:fs/promises`（只读 `dist/mcp-app/*.html`）、`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
+- **允许导入**：`node:fs/promises`（只读 `dist/mcp-app/*.html`）、`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`、`../infra/security.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
 - **关键细节**：完整写入 `design.md` §7.1 的 7 个工具面向模型描述文案；入参 `task_id` 经 `normalizeTaskId` 同时兼容 `"#1"` 与 `"1"`。界面工具与资源在连接前全部注册并禁用，`oninitialized` 按客户端能力打开（design §6.4）。
 
 ### 24. `src/cli/index.ts`
@@ -633,8 +633,8 @@
 - `infra/win-process.ts`：`openDirectoryInExplorer`（`%SystemRoot%\explorer.exe`，不经 shell）；由 `daemon/main.ts` 注入 `http-server`。
 
 ### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
-- `common.ts`、`card.ts`（内联卡）、`panel.ts`（右侧双列面板）、`styles.css`；`scripts/build-mcp-app.mjs` 连同 `@modelcontextprotocol/ext-apps/app-with-deps` 拼成 `dist/mcp-app/{card,panel}.html`。
-- 只用 `createElement` + `textContent`；只经 `callServerTool` 访问 AgentHub。
+- `common.ts`（零外部依赖，含纯内联 SVG 品牌图标）、`card.ts`（极轻零依赖内联卡，内置 SEP-1865 JSON-RPC 客户端，< 20 KB）、`panel.ts`（右侧双列面板，单次往返快照 + 对话切换器）、`styles.css`；`scripts/build-mcp-app.mjs` 编出 `dist/mcp-app/{card,panel}.html`（仅 `panel.html` 内联 `@modelcontextprotocol/ext-apps/app-with-deps`）。
+- 只用 `createElement` / `createElementNS` + `textContent`；只经 MCP `tools/call` 访问 AgentHub。
 - `plugin/`：可选的 Antigravity 插件清单。
 
 ### 原生程序 `native/agenthub-tray.c`

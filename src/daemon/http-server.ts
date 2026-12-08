@@ -17,7 +17,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { ValidationError, normalizeTaskId } from '../shared/paths.js';
 import { formatDisplayModel } from '../shared/model-catalog.js';
-import type { LocalAuthGuard } from '../infra/security.js';
+import { ownerGroupOf, type LocalAuthGuard } from '../infra/security.js';
 import { ConfigError, type ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import { RegistryError, type RegistryStore } from '../store/registry-store.js';
@@ -212,6 +212,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
           ...optStr(b, 'profile', 'profile'),
           ...optStr(b, 'master_host', 'masterHost'),
           ...optStr(b, 'master_session_id', 'masterSessionId'),
+          ...optStr(b, 'conversation_id', 'conversationId'),
           fast: optBool(b, 'fast') === true,
         });
         maybeAutoOpenUi();
@@ -749,7 +750,7 @@ function currentModelView(c: ModelOptions['current']): Record<string, unknown> {
   return { model: c.model, display_model: c.displayModel, effort: c.effort, fast: c.fast };
 }
 
-export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
+export function taskView(t: TaskRecord | Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
   return {
     task_id: t.id,
     display_id: `#${t.id}`,
@@ -765,6 +766,8 @@ export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unkn
     resolved_effort: t.resolvedEffort ?? null,
     resolved_fast: t.resolvedFast ?? null,
     master_host: t.masterHost ?? null,
+    conversation_id: t.conversationId ?? null,
+    ...('ownerToken' in t && typeof t.ownerToken === 'string' ? { owner_group: ownerGroupOf(t.ownerToken) } : {}),
     unsynced_human_turns: t.unsyncedHumanTurns ?? 0,
     state: t.state,
     session_id: t.sessionId,

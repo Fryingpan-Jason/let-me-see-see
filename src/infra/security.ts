@@ -52,3 +52,15 @@ function safeEqual(a: string, b: string): boolean {
   const hb = createHash('sha256').update(b, 'utf8').digest();
   return timingSafeEqual(ha, hb);
 }
+
+/** 从宿主原生 conversation_id 确定性推导出稳定归属令牌，让同一对话里的多次 spawn 与 open_panel 自动归为一组。 */
+export function deriveConversationOwnerToken(conversationId: string): string {
+  const digest = createHash('sha256').update(conversationId.trim(), 'utf8').digest('hex').slice(0, 24);
+  return `own_conv_${digest}`;
+}
+
+/** 对 owner_token 做单向摘要，得到可安全暴露给界面的对话分组 ID（不可逆，绝不泄露原令牌）。 */
+export function ownerGroupOf(ownerToken: string): string {
+  const digest = createHash('sha256').update(ownerToken, 'utf8').digest('hex').slice(0, 16);
+  return `grp_${digest}`;
+}

@@ -1,11 +1,13 @@
-// MCP Apps 条件暴露：按 initialize 能力降级、界面工具与资源、经真实 HTTP 的面板全链路、归属令牌零泄露。
+// MCP Apps 条件暴露：按 initialize 能力降级、界面工具与资源、conversation_id 确定性归组、
+// 极轻 card.html、单次往返 app_snapshot、手动打开无只读死胡同、卡片定位 app_select_task、归属令牌零泄露。
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { GLOBAL_READONLY_MESSAGE, NOT_RUNNING_MESSAGE, SCOPE_EXPIRED_MESSAGE, detectMasterHost } from '../../src/mcp/server.js';
+import { NOT_RUNNING_MESSAGE, SCOPE_EXPIRED_MESSAGE, detectMasterHost } from '../../src/mcp/server.js';
+import { deriveConversationOwnerToken } from '../../src/infra/security.js';
 import { REPO_ROOT, makeDataDir } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
 
@@ -15,6 +17,7 @@ const APP_TOOLS = [
   'app_model_options',
   'app_open_folder',
   'app_recycle_idle',
+  'app_select_task',
   'app_set_model',
   'app_abort',
   'app_archive',
@@ -54,7 +57,7 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
     for (const tool of tools) assert.equal(tool._meta, undefined, tool.name);
     assert.deepEqual((await client.listResources()).resources, []);
     await assert.rejects(client.readResource({ uri: 'ui://agenthub/panel.html' }));
-    for (const name of ['open_panel', 'app_snapshot', 'app_sync_to_master', 'app_delete']) {
+    for (const name of ['open_panel', 'app_snapshot', 'app_select_task', 'app_sync_to_master', 'app_delete']) {
       const r = await client.callTool({ name, arguments: { task_id: '1' } }).catch(() => ({ isError: true }));
       assert.equal(r.isError, true, name);
     }
@@ -64,7 +67,7 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
   }
 });
 
-test('Antigravity 界面客户端：spawn 带卡片、open_panel 带 aux_pane + global、app_* 仅界面可见；资源是自包含单文件', async (t) => {
+test('Antigravity 界面客户端：spawn 带超轻卡片（< 20KB）、open_panel 带 aux_pane + global、app_* 仅界面可见；零 innerHTML / eval / 外链', async (t) => {
   const client = await connect(t, await makeDataDir(t), AGY);
   const tools = (await client.listTools()).tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, ...APP_TOOLS, 'open_panel'].sort());
@@ -83,7 +86,16 @@ test('Antigravity 界面客户端：spawn 带卡片、open_panel 带 aux_pane + 
     const c = (await client.readResource({ uri })).contents[0] as { mimeType?: string; text: string; _meta?: unknown };
     assert.equal(c.mimeType, 'text/html;profile=mcp-app');
     assert.deepEqual(c._meta, { ui: { prefersBorder: false } });
-    assert.ok(Buffer.byteLength(c.text) < 1024 * 1024, uri);
+    const bytes = Buffer.byteLength(c.text);
+    assert.ok(bytes < 1024 * 1024, uri);
+    if (uri === 'ui://agenthub/card.html') {
+      assert.ok(bytes < 20_000, `card.html 体积必须 < 20_000 字节，实际 ${bytes}`);
+      assert.match(c.text, /ui\/initialize/, 'card.html 内置 SEP-1865 握手');
+      assert.match(c.text, /app_select_task/, 'card.html 支持点击通知面板定位');
+    } else {
+      assert.doesNotMatch(c.text, /等你同步/, '右列不再有等你同步焦虑分组');
+      assert.doesNotMatch(c.text, /全局只读总览/, '移除全局只读死胡同提示');
+    }
     assert.doesNotMatch(c.text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|=Function\b/, uri);
     assert.doesNotMatch(c.text, /<script[^>]*\ssrc=|<link\b|<img\b|<iframe\b|@import|url\(\s*['"]?(https?:)?\/\//, uri);
     // 包里剩下的网址只是 JSON Schema 方言标识、URL 基准串、zod 校验 IPv6 的模板、CSP 说明里的示例域名与内联图标的 SVG 命名空间，都不会发请求
@@ -109,7 +121,37 @@ test('只声明标准 MCP Apps（无 aux_pane）：open_panel 不带 Antigravity
   assert.deepEqual(metaOf(open), { ui: { resourceUri: 'ui://agenthub/panel.html' } });
 });
 
-test('面板全链路：spawn → open_panel → 单聊 → 同步给主控 → 归档 / 删除；任何界面返回都不含归属令牌', async (t) => {
+test('conversation_id 确定性归组：多次 spawn 与 open_panel 无需手传 owner_token 即共享同一对话作用域', async (t) => {
+  const s = await startTestServer(t);
+  const client = await connect(t, s.dataDir, AGY, 'antigravity-client');
+  const convId = 'conv-uuid-1234-5678';
+  const expectedOwner = deriveConversationOwnerToken(convId);
+  assert.match(expectedOwner, /^own_conv_[0-9a-f]{24}$/);
+
+  const sp1 = JSON.parse(
+    textOf(await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work\\proj', prompt: '任务一', name: 'fix-login-bug', conversation_id: convId } })),
+  ) as { task_id: string; owner_token: string };
+  const sp2 = JSON.parse(
+    textOf(await client.callTool({ name: 'spawn', arguments: { harness: 'codex', cwd: 'D:\\work\\proj', prompt: '任务二', name: 'write-unit-tests', conversation_id: `  ${convId}  ` } })),
+  ) as { task_id: string; owner_token: string };
+  assert.equal(sp1.owner_token, expectedOwner);
+  assert.equal(sp2.owner_token, expectedOwner);
+  assert.equal(s.registry.getTask('1')!.conversationId, convId);
+  assert.equal(s.registry.getTask('2')!.conversationId, convId);
+
+  // 另一个对话的子代理，确保不串组
+  await client.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd: 'D:\\work\\proj', prompt: '其他对话', name: 'other-work', conversation_id: 'conv-other' } });
+
+  const openByConv = (await client.callTool({ name: 'open_panel', arguments: { conversation_id: convId, task_id: '2' } })).structuredContent as any;
+  assert.match(openByConv.scope_id, /^scope_[0-9a-f]{32}$/);
+  assert.equal(openByConv.selected_task_id, '2');
+  assert.equal(openByConv.tasks_count, 2, '只包含 convId 这一组的 2 个任务');
+
+  const openByToken = (await client.callTool({ name: 'open_panel', arguments: { owner_token: expectedOwner } })).structuredContent as any;
+  assert.equal(openByToken.scope_id, openByConv.scope_id, 'conversation_id 与 owner_token 映射到完全相同的 scope_id');
+});
+
+test('面板全链路：spawn → open_panel → 单次往返 snapshot → 单聊 → 同步给主控 → 归档 / 删除；任何界面返回都不含归属令牌', async (t) => {
   const s = await startTestServer(t);
   const client = await connect(t, s.dataDir, AGY, 'antigravity-client');
   const seen: string[] = [];
@@ -122,7 +164,7 @@ test('面板全链路：spawn → open_panel → 单聊 → 同步给主控 → 
     return r.structuredContent;
   };
 
-  const spawned = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work\\proj', prompt: '调研一下' } });
+  const spawned = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work\\proj', prompt: '调研一下', name: 'research-ui' } });
   const { owner_token: owner } = JSON.parse(textOf(spawned)) as { owner_token: string };
   assert.ok(owner);
   const card = spawned.structuredContent as Record<string, unknown>;
@@ -142,7 +184,10 @@ test('面板全链路：spawn → open_panel → 单聊 → 同步给主控 → 
   scope = opened.scope_id;
   const snap = await app('app_snapshot');
   assert.deepEqual([snap.daemon_ok, snap.scope, snap.tasks.length], [true, 'conversation', 1]);
+  assert.equal(snap.active_scope_id, scope);
   assert.equal(snap.health.port, s.port);
+  assert.equal(snap.selected_detail?.task.task_id, '1', '单次往返直接带回选中任务详情');
+  assert.ok(Array.isArray(snap.scopes) && snap.scopes.some((x: any) => x.id === scope) && snap.scopes.some((x: any) => x.id === 'all'));
   const view = snap.tasks[0];
   assert.deepEqual(
     [view.state, view.session_id, view.resolved_model, view.resolved_effort, view.resolved_fast, view.master_host],
@@ -188,44 +233,64 @@ test('面板全链路：spawn → open_panel → 单聊 → 同步给主控 → 
   }
 });
 
-test('按对话隔离：scope 只看得到自己的任务、动不了别人的；全局总览只读；失效 scope 绝不退化成看全部', async (t) => {
+test('对话作用域、手动打开可交互、app_select_task 定位与失效 scope 保护', async (t) => {
   const s = await startTestServer(t);
   const client = await connect(t, s.dataDir, AGY);
-  const spawn = async (prompt: string): Promise<string> => {
-    const r = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work\\proj', prompt } });
-    s.adapter.last.cb.onSessionReady(s.adapter.last.generation, `sess-${prompt}`);
+  const spawn = async (prompt: string, name: string): Promise<string> => {
+    const r = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work\\proj', prompt, name } });
+    s.adapter.last.cb.onSessionReady(s.adapter.last.generation, `sess-${name}`);
     return (JSON.parse(textOf(r)) as { owner_token: string }).owner_token;
   };
-  const mine = await spawn('甲对话');
-  await spawn('乙对话');
+  const mine = await spawn('甲对话', 'alpha-task');
+  await spawn('乙对话', 'beta-task');
   await s.settle('2');
   const call = async (name: string, args: Record<string, unknown>) => {
     const r = await client.callTool({ name, arguments: args });
     return { error: r.isError === true ? textOf(r) : '', data: r.structuredContent as any };
   };
 
+  // 带 scope_id 时仍严格按对话隔离，不会误操作别的对话
   const opened = await call('open_panel', { owner_token: mine, task_id: '2' });
   assert.deepEqual([opened.data.selected_task_id, opened.data.tasks_count], [null, 1], '别人的任务选不中');
   const scope = opened.data.scope_id as string;
-  assert.deepEqual((await call('app_snapshot', { scope_id: scope })).data.tasks.map((x: any) => x.task_id), ['1']);
-  for (const name of ['app_task_detail', 'app_panel_takeover', 'app_abort', 'app_delete']) {
+  const scopedSnap = await call('app_snapshot', { scope_id: scope });
+  assert.deepEqual(scopedSnap.data.tasks.map((x: any) => x.task_id), ['1']);
+  assert.equal(scopedSnap.data.selected_detail?.task.task_id, '1');
+  for (const name of ['app_task_detail', 'app_panel_takeover', 'app_abort', 'app_delete', 'app_open_folder', 'app_recycle_idle', 'app_model_options', 'app_set_model']) {
     assert.match((await call(name, { scope_id: scope, task_id: '2' })).error, /不属于这个对话/, name);
   }
-  assert.equal(s.registry.getTask('2')!.state, 'working', '什么都没改到');
+  assert.equal(s.registry.getTask('2')!.state, 'working', '带 scope 时未影响别的对话');
 
-  const all = await call('app_snapshot', {});
-  assert.deepEqual([all.data.scope, all.data.tasks.length], ['global', 2]);
-  assert.equal((await call('app_task_detail', { task_id: '2' })).error, '', '全局可以看');
-  assert.equal((await call('app_model_options', { task_id: '2' })).data.can_switch, false);
-  assert.deepEqual((await call('app_recycle_idle', { task_id: '2' })).data, { task_id: '2', recycled: false, running: true });
-  assert.equal((await call('app_set_model', { task_id: '1', model: 'opus' })).error, GLOBAL_READONLY_MESSAGE);
-  for (const name of ['app_open_folder', 'app_recycle_idle', 'app_model_options', 'app_set_model']) {
-    assert.match((await call(name, { scope_id: scope, task_id: '2' })).error, /不属于这个对话/, name);
-  }
-  for (const name of ['app_panel_takeover', 'app_human_turn', 'app_sync_to_master', 'app_archive', 'app_delete', 'app_abort', 'app_open_terminal']) {
-    assert.equal((await call(name, { task_id: '1', message: 'x' })).error, GLOBAL_READONLY_MESSAGE, name);
-  }
+  // 手动通过 + / Plugins 打开（不传 scope_id）：默认直达最近活跃对话（open_panel 刚绑定的甲对话），且附带全部对话切换列表
+  const manual = await call('app_snapshot', {});
+  assert.equal(manual.data.scope, 'conversation');
+  assert.equal(manual.data.active_scope_id, scope);
+  assert.deepEqual(manual.data.tasks.map((x: any) => x.task_id), ['1']);
+  assert.ok(manual.data.scopes.length >= 3, '包含甲对话、乙对话与全部子代理');
+  assert.equal(manual.data.scopes.at(-1).id, 'all');
+  assert.equal(manual.data.scopes.at(-1).count, 2);
 
+  // 显式切到全部子代理（scope_id: 'all'）可看到全部任务
+  const all = await call('app_snapshot', { scope_id: 'all', selected_task_id: '2' });
+  assert.deepEqual([all.data.scope, all.data.tasks.length, all.data.selected_detail?.task.task_id], ['global', 2, '2']);
+
+  // 手动打开（不带 scope_id）绝不再被只读锁死：可以直接接管、换模型、归档等
+  assert.equal((await call('app_panel_takeover', { task_id: '1' })).error, '');
+  assert.equal((await call('app_set_model', { task_id: '1', model: 'opus' })).error, '');
+  assert.equal((await call('app_archive', { task_id: '1', archived: true })).error, '');
+  assert.equal((await call('app_archive', { task_id: '1', archived: false })).error, '');
+
+  // 内联卡点击触发 app_select_task：下一次 app_snapshot 自动消费并切到该任务所在对话及详情，再下一次不重复
+  const queued = await call('app_select_task', { task_id: '#2' });
+  assert.deepEqual(queued.data, { task_id: '2', queued: true });
+  const afterSelect = await call('app_snapshot', { scope_id: scope });
+  assert.equal(afterSelect.data.pending_select_task_id, '2');
+  assert.equal(afterSelect.data.selected_detail?.task.task_id, '2');
+  assert.ok(afterSelect.data.tasks.some((x: any) => x.task_id === '2'), '自动切换到任务 #2 所在对话');
+  const nextSnap = await call('app_snapshot', { scope_id: scope });
+  assert.equal(nextSnap.data.pending_select_task_id, undefined, 'pending_select_task_id 消费一次后清空');
+
+  // 失效 scope_... 依然返回 expired 并拒绝越权写入
   const stale = { scope_id: 'scope_00000000000000000000000000000000' };
   const expired = await call('app_snapshot', stale);
   assert.deepEqual([expired.data.scope, expired.data.tasks], ['expired', []]);

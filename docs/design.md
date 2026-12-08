@@ -254,11 +254,12 @@ AgentHub/
 ### 6.4 界面形态与能力降级
 - **能力探测**（`initialize`）：`capabilities.extensions['io.modelcontextprotocol/ui']` 决定是否开界面；`['com.google.antigravity/ui'].entrypoints` 含 `aux_pane` 时 `open_panel` 额外声明 `aux_pane` + `global` 入口。
 - **无界面能力**（Codex / Claude Code CLI / `agy` CLI）：只有 7 个纯文本工具，无任何 `_meta`；界面工具与资源保持禁用（列不出、调不动）。`web/` 状态页为兼容备用。
-- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {owner_token?, task_id?}` 打开 `ui://agenthub/panel.html`，返回 `{scope_id, selected_task_id, tasks_count}`；`app_snapshot` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_sync_to_master` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_delete` / `app_open_terminal` / `app_open_folder` / `app_recycle_idle` / `app_model_options` / `app_set_model` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。
-- **按对话隔离**：`owner_token` 只留在 MCP 进程内存里，界面只拿 `scope_id`。带有效 scope 时按归属过滤并逐次核对；不带 scope 为全局只读总览；scope 失效返回 `scope: "expired"`。
+- **有界面能力**：`spawn` 挂 `ui://agenthub/card.html` 并附精简 `structuredContent`（不含 `owner_token`）；`open_panel {conversation_id?, owner_token?, task_id?}` 打开 `ui://agenthub/panel.html`，返回 `{scope_id, selected_task_id, tasks_count}`；`app_snapshot` / `app_select_task` / `app_task_detail` / `app_panel_takeover` / `app_human_turn` / `app_sync_to_master` / `app_resume_limit` / `app_retry` / `app_abort` / `app_archive` / `app_delete` / `app_open_terminal` / `app_open_folder` / `app_recycle_idle` / `app_model_options` / `app_set_model` 标 `visibility: ["app"]`，持主令牌转发给 Daemon。
+- **按对话归组与无死胡同交互**：`spawn` / `open_panel` 传入宿主原生 `conversation_id` 且未传 `owner_token` 时，由 `deriveConversationOwnerToken` 确定性推导 `own_conv_<sha256前24位>`；`owner_token` 只留在 MCP 进程内存里，Daemon 对外只暴露不可逆单向摘要 `owner_group`（`grp_...`），界面只拿 `scope_id` / `grp_id`。手动从 `+` / `Plugins` 打开面板（未传 `scope_id`）时默认进入最近活跃对话并提供顶部对话切换下拉（含 `全部子代理`），所有操作工具保持可交互，仅在宿主不支持 `message` 能力时隐藏「同步给主控」按钮；已失效的旧 `scope_...` 仍返回 `scope: "expired"`。
+- **单次往返首屏与卡片定位**：`app_snapshot({scope_id?, selected_task_id?})` 在同一次调用里同时返回 `tasks`、`scopes`、`active_scope_id`、`selected_detail` 及内联卡点击写入的 `pending_select_task_id`；面板首屏仅短等 80ms。内联卡采用零依赖 SEP-1865 `postMessage` 客户端（< 20 KB），点击调 `app_select_task` 通知右侧面板定位，不依赖 `@modelcontextprotocol/ext-apps` 大包。
 - **协议层限制**：按 MCP Apps，宿主会把工具入参与完整结果转给界面，所以 `spawn` / `open_panel` 的入参和 `spawn` 的文本结果里的 `owner_token` 在协议层面到得了 iframe；本仓界面代码从不读取它们。
 - **`visibility` 只是对宿主的声明**：忽略它的界面宿主会让模型看到这些工具。
-- **界面产物**：`mcp-app/` 经 `tsc` + `scripts/build-mcp-app.mjs` 拼成两个自包含 HTML（< 1 MiB，不引用外部资源，构建时摘掉依赖包里的动态执行入口）。内联卡是派发时的静态快照、不轮询；面板所有调用串行（在途最多 1 个），轮询间隔 2s / 5s / 隐藏时 12s。
+- **界面产物**：`mcp-app/` 经 `tsc` + `scripts/build-mcp-app.mjs` 拼成两个自包含 HTML（`card.html` < 20 KB，`panel.html` < 1 MiB，均不引用外部资源、零 `innerHTML`/`eval`）。右列以品牌图标（Claude / OpenAI / Gemini）取代圆点，移除「等你同步」分组与黄色未读数字，仅保留左列对话流内的橙色波浪未同步分割线；面板所有调用串行（在途最多 1 个），轮询间隔 2s / 5s / 隐藏时 12s。
 
 ---
 
@@ -266,7 +267,7 @@ AgentHub/
 
 ### 7.1 7 个 MCP 工具的面向模型说明文案（写入 `src/mcp/server.ts`）
 每个工具的 `description` 必须精准引导主控正确协作，不靠猜：
-- **`spawn`**：内置三家当前实测可用的模型名与档位速查，注明直接复制、不要翻 CLI 帮助 / 源码 / 配置；省略 `model` / `effort` 即走默认；`fast` 默认 `false`（避开 Codex priority 加价）；提示首次 `spawn` 后调 `open_panel({owner_token, task_id})`（原文见 `src/mcp/server.ts`）。
+- **`spawn`**：内置三家当前实测可用的模型名与档位速查，注明直接复制、不要翻 CLI 帮助 / 源码 / 配置；引导主控始终传入宿主原生 `conversation_id`（自动确定性归组）、按任务意图起 `name`（不按模型名）、新独立工作单元或空闲超 55 分钟优先重新 `spawn` 省钱；省略 `model` / `effort` 即走默认；`fast` 默认 `false`（避开 Codex priority 加价）；提示首次 `spawn` 后调 `open_panel({conversation_id, task_id})`（原文见 `src/mcp/server.ts`）。
 - **`wait`**：明确提示默认超时 45 秒、**单次 `timeout_seconds` 保持 ≤ 50 秒**以避开各家主控 60s–180s 硬超时（Antigravity 实测 180s），返回 `still_running` 时用同一 `after_seq` 重调即可（原文见 `src/mcp/server.ts` `TOOL_DESCRIPTIONS.wait`）。
 - **`reply`**：在原说明后追加：响应可能带 `unsynced_human_chat`（用户在面板里聊过但还没同步的内容），继续之前要读（原文见 `TOOL_DESCRIPTIONS.reply`）。
 - **`status`**：*"Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`."*
