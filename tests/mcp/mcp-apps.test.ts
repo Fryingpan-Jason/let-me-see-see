@@ -4,6 +4,7 @@
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -81,6 +82,11 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 80KB)�
   assert.equal((byName.get('open_panel')!.inputSchema as { required?: string[] }).required, undefined, '参数全部可选');
   for (const name of APP_TOOLS) assert.deepEqual(metaOf(byName.get(name)!), { ui: { visibility: ['app'] } }, name);
 
+  const unscopedAlertRule = /(?:^|[{},])\s*\.alert(?=[{\s.,:>])/m;
+  const stylesSource = (await readFile(path.join(REPO_ROOT, 'mcp-app', 'styles.css'), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(stylesSource, unscopedAlertRule, 'styles.css 不得存在未限定作用域的 .alert 规则（会与 .brand-badge.alert / .dot.alert 冲突）');
+  assert.match(stylesSource, /\.alerts\s*>\s*\.alert\b/, 'styles.css 的提示条规则必须限定在 .alerts > .alert 内');
+
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map((r) => r.uri).sort(), ['ui://agenthub/card.html', 'ui://agenthub/panel.html']);
   for (const { uri } of resources) {
@@ -88,12 +94,16 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 80KB)�
     assert.equal(c.mimeType, 'text/html;profile=mcp-app');
     assert.deepEqual(c._meta, { ui: { prefersBorder: false } });
     const bytes = Buffer.byteLength(c.text);
+    const styleMatch = /<style>([\s\S]*?)<\/style>/.exec(c.text);
+    assert.ok(styleMatch, `${uri} 必须包含内联样式`);
+    assert.doesNotMatch(styleMatch[1]!, unscopedAlertRule, `${uri} 编译后的 CSS 不得存在未限定作用域的 .alert 规则`);
     assert.match(c.text, /ui\/initialize/, `${uri} 内置零依赖 SEP-1865 握手`);
     if (uri === 'ui://agenthub/card.html') {
       assert.ok(bytes < 20_000, `card.html 体积必须 < 20_000 字节，实际 ${bytes}`);
       assert.match(c.text, /app_select_task/, 'card.html 支持点击通知面板定位');
     } else {
       assert.ok(bytes < 80_000, `panel.html 体积必须 < 80_000 字节，实际 ${bytes}`);
+      assert.match(styleMatch[1]!, /\.alerts\s*>\s*\.alert\b/, 'panel.html 提示条规则必须限定在 .alerts > .alert 内');
       assert.doesNotMatch(c.text, /等你同步/, '右列不再有等你同步焦虑分组');
       assert.doesNotMatch(c.text, /全局只读总览/, '移除全局只读死胡同提示');
       assert.doesNotMatch(c.text, /scope-btn|scope-pop/, '移除旧对话切换下拉菜单');

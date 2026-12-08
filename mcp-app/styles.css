@@ -135,13 +135,13 @@ body.panel > #root { display: grid; grid-template-columns: minmax(0, 1fr) 236px;
 
 /* 异常提示条 */
 .alerts { display: flex; flex-direction: column; gap: 6px; padding: 4px 24px 6px; }
-.alert { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px; border-radius: 10px; font-size: 12.5px; }
-.alert.warn { background: color-mix(in srgb, var(--warn) 9%, transparent); }
-.alert.warn > .icon { color: var(--warn); }
-.alert.danger { background: color-mix(in srgb, var(--danger) 8%, transparent); }
-.alert.danger > .icon { color: var(--danger); }
+.alerts > .alert { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px; border-radius: 10px; font-size: 12.5px; }
+.alerts > .alert.warn { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.alerts > .alert.warn > .icon { color: var(--warn); }
+.alerts > .alert.danger { background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.alerts > .alert.danger > .icon { color: var(--danger); }
 .alert-text { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 4.8em; overflow-y: auto; }
-.alert .btn { background: var(--bg); }
+.alerts > .alert .btn { background: var(--bg); }
 
 /* 对话流 */
 .timeline { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 10px 24px 24px; }
