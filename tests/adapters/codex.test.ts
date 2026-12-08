@@ -106,6 +106,31 @@ test('turnStartParams：effort 只放在 turn/start（schema TurnStartParams.eff
   assert.deepEqual(turnStartParams('th', '干活'), { threadId: 'th', input: [{ type: 'text', text: '干活' }] });
 });
 
+test('finalText 只认本轮最终 agentMessage：turn.items 为空时，中间 commentary 的流式增量不混进结论', () => {
+  const done = { turn: { id: 't', status: 'completed', items: [], itemsView: 'notLoaded' } };
+  {
+    const h = handler();
+    h.on('item/agentMessage/delta', { itemId: 'c', delta: '我先看看目录。' });
+    h.on('item/completed', { item: { type: 'agentMessage', id: 'c', text: '我先看看目录。', phase: 'commentary' } });
+    h.on('item/agentMessage/delta', { itemId: 'f', delta: '改好了' });
+    h.on('item/completed', { item: { type: 'agentMessage', id: 'f', text: '改好了', phase: 'final_answer' } });
+    h.on('turn/completed', done);
+    assert.deepEqual(h.calls.at(-1), ['done', '改好了']);
+    // 下一回合不带上一回合的残留
+    h.on('item/agentMessage/delta', { itemId: 'n', delta: '第二轮' });
+    h.on('turn/completed', done);
+    assert.deepEqual(h.calls.at(-1), ['done', '第二轮']);
+  }
+  {
+    const h = handler(); // 没有 phase 标记：取最后一条消息
+    h.on('item/agentMessage/delta', { itemId: 'a', delta: '过程说明' });
+    h.on('item/agentMessage/delta', { itemId: 'b', delta: '结' });
+    h.on('item/agentMessage/delta', { itemId: 'b', delta: '论' });
+    h.on('turn/completed', done);
+    assert.deepEqual(h.calls.at(-1), ['done', '结论']);
+  }
+});
+
 test('不是当前回合的 turn/completed 被忽略', () => {
   const h = handler();
   h.on('turn/started', { turn: { id: 'cur' } });

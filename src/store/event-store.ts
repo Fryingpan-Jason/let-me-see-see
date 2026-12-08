@@ -43,6 +43,8 @@ export interface EventFilter {
   taskIds?: string[];
   afterSeq: number;
   limit?: number;
+  /** 滤掉某类参与者的事件（主控的 wait 用它滤掉面板里的人类私聊过程）。 */
+  excludeActor?: 'human';
 }
 
 export type QueryResult =
@@ -157,6 +159,7 @@ export class EventStore {
       if (ev.seq <= afterSeq) continue;
       if (params.ownerToken !== undefined && ev.ownerToken !== params.ownerToken) continue;
       if (taskIds !== null && !taskIds.has(ev.taskId)) continue;
+      if (params.excludeActor !== undefined && ev.actor === params.excludeActor) continue;
       if (matched.length === limit) {
         hasMore = true;
         break;

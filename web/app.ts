@@ -173,6 +173,7 @@ function renderStream(): void {
 
 const EVENT_TEXT: Record<string, string> = {
   turn_completed: '这一轮干完了',
+  human_message: '你在面板里说了一句',
   turn_failed: '这一轮出错了',
   handback_completed: '已交给主控继续',
   user_takeover: '你点开亲自聊了',

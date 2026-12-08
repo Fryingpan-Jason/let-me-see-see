@@ -21,6 +21,9 @@ export type StateAction =
   | 'handback_succeeded'
   | 'resume_round_limit'
   | 'retry_quota'
+  | 'panel_takeover'
+  | 'human_turn_start'
+  | 'human_turn_end'
   | 'daemon_restart'
   | 'daemon_stop';
 
@@ -41,6 +44,9 @@ export const STATE_ACTIONS: readonly StateAction[] = [
   'handback_succeeded',
   'resume_round_limit',
   'retry_quota',
+  'panel_takeover',
+  'human_turn_start',
+  'human_turn_end',
   'daemon_restart',
   'daemon_stop',
 ];
@@ -61,6 +67,8 @@ export const TASK_STATES: readonly TaskState[] = [
 export interface TransitionCtx {
   hasSessionId: boolean;
   detachMode: boolean;
+  /** 当前（或将进入的）working 回合是面板里的人类回合：重启 / 停机后仍锁着主控。 */
+  panelTurn?: boolean;
 }
 
 export type TransitionResult = { ok: true; nextState: TaskState } | { ok: false; reason: string };
@@ -102,8 +110,12 @@ const CANCEL_REJECT: Partial<Record<TaskState, string>> = {
   detached: '用户已彻底接管',
 };
 
+/** working 被重启 / 停机打断：主控回合回 idle，面板里的人类回合回到接手态继续锁着主控。 */
+const afterInterrupt = (ctx: TransitionCtx): TransitionResult => ok(ctx.panelTurn ? 'takeover_done' : 'idle');
+
 const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
   starting: {
+    panel_takeover: (ctx) => (ctx.hasSessionId ? ok('takeover_done') : no('启动中，尚未建立会话')),
     session_started: 'working',
     start_failed: 'failed',
     cancel: sessionOr('idle'),
@@ -118,12 +130,16 @@ const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
     cancel: 'idle',
     handoff_start: 'handing_off',
     detach_start: 'handing_off',
-    daemon_restart: 'idle',
-    daemon_stop: 'idle',
+    panel_takeover: 'takeover_done',
+    human_turn_end: 'takeover_done',
+    daemon_restart: afterInterrupt,
+    daemon_stop: afterInterrupt,
   },
   // D1（Aaron 2026-12-06 拍板）：idle / paused_round_limit / quota_exhausted 点 [彻底接管] 统一先进 handing_off(detach=true)
   // 再弹原生 CLI；只有 takeover_done 点 [彻底接管] 直接进 detached、不再弹窗。
   idle: {
+    panel_takeover: 'takeover_done',
+    human_turn_start: 'working',
     reply: 'working',
     cancel: 'idle',
     handoff_start: 'handing_off',
@@ -132,6 +148,7 @@ const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
     daemon_stop: 'idle',
   },
   paused_round_limit: {
+    panel_takeover: 'takeover_done',
     resume_round_limit: 'idle',
     cancel: 'paused_round_limit',
     handoff_start: 'handing_off',
@@ -140,6 +157,7 @@ const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
     daemon_stop: 'paused_round_limit',
   },
   quota_exhausted: {
+    panel_takeover: 'takeover_done',
     retry_quota: 'working',
     cancel: 'quota_exhausted',
     handoff_start: 'handing_off',
@@ -162,6 +180,8 @@ const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
     daemon_stop: 'takeover',
   },
   takeover_done: {
+    panel_takeover: 'takeover_done',
+    human_turn_start: 'working', // 仅面板接手态；渠道校验在 TaskManager
     handback_succeeded: 'idle',
     handoff_start: 'handing_off',
     detach_start: 'detached',

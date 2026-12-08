@@ -7,9 +7,9 @@
 2026-12-05 | 已定 | 先自用、不堵死开源：只保证本机 Windows，中文文档，接口按公开标准设计 | Aaron
 2026-12-05 | 已定 | 协作方式：每阶段先讨论再出稿，Aaron 审过才进下一阶段 | Aaron
 2026-12-05 | 已定 | 第一版首批接入 Claude Code、Antigravity（agy）、Codex | Aaron
-2026-12-06 | 已定 | 产品形态采用混合路线：本机常驻 Daemon + 极简本地状态网页（参考 Antigravity 右侧子代理面板）+ 底层官方结构化 JSON 协议通信 + 接手时按 session_id 一键弹原生 CLI | Aaron
+2026-12-06 | 已定 | 产品形态采用混合路线：本机常驻 Daemon + 底层官方结构化 JSON 协议通信；主界面见 2026-12-08 条目（原“本地状态网页 + 接手弹原生 CLI”分别退为兼容备用与逃生口） | Aaron
 2026-12-06 | 已定 | 主控唤醒入口以 MCP 为主（固定服务名 agenthub，7 个 MCP 工具 + attach/watch 命令行）并配可选精简路由 Skill；支持后台命令自动唤醒的主控可叠加 agenthub watch 增强 | Aaron
-2026-12-07 | 已定 | 接手界面只保留一种：[点开亲自聊]（优雅打断后弹原生 CLI），取消“彻底接管”按钮；终端关闭即“已暂停”、绝不自动读回、主控锁定，用户点 [交给主控继续]（可附一句备注）才读回结论交给主控，不点就一直归用户自己管；状态机与 API 里的 detach / detached 保留兼容旧数据；attach 与 Daemon 靠长连接感知退出 | Aaron
+2026-12-07 | 已定 | 原生终端接手（[点开亲自聊]）是逃生口，主路径是面板单聊（见 2026-12-08）：优雅打断后弹原生 CLI，不设“彻底接管”按钮；终端关闭即“已暂停”、绝不自动读回、主控锁定，用户点 [交给主控继续]（可附一句备注）才读回结论交给主控；状态机与 API 里的 detach / detached 保留兼容旧数据；attach 与 Daemon 靠长连接感知退出 | Aaron
 2026-12-06 | 已定 | 底层以各家官方 session_id 为唯一会话本体，AgentHub 持久化托管短编号/短名称与 owner_token，重启不丢，支持凭短编号直接返工重激活 | Aaron
 2026-12-06 | 已定 | AgentHub 不猜测子代理回复语义，统一回传回合结束给主控判断；主控等待统一兜底用游标模式 wait(after_seq)（全局单调递增 seq、不取走即删、按保留策略裁剪且过期返回 cursor_expired 提示用 status 同步；支持按需传超时与只 spawn 不 wait） | Aaron
 2026-12-06 | 暂定 | wait 默认超时先取 45s（兼顾 60s 硬上限客户端），第 4 阶段按三家桌面端实测上限最终定值 | Aaron
@@ -18,7 +18,7 @@
 2026-12-06 | 已定 | 不托管 git worktree，隔离策略全交主控决定；AgentHub 结合结构化事件路径规范化与轻量工作区差量发出同目录“可能冲突”提醒 | Aaron
 2026-12-06 | 已定 | 子代理全面禁调 AgentHub 且保留各家内置子代理：AGENTHUB_CHILD=1 时 MCP 返空工具列表、CLI 拒绝除 --version/--help 外所有子命令（含只读），attach 拉起原生 CLI 时同样注入；配置层剔除 agenthub（Codex 配 env_vars 白名单） | Aaron
 2026-12-06 | 已定 | 护栏与进程托管：无人值守往返软上限、无活动看门狗超时、额度用尽独立状态、wait 返回截断；Windows Job Object 仅绑定后台结构化子代理进程，排除 attach 弹出的接手终端 | Aaron
-2026-12-07 | 已定 | 本地服务安全：只监听 127.0.0.1；状态页免登录（无 Cookie、无登录码）；所有 HTTP 与 WebSocket 校验 Host 白名单，浏览器侧非 GET/HEAD 与 WS /ws/ui 强制同源 Origin；MCP / CLI / attach 走每次启动随机生成的 Bearer 主令牌；任务与事件视图不含 owner_token。已知代价：Origin 只能挡浏览器跨站，本机其他进程（含有 shell 的子代理）可伪造它调用网页接口（改设置、开机自启、点按钮） | Aaron
+2026-12-07 | 已定 | 本地服务安全：只监听 127.0.0.1；状态页免登录（无 Cookie、无登录码）；所有 HTTP 与 WebSocket 校验 Host 白名单，浏览器侧非 GET/HEAD 与 WS /ws/ui 强制同源 Origin；MCP / CLI / attach 走每次启动随机生成的 Bearer 主令牌；任务与事件视图不含 owner_token。已知代价：Origin 只能挡浏览器跨站，本机其他进程可伪造它调用网页接口；子代理进程组另有连接守卫拦截（见 2026-12-08） | Aaron
 2026-12-06 | 已定 | 多账号与 App 边界：不打通各家官方桌面 App 聊天列表，不改官方目录结构，放弃跨账号接续会话；数据模型保留 profile 字段兜底，v1 每家默认单账号（agy 标记为单登录态） | Aaron
 2026-12-06 | 已定 | 第一版成功标准为日常双代理交互闭环（覆盖三大主控与三家子代理、半路接手交还、短编号返工重激活）；新 Truant 未来作为普通使用方接入，非 v1 阻塞项 | Aaron
 2026-12-06 | 已定 | 推进节奏与自举：Aaron 按阶段闸门异步参与；阶段 4 最小原型单主力代理跑通，阶段 5 起用 AgentHub 自举调度多家代理协作开发 | Aaron
@@ -33,10 +33,14 @@
 2026-12-06 | 暂定 | agy 防递归取舍待定（--include-default-customizations=false 会连带去掉用户其他全局自定义；先补测 agy 是否把环境变量透传给 MCP 进程，再由 Aaron 拍板） | Aaron
 2026-12-06 | 已定 | 阶段 1 须先由 Grok 调研社区高赞、高认可、高使用度的同类开源项目（如 acpx、Vibe Kanban 等）并完成竞品拆解，再进入第 2 阶段 | Aaron
 2026-12-07 | 已定 | agenthub start 后台静默启动（不弹浏览器，只进右下角托盘）；原生托盘 agenthub-tray.exe：双击打开状态页，右键仅“打开状态页 / 退出 AgentHub”，退出前原生确认框写清影响，托盘不接触主令牌；两个网页开关默认都关：autoOpenUiOnSpawn（派任务且没开状态页时弹出）、launchAtLogin（写 HKCU Run 的 AgentHub 项经 job-guard 静默启动）；主控沙箱里启动的 Daemon 可能随命令结束被杀（2026-12-07 实测 Antigravity run_command），仍应由用户自己启动 | Aaron
-2026-12-06 | 已定 | 取消归档功能：任务无终点，任何状态可凭短编号继续使用；cancel/[停下] 等于打断当前回合并回 idle（会话保留）；网页列表与 status 按最近活动时间排序并分页加载 | Aaron
+2026-12-06 | 已定 | 任务无终点，任何状态可凭短编号继续使用；归档只是面板分组折叠用的标记（2026-12-08 起），不删除、不结束任务，再次使用自动取消；cancel/[停下] 等于打断当前回合（会话保留）；列表按最近活动时间排序并分页加载 | Aaron
 2026-12-06 | 已定 | 空闲自动回收：无回合运行且无人接手的任务（idle、paused_round_limit、quota_exhausted）满 10 分钟（可配置）自动关闭后台进程、保留状态，下次 reply 或接手时按 session_id 自动重新挂载 | Aaron
 2026-12-06 | 已定 | agenthub stop 关闭流程：按协议逐个优雅关闭后台进程（Codex 先 thread/unsubscribe）→ 等退出 → 超时用 Job Object 强杀 → 逐个核对零残留 → 报告正常关闭 X 个与强制结束 Y 个；接手中的原生终端不受影响 | Aaron
 2026-12-06 | 已定 | 异常状态处理：无活动看门狗超时（暂定默认 5 分钟）只告警不强杀；无人值守往返达软上限（暂定默认 6 轮）结束当轮并暂停待确认；额度用尽进入独立标红状态，须由用户点重试或亲自聊 | Aaron
-2026-12-06 | 已定 | 交还交互：点“交给主控继续”默认带回最新有效文本回复，并提供可选备注框附一句人类说明给主控 | Aaron
-2026-12-06 | 已定 | 第一版状态页严格限定 5 块（按最近活动排序分页的进程列表、折叠事件流、底部改动与可能冲突条、顶部操作栏、极简设置抽屉）；不做网页内聊天、逐行 Diff 审阅器与多账号切换 UI | Aaron
+2026-12-06 | 已定 | 交还交互：点“交给主控继续”带回结构化交还包（见 2026-12-08），并提供可选备注框附一句人类说明给主控 | Aaron
+2026-12-06 | 已定 | 本地状态页 web/ 维持 5 块（任务列表、折叠事件流、改动与可能冲突条、顶部操作栏、极简设置抽屉），退为兼容备用，不加网页内聊天、逐行 Diff 审阅器与多账号切换 UI | Aaron
 2026-12-07 | 已定 | spawn 支持可选透传 model、effort（推理强度：Claude --effort、Codex turn/start effort、agy thought_level）与可读短名 name，并把三家常用参数速查与 wait ≤50s 纪律直接写入 MCP 工具描述，避免主控翻源码查参数或撞桌面端硬超时 | Aaron
+2026-12-08 | 已定 | 主界面转向各家桌面 App 原生扩展：本分支先落地 Antigravity Desktop 的 MCP Apps 双列侧边栏（aux_pane + global）与极简内联状态卡；协议层三家统一，无 UI 客户端（Codex / Claude Code CLI / agy CLI）按 initialize 能力自动降级为标准 7 工具纯文本、不暴露 app_* 隐藏工具；原 web/ 状态页退为兼容备用。依赖 @modelcontextprotocol/ext-apps 精确锁 2.0.4 | Aaron
+2026-12-08 | 已定 | 人类直连子代理采用严格单写者方案 A：working 时禁插话，须显式点「停下来让我聊」打断并锁主控；idle 或面板接管态时用户在侧边栏直接发消息，Daemon 经同一 adapter.sendTurn() 转发并标记 actor=human（不计入无人值守轮数，过程不推给主控 wait）；交还时按事件流精准切出分层带预算的交还包（human_turns 原话优先 + workspace_diff + interrupted_mid_turn + completeness + transcript_ref + handback_id）；原生 attach 退为逃生口，动用过它的交还如实标 best_effort / possibly_incomplete | Aaron
+2026-12-08 | 已定 | 安全模型如实记载：磁盘 runtime.json 里的主令牌防不住同用户的恶意子代理（三家子代理实测都能打开该文件）。进程笼子防线：Windows 命名 Job Object + 入站连接守卫（GetExtendedTcpTable + IsProcessInJob，约 0.5ms），来自活动子代理进程组的 HTTP / WebSocket 连接一律拒绝。已知死角：经 WMI / 计划任务代为启动的进程不在 Job 内；处心积虑的同用户进程还可改写 Job 限制或直接动 Daemon——这道防线挡误递归和直白越权，不是沙箱 | Aaron
+2026-12-08 | 已定 | 接手类控制接口（handoff / handback / resume-limit / retry / abort）鉴权放开为“主令牌 Bearer 或浏览器同源 Origin”任一即可，供 MCP Apps 的 app_* 工具经 Daemon 转发；子代理进程组连接守卫在鉴权之前拦截，持主令牌同样 403 | Aaron

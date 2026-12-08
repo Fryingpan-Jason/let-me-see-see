@@ -1,0 +1,5 @@
+{
+  "name": "agenthub",
+  "version": "0.1.0",
+  "description": "把任务派给本机其他官方 Harness 当子代理，在侧边栏实时查看、直接单聊并交还给主控"
+}

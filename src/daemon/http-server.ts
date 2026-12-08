@@ -4,8 +4,9 @@
 //
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager。
 // - 每个请求先校验 Host 白名单；Bearer 路由只检 Host + Bearer；浏览器路由免登录，对非 GET/HEAD 与 WS 强检同源 Origin，
-//   GET 带了 Origin 也检；绝不返回 CORS 放行头。
+//   GET 带了 Origin 也检；绝不返回 CORS 放行头。接手类控制接口（handoff / handback / resume-limit / retry / abort）两种凭证任一即可。
 // - 对外 JSON 一律 snake_case；任务视图不含 owner_token（列表浏览器免登录可读，避免泄露归属令牌）。
+// - 注入了 childGuard 时，每个 HTTP 请求与 WS 升级先查来源：来自活动子代理进程组一律 403（持有主令牌也不例外）。
 // - WebSocket 实例只留在本层（attachWsMap），核心层只认字符串 connId；推给浏览器的消息一律经 taskView / eventView 脱敏。
 
 import http from 'node:http';
@@ -13,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { HubEvent, TaskRecord, UiStreamMessage } from '../shared/types.js';
+import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { ValidationError, normalizeTaskId } from '../shared/paths.js';
 import type { LocalAuthGuard } from '../infra/security.js';
 import { ConfigError, type ConfigStore } from '../store/config-store.js';
@@ -22,9 +23,11 @@ import { RegistryError, type RegistryStore } from '../store/registry-store.js';
 import { TaskError, type StopReport, type TaskManager } from '../core/task-manager.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
+export const CHILD_FORBIDDEN_MESSAGE = '禁止子代理进程组访问 AgentHub';
 const MAX_WAIT_SEC = 600;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_TASK_EVENTS = 500;
+const PROMPT_PREVIEW_CHARS = 120;
 const WS_PING_MS = 30_000;
 /** spawn 时自动打开状态页的最小间隔：防主控连着两次 spawn 弹出两个标签页。 */
 const AUTO_OPEN_UI_INTERVAL_MS = 10_000;
@@ -59,6 +62,8 @@ export interface HttpServerDeps {
   /** stop 的响应发完之后调用：关服务、清 runtime.json、退出进程。 */
   onStopResponded: () => void;
   log: (message: string) => void;
+  /** 可选：入站连接守卫（main 注入 job-object.ProcessGroupGuard）。按客户端端口判定是否来自子代理进程组。 */
+  childGuard?: { isChildConnection(remotePort: number | undefined): Promise<boolean> };
   /** 可选：用系统浏览器打开本机地址（main 注入 win-process.openUrlInBrowser；测试不传或传假函数，绝不弹窗）。 */
   openUiUrl?: (url: string) => void;
   /** 可选：写 / 删开机自启项（main 注入真实注册表实现；测试只传假函数）。不传则无法打开开机自启。 */
@@ -232,6 +237,8 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         const before = q.get('before');
         const page = registry.listTasks({
           limit: intParam(q.get('limit'), DEFAULT_LIST_LIMIT),
+          // 默认连归档的一起返回（带 archived 字段，面板自己折叠）；include_archived=0 才过滤掉
+          ...(q.get('include_archived') === '0' ? { excludeArchived: true } : {}),
           ...(owner ? { ownerToken: owner } : {}),
           ...(before ? { before } : {}),
         });
@@ -302,6 +309,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         const ac = new AbortController();
         res.once('close', () => ac.abort());
         const r = await events.waitForEvents({
+          excludeActor: 'human', // 面板里的人类私聊过程不推给主控，交还时才打包给它
           afterSeq,
           timeoutSec,
           signal: ac.signal,
@@ -346,7 +354,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/handoff$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         const r = await tm.handoff(params[0]!, b.detach === true);
@@ -356,20 +364,72 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/handback$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
           throw new HttpError(400, 'human_note 必须是字符串');
         }
         const r = await tm.handback(params[0]!, typeof b.human_note === 'string' ? b.human_note : undefined);
+        sendJson(res, 200, {
+          task_id: r.taskId,
+          state: r.state,
+          handback_id: r.handbackId,
+          handback_package: handbackView(r.handbackPackage),
+        });
+      },
+    },
+    // 以下面板接口只认 Bearer：绝不开放给免登录的浏览器通道
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/panel-takeover$/,
+      auth: 'bearer',
+      handler: async ({ res, params }) => {
+        const r = await tm.panelTakeover(params[0]!);
+        sendJson(res, 200, { task_id: r.taskId, state: r.state, interrupted_mid_turn: r.interruptedMidTurn });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/human-turn$/,
+      auth: 'bearer',
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        const r = await tm.sendHumanTurn(params[0]!, str(b.text, 'text'));
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/api\/tasks\/(\d+)\/panel-detail$/,
+      auth: 'bearer',
+      handler: async ({ res, params }) => {
+        const d = await tm.getPanelTaskDetail(params[0]!);
+        sendJson(res, 200, {
+          task: taskView(d.task),
+          initial_prompt: d.initialPrompt,
+          turns: d.turns.map(turnView),
+          handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
+          conflicts: d.conflicts,
+          latest_seq: d.latestSeq,
+        });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/tasks\/(\d+)\/archive$/,
+      auth: 'bearer',
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        if (b.archived !== undefined && typeof b.archived !== 'boolean') throw new HttpError(400, 'archived 必须是布尔值');
+        const r = await tm.archiveTask(params[0]!, b.archived !== false);
+        sendJson(res, 200, { task_id: r.taskId, archived: r.archived });
       },
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/resume-limit$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ res, params }) => {
         const r = await tm.resumeRoundLimit(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -378,7 +438,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/retry$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ res, params }) => {
         const r = await tm.retryQuota(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -387,7 +447,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/abort$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ res, params }) => {
         const r = await tm.abort(params[0]!);
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
@@ -417,6 +477,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   server.requestTimeout = 0; // wait 长轮询最长 MAX_WAIT_SEC，由路由自己控时
 
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => socket.destroy()); // 升级前的异步校验期间对端复位，不能让异常冒泡
     void handleUpgrade(req, socket, head).catch((err: Error) => {
       deps.log(`WebSocket 升级异常：${err.stack ?? err.message}`);
       rejectUpgrade(socket, 500, 'Internal Server Error');
@@ -450,7 +511,22 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   };
   return result;
 
+  /** null = 放行；否则是要回给对方的拒绝状态与原因。查不清来源时同样拒绝。 */
+  async function rejectChild(req: http.IncomingMessage): Promise<{ status: 403 | 503; message: string } | null> {
+    if (!deps.childGuard) return null;
+    try {
+      if (!(await deps.childGuard.isChildConnection(req.socket.remotePort))) return null;
+    } catch (err) {
+      deps.log(`连接来源核实失败：${(err as Error).message}`);
+      return { status: 503, message: '无法核实连接来源，暂不放行（见 daemon.log）' };
+    }
+    deps.log(`已拦截来自子代理进程组的请求：${req.method} ${req.url}`);
+    return { status: 403, message: CHILD_FORBIDDEN_MESSAGE };
+  }
+
   async function handleUpgrade(req: http.IncomingMessage, socket: Parameters<typeof wss.handleUpgrade>[1], head: Buffer): Promise<void> {
+    const denied = await rejectChild(req);
+    if (denied) return rejectUpgrade(socket, denied.status, denied.status === 403 ? 'Forbidden' : 'Service Unavailable');
     const host = req.headers.host;
     if (!guard.validateHostHeader(host)) return rejectUpgrade(socket, 403, 'Forbidden');
     const pathname = new URL(req.url ?? '/', `http://${host}`).pathname;
@@ -502,6 +578,12 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const denied = await rejectChild(req);
+    if (res.destroyed) return;
+    if (denied) {
+      sendJson(res, denied.status, { error: denied.message });
+      return;
+    }
     const host = req.headers.host;
     if (!guard.validateHostHeader(host)) {
       sendJson(res, 403, { error: 'Host 不在白名单' });
@@ -559,7 +641,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
 
 // ───────────────────────────── 视图（snake_case，对外契约） ─────────────────────────────
 
-export function taskView(t: TaskRecord): Record<string, unknown> {
+export function taskView(t: Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
   return {
     task_id: t.id,
     display_id: `#${t.id}`,
@@ -576,6 +658,10 @@ export function taskView(t: TaskRecord): Record<string, unknown> {
     detach_mode: t.detachMode,
     stalled_warning: t.stalledWarning,
     auto_rounds: t.autoRounds,
+    takeover_channel: t.takeoverChannel ?? null,
+    interrupted_mid_turn: t.interruptedMidTurn === true,
+    archived: t.archived === true,
+    initial_prompt_preview: (t.initialPrompt ?? '').slice(0, PROMPT_PREVIEW_CHARS),
     last_turn_summary: t.lastTurnSummary,
     last_error: t.lastError ?? null,
     touched_files_count: t.touchedFiles.length,
@@ -599,6 +685,40 @@ export function eventView(e: HubEvent): Record<string, unknown> {
     ...(e.humanNote !== undefined ? { human_note: e.humanNote } : {}),
     ...(e.conflictFiles !== undefined ? { conflict_files: e.conflictFiles } : {}),
     ...(e.error !== undefined ? { error: e.error } : {}),
+    // userText / steps 只供时间线回填，不进事件视图（免得主控把自己的指令又读一遍）
+    ...(e.actor !== undefined ? { actor: e.actor } : {}),
+    ...(e.files !== undefined ? { files: e.files } : {}),
+    ...(e.handbackId !== undefined ? { handback_id: e.handbackId } : {}),
+    ...(e.handbackPackage !== undefined ? { handback_package: handbackView(e.handbackPackage) } : {}),
+  };
+}
+
+export function handbackView(p: HandbackPackage): Record<string, unknown> {
+  return {
+    handback_id: p.handbackId,
+    completeness: p.completeness,
+    interrupted_mid_turn: p.interruptedMidTurn,
+    ...(p.humanNote !== undefined ? { human_note: p.humanNote } : {}),
+    human_turns: p.humanTurns.map((t) => ({ text: t.text, child_final: t.childFinal, files: t.files })),
+    workspace_diff: p.workspaceDiff,
+    transcript_ref: { task_id: p.transcriptRef.taskId, from_seq: p.transcriptRef.fromSeq },
+    ...(p.truncated ? { truncated: true } : {}),
+  };
+}
+
+function turnView(t: PanelTurnItem): Record<string, unknown> {
+  return {
+    id: t.id,
+    actor: t.actor,
+    prompt: t.prompt,
+    steps: t.steps.map((s) => ({ tool_name: s.toolName ?? null, summary: s.summary, status: s.status, at: s.at })),
+    streaming_text: t.streamingText,
+    final_text: t.finalText,
+    files: t.files,
+    started_at: t.startedAt,
+    completed_at: t.completedAt,
+    interrupted: t.interrupted,
+    error: t.error ?? null,
   };
 }
 

@@ -5,7 +5,9 @@ description: 用 AgentHub 的 MCP 工具（spawn / wait / reply / status / cance
 
 # AgentHub 路由要点
 
-AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过程在本地状态页实时可见，用户随时可以接手。下面 4 条是使用纪律。
+AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
+
+如果工具列表里有 `open_panel`（宿主支持界面时才有），首次 `spawn` 后可以顺手调一次，帮用户展开右侧实时面板；没有这个工具就不用管。
 
 ## 1. 什么时候委派给另一家
 
@@ -23,9 +25,10 @@ AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过
 
 ## 3. 用户接手时：别密集刷 `wait`
 
-- 收到 `user_takeover` 或 `user_detached`，说明用户正在原生终端里亲自操作这个子代理。**不要反复快速调用 `wait`**，也不要对该任务 `reply` / `cancel`（会被拒绝）。
+- 收到 `user_takeover` 或 `user_detached`，说明用户正在原生终端里亲自操作这个子代理。用户也可能在侧边面板里直接和它单聊（这类过程不会推给你）。两种情况下**都不要反复快速调用 `wait`**，也不要对该任务 `reply` / `cancel`（会被拒绝）。
 - 可以先推进别的独立工作，隔一会儿再调一次 `wait`（单次 `timeout_seconds` 仍不超过 50 秒）。
-- 用户点 [交给主控继续] 后，你会收到 `handback_completed`：里面带着接手期间的最新结论（`reply_text`）和用户的可选备注（`human_note`），据此继续收尾。正文开头若注明“（接手期间没有新回合）”，说明用户只是看了看、没有改出新结论。
+- 用户点 [交给主控继续] 后，你会收到 `handback_completed`（面板还可能直接发来一条“AgentHub 交还”消息叫你继续）。以事件里的 `handback_package` 为准：`human_turns` 是用户原话和子代理的对应回复，`workspace_diff` 是改动文件，`human_note` 是用户备注。`completeness` 不是 `complete`，或 `interrupted_mid_turn` 为 true 时，先核对工作区再接着做。
+- `reply_text` 开头若注明“（接手期间没有新回合）”，说明用户只是看了看、没有改出新结论。
 - `wait` 返回 `cursor_expired` 时，调一次 `status` 拿到最新的 `latest_seq` 再继续。
 
 ## 4. Daemon 没开时

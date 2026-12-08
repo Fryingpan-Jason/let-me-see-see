@@ -29,19 +29,20 @@ async function toHandingOff(s: TestServer): Promise<string> {
   return taskId;
 }
 
-test('网页按钮端点：免登录但强制同源 Origin（主令牌也代替不了）；状态不允许时 409', async (t) => {
+test('控制类端点：主令牌或同源 Origin 任一即可（MCP app_* 与网页按钮共用）；都没有则 403；状态不允许时 409', async (t) => {
   const s = await startTestServer(t);
   const { taskId } = await s.working();
   const web = { token: null, origin: s.origin };
   for (const p of ['handoff', 'handback', 'resume-limit', 'retry', 'abort']) {
     const url = `/api/tasks/${taskId}/${p}`;
-    assert.equal((await s.req('POST', url, { body: {} })).status, 403, `${p}：只带 Bearer 缺 Origin`);
+    assert.equal((await s.req('POST', url, { token: 'wrong', body: {} })).status, 403, `${p}：错误令牌且缺 Origin`);
     assert.equal((await s.req('POST', url, { token: null, body: {} })).status, 403, `${p}：缺 Origin`);
     assert.equal((await s.req('POST', url, { token: null, origin: 'http://evil.com', body: {} })).status, 403, p);
   }
   assert.equal(s.registry.getTask(taskId)!.state, 'working', '被拒的请求什么都没改');
   assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { ...web, body: {} })).status, 409, 'working 不能交还');
   assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { ...web, body: { human_note: 5 } })).status, 400);
+  assert.equal((await s.req('POST', `/api/tasks/${taskId}/handback`, { body: {} })).status, 409, '只带主令牌同样通过鉴权');
   const ab = await s.req('POST', `/api/tasks/${taskId}/abort`, web);
   assert.deepEqual(ab.body, { task_id: taskId, state: 'idle' });
   const hd = await s.req('POST', `/api/tasks/${taskId}/handoff`, { ...web, body: { detach: true } });

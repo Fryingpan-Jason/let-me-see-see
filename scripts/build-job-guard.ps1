@@ -9,10 +9,12 @@
   编译环境（Enter-VsDevShell）只在本脚本自动拉起的子 pwsh 进程里加载，
   不改当前会话、用户或系统环境变量。用法：pwsh -NoProfile -File scripts\build-job-guard.ps1
   只编托盘（AgentHub 正在运行、job-guard.exe 被占用时用）：加 -Only tray
+  只编看门人与测试辅助（托盘正在运行时用）：加 -Only guard
+  job-guard.exe 正在运行时不会去结束它：旧文件改名挪到 .local\build\old\（运行中的进程不受影响），再链接新的。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'tray')]
+    [ValidateSet('all', 'tray', 'guard')]
     [string]$Only = 'all',
     [switch]$InChild
 )
@@ -52,10 +54,20 @@ function Invoke-Cl([string]$Source, [string]$Output, [string[]]$Link = @('/SUBSY
     Write-Host "OK  $Output"
 }
 
-if ($Only -eq 'all') {
+if ($Only -ne 'tray') {
+    $guardExe = Join-Path $binDir 'job-guard.exe'
+    if (Test-Path $guardExe) {
+        try { [IO.File]::Open($guardExe, 'Open', 'ReadWrite', 'None').Dispose() }
+        catch {
+            $oldDir = Join-Path $repo '.local\build\old'
+            New-Item -ItemType Directory -Force -Path $oldDir | Out-Null
+            Move-Item -LiteralPath $guardExe -Destination (Join-Path $oldDir "job-guard.$(Get-Date -Format yyyyMMddHHmmssfff).exe")
+        }
+    }
     # 清单声明“被资源管理器启动时不自动分配控制台”，开机自启才不闪黑框（Windows 11 24H2 起生效，旧系统忽略）
     $guardManifest = Join-Path $repo 'native\job-guard.manifest'
-    Invoke-Cl (Join-Path $repo 'native\job-guard.c') (Join-Path $binDir 'job-guard.exe') @('/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$guardManifest")
+    Invoke-Cl (Join-Path $repo 'native\job-guard.c') (Join-Path $binDir 'job-guard.exe') @('/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$guardManifest", 'iphlpapi.lib', 'ws2_32.lib')
     Invoke-Cl (Join-Path $repo 'tests\native\print-argv.c') (Join-Path $testBin 'print-argv.exe')
 }
+if ($Only -eq 'guard') { return }
 Invoke-Cl (Join-Path $repo 'native\agenthub-tray.c') (Join-Path $binDir 'agenthub-tray.exe') @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED')

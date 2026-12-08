@@ -1,6 +1,7 @@
 // 蓝图 #22 · Layer 5：Daemon 启动开关——装好所有组件、恢复断电前状态、写 runtime.json、听关闭信号体面收尾。
 // 允许导入：../shared/paths.js、../infra/runtime-file.js、../infra/security.js、../infra/win-process.js、../store/*、
-//           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（S5 新增：写 daemon.log，评审包已注明）。
+//           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（S5 新增：写 daemon.log，评审包已注明）、
+//           ../infra/job-object.js（入站连接进程组守卫）。
 //
 // 由 `agenthub start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
 // 端口：config.json 的 port，可用 AGENTHUB_PORT 覆写（只读 process.env，绝不修改）。
@@ -10,6 +11,7 @@ import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/ru
 import { LocalAuthGuard } from '../infra/security.js';
 import { launchTrayIcon, openUrlInBrowser, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
+import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
 import { EventStore } from '../store/event-store.js';
 import { RegistryStore } from '../store/registry-store.js';
@@ -76,6 +78,9 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   const port = parsePort(process.env.AGENTHUB_PORT) ?? config.get().port;
   const guard = new LocalAuthGuard(port);
   const startedAt = new Date().toISOString();
+  // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
+  const childGuard = new ProcessGroupGuard({ port, log });
+  const unobserveJobs = observeJobs(childGuard);
 
   let stopping: Promise<StopReport> | null = null;
   const stopTasks = (): Promise<StopReport> => (stopping ??= tm.gracefulStopAll());
@@ -88,6 +93,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     registry,
     events,
     config,
+    childGuard,
     webRoot: opts.webRoot ?? layout.webRoot,
     onStopRequested: async () => {
       log('收到 agenthub stop，开始优雅停机');
@@ -103,9 +109,14 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   });
 
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
+    const onListenError = (err: Error): void => {
+      unobserveJobs();
+      childGuard.close();
+      reject(err);
+    };
+    server.once('error', onListenError);
     server.listen(port, '127.0.0.1', () => {
-      server.off('error', reject);
+      server.off('error', onListenError);
       resolve();
     });
   });
@@ -128,6 +139,8 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
         server.close(() => r());
         server.closeAllConnections();
       });
+      unobserveJobs();
+      childGuard.close();
       await clearRuntimeInfo(dataDir);
       await writeLog('AgentHub Daemon 已停止'); // 退出前必须真正落盘
     })());

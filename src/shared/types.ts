@@ -30,7 +30,49 @@ export type HubEventType =
   | 'interrupted_by_restart'
   | 'interrupted_by_stop'
   | 'resumed_by_user'
+  | 'human_message' // 面板接管时用户发给子代理的一句话
   | 'failed';
+
+export type TurnActor = 'orchestrator' | 'human';
+export type EventActor = TurnActor | 'subagent';
+/** 用户怎么接手的：侧边面板直接聊，或弹原生终端（逃生口）。 */
+export type TakeoverChannel = 'panel' | 'terminal';
+
+/** 回合里的一步工具调用。 */
+export interface TurnStep {
+  toolName?: string;
+  summary: string;
+  status: 'started' | 'completed' | 'failed';
+  at: string;
+}
+
+/** 面板时间线的一轮：指令 → 执行过程 → 最终输出。 */
+export interface PanelTurnItem {
+  id: string; // "turn-1"…，任务内递增
+  actor: TurnActor;
+  prompt: string;
+  steps: TurnStep[];
+  streamingText: string; // 进行中的流式文本；结束后清空
+  finalText: string;
+  files: string[];
+  startedAt: string;
+  completedAt: string | null;
+  interrupted: boolean;
+  error?: string;
+}
+
+/** 交还给主控的分层带预算数据包。 */
+export interface HandbackPackage {
+  handbackId: string;
+  /** complete：按事件流精确切出；best_effort：靠官方历史读回；possibly_incomplete：读不全或来源不明。 */
+  completeness: 'complete' | 'best_effort' | 'possibly_incomplete';
+  interruptedMidTurn: boolean;
+  humanNote?: string;
+  humanTurns: Array<{ text: string; childFinal: string; files: string[] }>;
+  workspaceDiff: string[];
+  transcriptRef: { taskId: string; fromSeq: number };
+  truncated?: boolean;
+}
 
 export interface TaskRecord {
   id: string; // 纯数字字符串，如 "1"（展示时拼 "#1"）
@@ -48,6 +90,13 @@ export interface TaskRecord {
   detachMode: boolean; // handing_off / takeover 退出后的目标态标记
   stalledWarning: boolean; // 看门狗告警标记（不改变 working 状态）
   autoRounds: number; // 无人值守连续往返轮数
+  initialPrompt?: string; // 首轮原始指令（不含授权包装语）
+  takeoverChannel?: TakeoverChannel | null;
+  takeoverStartSeq?: number | null; // 接手起点的全局事件号，交还时从这里往后切
+  terminalUsed?: boolean; // 本次接手动用过原生终端（那部分对话事件流里没有）
+  interruptedMidTurn?: boolean; // 接手时打断了进行中的回合
+  archived?: boolean; // 仅影响面板分组；任务本身没有终点
+  lastHandbackId?: string | null;
   lastPrompt: string; // 供 quota_exhausted [重试] 原样重发
   lastTurnSummary: string;
   lastError?: string;
@@ -69,6 +118,13 @@ export interface HubEvent {
   humanNote?: string;
   conflictFiles?: string[];
   error?: string;
+  actor?: EventActor; // 'human' 的事件是面板私聊过程，不推给主控的 wait
+  userText?: string; // 该回合的指令原文（时间线回填用，不进对外事件视图）
+  turnStartedAt?: string;
+  steps?: TurnStep[];
+  files?: string[];
+  handbackId?: string;
+  handbackPackage?: HandbackPackage;
 }
 
 export interface HarnessProfile {

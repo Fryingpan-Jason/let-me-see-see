@@ -15,6 +15,7 @@ interface RegistryFile {
 
 export interface ListTasksParams {
   ownerToken?: string;
+  excludeArchived?: boolean;
   limit: number;
   before?: string; // 上一页返回的 nextBefore（不透明游标）
 }
@@ -84,6 +85,7 @@ export class RegistryStore {
     const after = params.before ? decodeCursor(params.before) : null;
     const sorted = [...this.tasks.values()]
       .filter((t) => params.ownerToken === undefined || t.ownerToken === params.ownerToken)
+      .filter((t) => !params.excludeArchived || t.archived !== true)
       .sort(compareByActivityDesc)
       .filter((t) => after === null || compareByActivityDesc(t, after) > 0);
     const page = sorted.slice(0, limit);

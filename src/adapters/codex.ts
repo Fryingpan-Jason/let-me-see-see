@@ -75,7 +75,16 @@ export function turnStartParams(threadId: string | null, prompt: string, effort?
 
 export interface CodexTurnState {
   activeTurnId: string | null;
-  turnText: string;
+  turnText: string; // 全部流式增量（含 commentary），只作最后兜底
+  finalAnswer?: string; // phase=final_answer 的 agentMessage
+  lastMessage?: { itemId: string; text: string }; // 本轮最后一条 agentMessage
+}
+
+/** 新回合从空白开始累计，不带上一回合的残留。 */
+function resetTurnText(state: CodexTurnState): void {
+  state.turnText = '';
+  delete state.finalAnswer;
+  delete state.lastMessage;
 }
 
 /** 把 app-server 的通知翻译成适配器回调。cwd 用于把相对路径解析成绝对路径。 */
@@ -97,6 +106,10 @@ export function createCodexEventHandler(
       case 'item/agentMessage/delta':
         if (typeof p.delta === 'string') {
           state.turnText += p.delta;
+          if (typeof p.itemId === 'string') {
+            const same = state.lastMessage?.itemId === p.itemId;
+            state.lastMessage = { itemId: p.itemId, text: (same ? state.lastMessage!.text : '') + p.delta };
+          }
           cb.onTextDelta(generation, p.delta);
         }
         return;
@@ -105,7 +118,10 @@ export function createCodexEventHandler(
         const item = p.item ?? {};
         const done = method === 'item/completed';
         const status = done ? (item.status === 'failed' || item.status === 'declined' || (typeof item.exitCode === 'number' && item.exitCode !== 0) ? 'failed' : 'completed') : 'started';
-        if (item.type === 'commandExecution') {
+        if (done && item.type === 'agentMessage' && typeof item.text === 'string') {
+          state.lastMessage = { itemId: String(item.id ?? ''), text: item.text };
+          if (item.phase === 'final_answer') state.finalAnswer = item.text;
+        } else if (item.type === 'commandExecution') {
           cb.onActivity(generation, `执行命令 ${truncateText(String(item.command ?? ''), 80).text}`, 'shell', status, truncateText(String(item.command ?? ''), DETAIL_CHARS).text);
         } else if (item.type === 'fileChange') {
           const files: string[] = Array.isArray(item.changes) ? item.changes.map((c: any) => String(c?.path ?? '')).filter(Boolean) : [];
@@ -130,11 +146,12 @@ export function createCodexEventHandler(
       case 'turn/completed': {
         const turn = p.turn ?? {};
         if (state.activeTurnId !== null && turn.id !== undefined && turn.id !== state.activeTurnId) return; // 不是当前回合
-        const finalText = agentText(turn.items) || state.turnText.trim();
+        // 实测 turn/completed 的 items 常为空（itemsView=notLoaded），所以靠本轮的 item/completed 与增量认最终消息
+        const finalText = agentText(turn.items) || (state.finalAnswer ?? state.lastMessage?.text ?? state.turnText).trim();
         const info = turn.error?.codexErrorInfo;
         const msg = String(turn.error?.message ?? '');
         state.activeTurnId = null;
-        state.turnText = '';
+        resetTurnText(state);
         if (turn.status === 'failed' && (pendingQuota !== null || (typeof info === 'string' && QUOTA_ERROR_CODES.has(info)) || QUOTA_TEXT_RE.test(msg))) {
           cb.onQuotaExhausted(generation, pendingQuota ?? `Codex：${typeof info === 'string' ? info : ''} ${msg}`.trim());
         } else if (turn.status === 'failed') {
@@ -153,12 +170,12 @@ export function createCodexEventHandler(
   };
 }
 
-/** 回合的最终回复：优先 phase=final_answer 的 agentMessage，否则拼接全部 agentMessage。 */
+/** 回合的最终回复：优先 phase=final_answer 的 agentMessage，否则取最后一条（中间的 commentary 不算结论）。 */
 function agentText(items: unknown): string {
   if (!Array.isArray(items)) return '';
   const msgs = items.filter((i: any) => i?.type === 'agentMessage' && typeof i.text === 'string') as Array<{ text: string; phase?: string }>;
   const finals = msgs.filter((m) => m.phase === 'final_answer');
-  return (finals.length ? finals : msgs).map((m) => m.text).join('\n').trim();
+  return (finals.length ? finals : msgs.slice(-1)).map((m) => m.text).join('\n').trim();
 }
 
 /** thread/read({ includeTurns: true }) 的结果 → 统一历史消息。 */
@@ -292,7 +309,7 @@ export class CodexAdapter implements HarnessAdapter {
 
     const sendTurn = async (prompt: string): Promise<void> => {
       await ready;
-      state.turnText = ''; // 新回合从空白开始累计，不带上一回合的残留
+      resetTurnText(state);
       const r = await peer.request<{ turn?: { id?: string } }>('turn/start', turnStartParams(threadId, prompt, opts.effort), HANDSHAKE_TIMEOUT_MS);
       if (r.turn?.id) state.activeTurnId = r.turn.id;
     };

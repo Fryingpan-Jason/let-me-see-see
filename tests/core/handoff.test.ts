@@ -302,8 +302,11 @@ test('交还：锁外读回最新结论 → idle、轮数清零、handback_compl
   await toTakeoverDone(h, id);
   h.adapter.readHistory = async () => history('旧结论', '用户在终端里改出来的新结论');
   const r = await h.tm.handback(id, '  我把方向改成了 B 方案  ');
-  assert.deepEqual(r, { taskId: id, state: 'idle' });
+  assert.deepEqual([r.taskId, r.state], [id, 'idle']);
+  assert.equal(r.handbackPackage.completeness, 'best_effort', '终端接手只能靠历史读回，如实标注');
   const task = h.registry.getTask(id)!;
+  assert.equal(task.lastHandbackId, r.handbackId);
+  assert.equal(task.takeoverChannel, null);
   assert.equal(task.autoRounds, 0);
   assert.equal(task.detachMode, false);
   assert.equal(task.lastTurnSummary, '用户在终端里改出来的新结论');

@@ -29,7 +29,7 @@ const WHITELIST: Record<string, string[]> = {
   // node:url 为 S2 新增（fileURLToPath 定位 bin/job-guard.exe），待 agy 同步进 blueprint #7
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
-  'src/infra/workspace-diff.ts': ['node:child_process', 'src/shared/paths.ts'],
+  'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
   // Layer 2
   'src/store/config-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts', 'zod'],
   'src/store/registry-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
@@ -43,6 +43,7 @@ const WHITELIST: Record<string, string[]> = {
   // Layer 4
   'src/core/state-machine.ts': ['src/shared/types.ts'],
   'src/core/conflict-tracker.ts': ['src/shared/paths.ts', 'src/infra/workspace-diff.ts'],
+  'src/core/panel-timeline.ts': ['src/shared/types.ts', 'src/shared/protocol-utils.ts'],
   'src/core/task-manager.ts': [
     ...SHARED,
     'src/infra/win-process.ts',
@@ -51,6 +52,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/adapters/index.ts',
     'src/core/state-machine.ts',
     'src/core/conflict-tracker.ts',
+    'src/core/panel-timeline.ts',
   ],
   // Layer 5
   'src/daemon/http-server.ts': [
@@ -67,6 +69,7 @@ const WHITELIST: Record<string, string[]> = {
   // src/infra/atomic-fs.ts 为 S5 新增（写 daemon.log），待 agy 同步进 blueprint #22
   'src/daemon/main.ts': [
     'src/infra/atomic-fs.ts',
+    'src/infra/job-object.ts',
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
     'src/infra/security.ts',
@@ -76,6 +79,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/http-server.ts',
   ],
   'src/mcp/server.ts': [
+    'node:fs/promises',
     '@modelcontextprotocol/sdk',
     'zod',
     'src/shared/types.ts',

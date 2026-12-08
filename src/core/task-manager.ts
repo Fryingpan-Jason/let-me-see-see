@@ -1,6 +1,6 @@
 // 蓝图 #20 · Layer 4：大管家——把任务卡片、状态机、定时器和适配器串在一起。
 // 允许导入：../shared/*、../infra/win-process.js、../store/*、../adapters/adapter.js、../adapters/index.js、
-//           ./state-machine.js、./conflict-tracker.js（绝不导入 ws / HTTP）。
+//           ./state-machine.js、./conflict-tracker.js、./panel-timeline.js（绝不导入 ws / HTTP）。
 //
 // 三条铁律（design §4.1 / §4.2）：
 // ① 所有改任务状态的入口——MCP 操作、适配器回调、全部定时器——都进同一把单任务锁 withTaskLock；
@@ -10,16 +10,21 @@
 // S4：spawn / reply（含空闲回收后的自动 resume）/ cancel、往返软上限、额度用尽、空闲回收、看门狗。
 // S5：claim / transcript / 重启恢复 / gracefulStopAll。
 // S6：接手与交还（handoff / attach / handback）、网页按钮（继续放行 / 重试 / 中止）、可能冲突跟踪。
+// 方案 A（严格单写者）：面板接手 / 面板单聊 / 分层交还包 / 时间线 / 归档。运行中绝不插话；人类回合不计往返轮数。
 
 import {
   HARNESS_TYPES,
   type AttachSpec,
+  type HandbackPackage,
   type HarnessType,
   type HubEventType,
   type HubEvent,
+  type PanelTurnItem,
+  type TakeoverChannel,
   type TaskRecord,
   type TaskState,
   type TranscriptMessage,
+  type TurnActor,
   type UiStreamMessage,
 } from '../shared/types.js';
 import { normalizeTaskId, normalizeWinPath, ValidationError } from '../shared/paths.js';
@@ -30,8 +35,19 @@ import type { RegistryStore } from '../store/registry-store.js';
 import { launchAttachTerminal, resolveInstallLayout } from '../infra/win-process.js';
 import { extractLatestAssistantText, type AdapterCallbacks, type HarnessAdapter, type RunningSessionHandle } from '../adapters/adapter.js';
 import { getAdapter as defaultGetAdapter } from '../adapters/index.js';
-import { transition, type StateAction } from './state-machine.js';
+import { transition, type StateAction, type TransitionCtx } from './state-machine.js';
 import { ConflictTracker } from './conflict-tracker.js';
+import {
+  addTurnFiles,
+  appendStep,
+  appendStream,
+  closeTurn,
+  fitHandbackBudget,
+  newTurn,
+  rebuildTimeline,
+  sliceHumanTurns,
+  turnEventFields,
+} from './panel-timeline.js';
 
 const SUMMARY_CHARS = 200;
 const MAX_TRANSCRIPT_PAGE = 200;
@@ -40,6 +56,9 @@ const STOP_GRACE_MS = 3000;
 const MAX_NAME_CHARS = 64;
 const MAX_OWNER_TOKEN_CHARS = 128;
 const MAX_HUMAN_NOTE_CHARS = 2000;
+/** 单条人类消息上限：超了直接拒绝，保证收下的原话能逐字交还。 */
+export const MAX_HUMAN_TEXT_CHARS = 20_000;
+const HUMAN_STOPPED = '用户停下了这一轮';
 export const NO_NEW_TURN_NOTE = '（接手期间没有新回合）';
 
 /** 无回合运行、无人接手、可空闲回收后台进程的状态（requirements §4 矩阵“空闲 10 分钟回收”列）。 */
@@ -77,6 +96,22 @@ export interface SpawnResult {
   latestSeq: number;
 }
 
+export interface HandbackResult {
+  taskId: string;
+  state: TaskState;
+  handbackId: string;
+  handbackPackage: HandbackPackage;
+}
+
+export interface PanelTaskDetail {
+  task: Omit<TaskRecord, 'ownerToken'>;
+  initialPrompt: string;
+  turns: PanelTurnItem[];
+  handbackPreview: HandbackPackage | null;
+  conflicts: string[];
+  latestSeq: number;
+}
+
 export interface StopReport {
   gracefulClosed: number;
   forceKilled: number;
@@ -105,6 +140,9 @@ interface TaskRuntime {
   lastReplyBeforeTakeover: string | null; // 进入接手时的最近一次完整回复，交还时判断“接手期间有没有新回合”
   lastFullReply: string | null; // 本次 Daemon 运行期间最近一次回合的完整回复（不落盘）
   pendingTouched: Set<string>; // 回合内改动的文件，回合结束时并入任务卡片
+  timeline: PanelTurnItem[] | null; // 结构化时间线（首次用到时按事件日志回填）
+  turn: PanelTurnItem | null; // 进行中的回合
+  finishingTurn: PanelTurnItem | null; // 人类回合已出结果、正在锁外扫工作区差量
   watchdogTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   handoffInterruptTimer?: NodeJS.Timeout; // S6
@@ -121,6 +159,8 @@ export class TaskManager {
   private readonly taskLocks = new Map<string, Promise<unknown>>();
   /** 已被主动退役、正在关闭的旧进程（cancel / 空闲回收），stop 时兜底强杀。键："任务号:代际"。 */
   private readonly retiring = new Map<string, RunningSessionHandle>();
+  /** 任务号 → 旧进程关闭完成的承诺：同一会话要换写入方前先等它（单写者）。 */
+  private readonly closingProcs = new Map<string, Promise<void>>();
   private uiBroadcast: (msg: UiStreamMessage) => void = () => undefined;
   private disconnectAttachConn: (connId: string) => void = () => undefined;
   private readonly launchTerminal: (taskId: string) => void;
@@ -185,6 +225,7 @@ export class TaskManager {
       detachMode: false,
       stalledWarning: false,
       autoRounds: 0,
+      initialPrompt: prompt,
       lastPrompt: prompt,
       lastTurnSummary: '',
       touchedFiles: [],
@@ -199,12 +240,13 @@ export class TaskManager {
       const rt = this.runtime(id);
       const wrapper = this.deps.config.get().authWrapperPrompt.trim();
       const wrapped = wrapper === '' ? prompt : `${wrapper}\n\n${prompt}`;
+      this.beginTurn(task, rt, 'orchestrator', prompt);
       const err = await this.startProcess(task, rt, adapter, wrapped, null);
       if (err) {
         this.apply(task, 'start_failed');
         task.lastError = err;
         await this.save(task);
-        await this.emit(task, 'failed', { error: err });
+        await this.emit(task, 'failed', { error: err, ...this.endTurn(rt, { error: err }) });
       }
       return { taskId: id, ownerToken, state: task.state, latestSeq: this.deps.events.getLatestSeq() };
     });
@@ -216,13 +258,16 @@ export class TaskManager {
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       this.assertOwner(task, ownerToken);
+      this.assertNotPanelTurn(task);
       this.apply(task, 'reply');
       delete task.lastError;
+      delete task.archived;
       task.lastPrompt = text;
       task.stalledWarning = false;
       task.lastActivityAt = this.iso();
       const rt = this.runtime(id);
       clearTimeout(rt.idleTimer);
+      this.beginTurn(task, rt, 'orchestrator', text);
       await this.save(task);
 
       if (rt.handle) {
@@ -239,7 +284,7 @@ export class TaskManager {
           this.apply(task, 'turn_failed');
           task.lastError = err;
           await this.save(task);
-          await this.emit(task, 'turn_failed', { error: err });
+          await this.emit(task, 'turn_failed', { error: err, ...this.endTurn(rt, { error: err }) });
         }
       }
       return { taskId: id, state: task.state };
@@ -255,14 +300,20 @@ export class TaskManager {
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       this.assertOwner(task, ownerToken);
+      this.assertNotPanelTurn(task);
       return this.cancelInLock(task, '主控取消了尚未完成的启动');
     });
   }
 
-  /** 网页 [中止]：与 cancel 同语义，但由本机状态页发起，不要求 owner_token。 */
+  /** 网页 [中止]：与 cancel 同语义，但由用户发起，不要求 owner_token；停的是人类回合时仍保持接手态。 */
   public async abort(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const id = parseTaskId(rawTaskId);
-    return this.withTaskLock(id, async () => this.cancelInLock(this.loadTask(id), '用户在状态页中止了尚未完成的启动'));
+    const added = await this.scanPanelTurn(id);
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      if (isPanelTurn(task)) return this.stopHumanTurn(task, this.runtime(id), added);
+      return this.cancelInLock(task, '用户在状态页中止了尚未完成的启动');
+    });
   }
 
   private async cancelInLock(task: TaskRecord, failedReason: string): Promise<{ taskId: string; state: TaskState }> {
@@ -271,6 +322,7 @@ export class TaskManager {
     if (task.state === prev) return { taskId: task.id, state: prev }; // 幂等：无运行中回合
     const rt = this.runtime(task.id);
     this.retireHandle(task.id, rt, true);
+    this.endTurn(rt, { interrupted: true });
     if (task.state !== 'failed') delete task.lastError; // 落到 failed 时下面会写入新的原因
     task.lastActivityAt = this.iso();
     task.stalledWarning = false;
@@ -333,7 +385,8 @@ export class TaskManager {
       await this.withTaskLock(snapshot.id, async () => {
         const task = this.loadTask(snapshot.id);
         const prev = task.state;
-        const r = transition(prev, 'daemon_restart', { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+        const panelTurn = isPanelTurn(task);
+        const r = transition(prev, 'daemon_restart', transitionCtx(task));
         if (!r.ok) return;
         const rt = this.runtime(task.id);
         if (prev === 'takeover') {
@@ -347,8 +400,10 @@ export class TaskManager {
         task.stalledWarning = false; // 离开 working 后不残留看门狗告警
         task.lastActivityAt = this.iso();
         if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = 'AgentHub 重启打断了打开终端，需要的话再点一次「点开亲自聊」';
+        if (panelTurn) task.interruptedMidTurn = true;
+        const turnFields = prev === 'working' ? this.interruptedTurnFields(task, rt) : {};
         await this.save(task);
-        if (r.nextState === 'idle') await this.emit(task, 'interrupted_by_restart', { error: '最后一轮因 Daemon 重启未完成' });
+        if (r.nextState === 'idle' || panelTurn) await this.emit(task, 'interrupted_by_restart', { error: '最后一轮因 Daemon 重启未完成', ...turnFields });
         else if (r.nextState === 'failed') await this.emit(task, 'failed', { error: 'Daemon 重启时任务尚未建立会话' });
       });
     }
@@ -395,13 +450,16 @@ export class TaskManager {
       await this.withTaskLock(snapshot.id, async () => {
         const task = this.loadTask(snapshot.id);
         const prev = task.state;
-        const r = transition(prev, 'daemon_stop', { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+        const panelTurn = isPanelTurn(task);
+        const r = transition(prev, 'daemon_stop', transitionCtx(task));
         if (!r.ok || r.nextState === prev) return;
         task.state = r.nextState;
+        if (panelTurn) task.interruptedMidTurn = true;
+        const turnFields = prev === 'working' ? this.interruptedTurnFields(task, this.runtime(task.id)) : {};
         task.stalledWarning = false; // 离开 working 后不残留看门狗告警
         task.lastActivityAt = this.iso();
         await this.save(task);
-        if (r.nextState === 'idle') await this.emit(task, 'interrupted_by_stop', { error: '当前回合因 agenthub stop 被中止' });
+        if (r.nextState === 'idle' || panelTurn) await this.emit(task, 'interrupted_by_stop', { error: '当前回合因 agenthub stop 被中止', ...turnFields });
         else if (r.nextState === 'failed') await this.emit(task, 'failed', { error: 'agenthub stop 时任务尚未建立会话' });
       });
     }
@@ -454,6 +512,20 @@ export class TaskManager {
       }
 
       // 进入 handing_off
+      if (task.takeoverStartSeq == null) task.takeoverStartSeq = this.deps.events.getLatestSeq();
+      task.takeoverChannel = 'terminal';
+      task.terminalUsed = true;
+      delete task.archived;
+      let turnFields: Partial<HubEvent> = {};
+      if (prev === 'working') {
+        task.interruptedMidTurn = true;
+        const human = rt.turn?.actor === 'human';
+        const fields = this.endTurn(rt, { interrupted: true });
+        // 打断的是面板里的人类回合：单独补一条结束记录，交还时能对上号
+        if (human) await this.emit(task, 'turn_failed', { ...fields, error: '切到原生终端，打断了这一轮' });
+        else turnFields = fields;
+      }
+      this.afterTurnScan(id, task.cwd); // 先把接手前的改动归属清楚并立基线，交还时的差量才只含终端里的改动
       rt.handoffEpoch += 1;
       rt.terminalLaunched = false;
       rt.lastReplyBeforeTakeover = rt.lastFullReply;
@@ -464,7 +536,7 @@ export class TaskManager {
       this.flushTouched(task, rt);
       await this.save(task);
       // detached 点 [再次接手]：进入 detached 时已发过唯一一次 user_detached，不再重复
-      if (prev !== 'detached') await this.emit(task, detach ? 'user_detached' : 'user_takeover');
+      if (prev !== 'detached') await this.emit(task, detach ? 'user_detached' : 'user_takeover', turnFields);
 
       const h = rt.handle;
       if (h) {
@@ -551,58 +623,166 @@ export class TaskManager {
     });
   }
 
+  // ───────────────────────────── 面板接手与单聊（方案 A：严格单写者） ─────────────────────────────
+
   /**
-   * 网页 [交还给主控]（带可选备注）。遵守铁律 ②：锁外调官方接口读回最新结论；
-   * 读回成功再进锁校验状态与 handoffEpoch 后转 idle、清零轮数，写 handback_completed。
-   * 读回失败：留在原态、记 lastError 并报错（可重试交还或再次接手）。
+   * 用户显式介入（「停下来让我聊」）：运行中的回合先优雅打断；任务进入 takeover_done(panel)，锁住主控。
+   * 停的是自己的人类回合时只停那一轮。
    */
-  public async handback(rawTaskId: string, humanNote?: string): Promise<{ taskId: string; state: TaskState }> {
+  public async panelTakeover(rawTaskId: string): Promise<{ taskId: string; state: TaskState; interruptedMidTurn: boolean }> {
+    const id = parseTaskId(rawTaskId);
+    const added = await this.scanPanelTurn(id);
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      const rt = this.runtime(id);
+      const prev = task.state;
+      const done = () => ({ taskId: id, state: task.state, interruptedMidTurn: task.interruptedMidTurn === true });
+      if (isPanelTurn(task)) {
+        await this.stopHumanTurn(task, rt, added);
+        return done();
+      }
+      if (prev === 'takeover_done' && task.takeoverChannel === 'panel') return done();
+
+      const interrupting = prev === 'working' || prev === 'starting';
+      this.apply(task, 'panel_takeover');
+      if (interrupting) this.retireHandle(id, rt, true);
+      const fromTakeover = prev === 'takeover_done'; // 从终端接手态（或旧数据）切过来
+      this.enterPanelChannel(task, fromTakeover);
+      if (fromTakeover) task.terminalUsed = true;
+      if (interrupting) task.interruptedMidTurn = true;
+      delete task.archived;
+      const turnFields = interrupting ? this.endTurn(rt, { interrupted: true }) : {};
+      clearTimeout(rt.idleTimer);
+      this.flushTouched(task, rt);
+      await this.save(task);
+      if (!fromTakeover) await this.emit(task, 'user_takeover', turnFields);
+      this.armIdleRecycle(id, rt);
+      if (interrupting) this.afterTurnScan(id, task.cwd);
+      return done();
+    });
+  }
+
+  /**
+   * 用户在面板里给子代理发一句话。只在 idle 或面板接手态放行（运行中禁止插话）；经同一个 adapter.sendTurn 转发，
+   * 不计无人值守往返轮数；回合结束后回到 takeover_done(panel)，主控一直锁着，直到用户显式交还。
+   */
+  public async sendHumanTurn(rawTaskId: string, message: string): Promise<{ taskId: string; state: TaskState }> {
+    const id = parseTaskId(rawTaskId);
+    const text = parseNonEmpty(message, 'text');
+    if (text.length > MAX_HUMAN_TEXT_CHARS) throw new TaskError('invalid_input', `单条消息最多 ${MAX_HUMAN_TEXT_CHARS} 字，请分开发`);
+    const before = this.loadTask(id);
+    this.assertCanChat(before);
+    await this.tracker.markBaseline(before.cwd).catch(() => undefined); // 本轮改动的起点
+
+    for (;;) {
+      await this.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
+      const result = await this.withTaskLock(id, async () => {
+        if (this.closingProcs.has(id)) return null;
+        const task = this.loadTask(id);
+        this.assertCanChat(task);
+        const rt = this.runtime(id);
+        const entering = task.state === 'idle';
+        if (entering) this.enterPanelChannel(task, false);
+        this.apply(task, 'human_turn_start');
+        delete task.lastError;
+        delete task.archived;
+        task.stalledWarning = false;
+        task.lastActivityAt = this.iso();
+        clearTimeout(rt.idleTimer);
+        const turn = this.beginTurn(task, rt, 'human', text); // 须在写事件之前：时间线回填不能把本轮算两遍
+        await this.save(task);
+        if (entering) await this.emit(task, 'user_takeover');
+        await this.emit(task, 'human_message', { actor: 'human', userText: text });
+
+        if (rt.handle) {
+          const h = rt.handle;
+          h.sendTurn(text).catch((e: Error) => {
+            this.log(`任务 #${id} 发送人类回合失败，强杀进程交给退出回调处理：${e.message}`);
+            void h.forceKill().catch(() => undefined);
+          });
+          this.armWatchdog(id, rt);
+        } else {
+          const err = await this.startProcess(task, rt, this.getAdapter(task.harness), text, task.sessionId);
+          if (err) await this.endHumanTurn(task, rt, turn, 'turn_failed', { error: err }, []);
+        }
+        return { taskId: id, state: task.state };
+      });
+      if (result) return result;
+    }
+  }
+
+  /**
+   * 交还给主控（带可选备注）。
+   * - 纯面板接手：按 takeoverStartSeq 从事件流精确切出人类原话与子代理回复（completeness=complete）。
+   * - 动用过原生终端（或旧数据）：锁外调官方接口读回最新结论，如实标 best_effort / possibly_incomplete；
+   *   读回失败则留在原态、记 lastError 并报错（可重试交还或再次接手）。
+   */
+  public async handback(rawTaskId: string, humanNote?: string): Promise<HandbackResult> {
     const id = parseTaskId(rawTaskId);
     const note = humanNote?.trim() ? truncateText(humanNote.trim(), MAX_HUMAN_NOTE_CHARS).text : undefined;
 
     const snap = await this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
-      const r = transition(task.state, 'handback_succeeded', { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+      const r = transition(task.state, 'handback_succeeded', transitionCtx(task));
       if (!r.ok) throw new TaskError('invalid_state', `任务 #${id} 当前不能交还：${r.reason}`);
       if (!task.sessionId) throw new TaskError('invalid_state', `任务 #${id} 没有会话，无法读回结论`);
-      return { task, epoch: this.runtime(id).handoffEpoch };
+      return { task, epoch: this.runtime(id).handoffEpoch, panelOnly: task.takeoverChannel === 'panel' && !task.terminalUsed };
     });
 
-    let latest: string | null;
-    try {
-      const profileDir = this.deps.config.get().profiles[snap.task.harness][snap.task.profile]?.configDir;
-      const history = await this.getAdapter(snap.task.harness).readHistory({
-        cwd: snap.task.cwd,
-        sessionId: snap.task.sessionId!,
-        ...(profileDir ? { profileDir } : {}),
-      });
-      latest = extractLatestAssistantText(history);
-    } catch (err) {
-      const msg = `读取终端里的最新结论失败：${(err as Error).message}`;
-      await this.withTaskLock(id, async () => {
-        const t = this.loadTask(id);
-        t.lastError = msg;
-        await this.save(t);
-      });
-      throw new TaskError('readback_failed', `${msg}（可稍后再点「交给主控继续」，或「点开亲自聊」）`);
+    let latest: string | null = null;
+    let terminalDiff: string[] = [];
+    if (!snap.panelOnly) {
+      try {
+        const profileDir = this.deps.config.get().profiles[snap.task.harness][snap.task.profile]?.configDir;
+        const history = await this.getAdapter(snap.task.harness).readHistory({
+          cwd: snap.task.cwd,
+          sessionId: snap.task.sessionId!,
+          ...(profileDir ? { profileDir } : {}),
+        });
+        latest = extractLatestAssistantText(history);
+      } catch (err) {
+        const msg = `读取终端里的最新结论失败：${(err as Error).message}`;
+        await this.withTaskLock(id, async () => {
+          const t = this.loadTask(id);
+          t.lastError = msg;
+          await this.save(t);
+        });
+        throw new TaskError('readback_failed', `${msg}（可稍后再点「交给主控继续」，或「点开亲自聊」）`);
+      }
+      terminalDiff = await this.tracker.refreshWorkspaceDiff(snap.task.cwd, id, this.activeIn(snap.task.cwd)).catch(() => []);
     }
 
     return this.withTaskLock(id, async () => {
       const task = this.loadTask(id);
       const rt = this.runtime(id);
       if (rt.handoffEpoch !== snap.epoch) throw new TaskError('invalid_state', `任务 #${id} 在交还期间又被接手了，请重试`);
+      const pkg = this.buildHandback(task, `hb_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`, note, terminalDiff);
       this.apply(task, 'handback_succeeded');
-      const before = rt.lastReplyBeforeTakeover?.trim() ?? null;
-      const noNewTurn = latest === null || (before !== null && latest === before);
-      const body = noNewTurn ? `${NO_NEW_TURN_NOTE}${latest ? `\n${latest}` : ''}` : latest!;
+
+      let body: string;
+      if (snap.panelOnly) {
+        const last = pkg.humanTurns.at(-1)?.childFinal;
+        body = last ?? `${NO_NEW_TURN_NOTE}${task.lastTurnSummary ? `\n${task.lastTurnSummary}` : ''}`;
+      } else {
+        const before = rt.lastReplyBeforeTakeover?.trim() ?? null;
+        const noNewTurn = latest === null || (before !== null && latest === before);
+        body = noNewTurn ? `${NO_NEW_TURN_NOTE}${latest ? `\n${latest}` : ''}` : latest!;
+        if (noNewTurn) pkg.completeness = 'possibly_incomplete';
+        if (latest) task.lastTurnSummary = truncateText(latest, SUMMARY_CHARS).text;
+        rt.lastFullReply = latest;
+      }
       const reply = truncateText(body, this.deps.config.get().maxWaitTextChars);
+
       task.autoRounds = 0;
       task.detachMode = false;
       task.stalledWarning = false;
+      task.takeoverChannel = null;
+      task.takeoverStartSeq = null;
+      task.terminalUsed = false;
+      task.interruptedMidTurn = false;
+      task.lastHandbackId = pkg.handbackId;
       delete task.lastError;
-      if (latest) task.lastTurnSummary = truncateText(latest, SUMMARY_CHARS).text;
       task.lastActivityAt = this.iso();
-      rt.lastFullReply = latest;
       rt.lastReplyBeforeTakeover = null;
       rt.terminalLaunched = false;
       await this.save(task);
@@ -610,9 +790,201 @@ export class TaskManager {
         replyText: reply.text,
         ...(reply.truncated ? { truncated: true } : {}),
         ...(note ? { humanNote: note } : {}),
+        handbackId: pkg.handbackId,
+        handbackPackage: pkg,
       });
-      return { taskId: id, state: task.state };
+      this.armIdleRecycle(id, rt);
+      return { taskId: id, state: task.state, handbackId: pkg.handbackId, handbackPackage: pkg };
     });
+  }
+
+  /** 归档只影响面板分组；任务没有终点，再次 reply / 单聊 / 接手会自动取消归档。 */
+  public async archiveTask(rawTaskId: string, archived = true): Promise<{ taskId: string; archived: boolean }> {
+    const id = parseTaskId(rawTaskId);
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      if (archived && ['starting', 'working', 'handing_off', 'takeover'].includes(task.state)) {
+        throw new TaskError('invalid_state', `任务 #${id} 还在进行中，停下后才能归档`);
+      }
+      task.archived = archived;
+      await this.save(task);
+      return { taskId: id, archived };
+    });
+  }
+
+  /** 面板单任务详情（只读、绝不含 ownerToken）。 */
+  public async getPanelTaskDetail(rawTaskId: string): Promise<PanelTaskDetail> {
+    const id = parseTaskId(rawTaskId);
+    return this.withTaskLock(id, async () => {
+      const task = this.loadTask(id);
+      const turns = structuredClone(this.timeline(task, this.runtime(id)));
+      const { ownerToken: _owner, ...safe } = task;
+      return {
+        task: safe,
+        initialPrompt: task.initialPrompt ?? '',
+        turns,
+        handbackPreview: task.takeoverChannel === 'panel' ? this.buildHandback(task, 'preview', undefined, []) : null,
+        conflicts: task.possibleConflicts,
+        latestSeq: this.deps.events.getLatestSeq(),
+      };
+    });
+  }
+
+  private assertCanChat(task: TaskRecord): void {
+    if (task.state === 'idle' || (task.state === 'takeover_done' && task.takeoverChannel === 'panel')) return;
+    const why =
+      task.state === 'working' || task.state === 'starting'
+        ? '子代理正在运行，运行中不能插话；请先点「停下来让我聊」'
+        : task.state === 'takeover_done'
+          ? '当前是终端接手态，请先点「停下来让我聊」切到面板'
+          : task.state === 'paused_round_limit' || task.state === 'quota_exhausted'
+            ? '请先点「停下来让我聊」接手'
+            : `当前状态（${task.state}）不能发消息`;
+    throw new TaskError('invalid_state', `任务 #${task.id}：${why}`);
+  }
+
+  private assertNotPanelTurn(task: TaskRecord): void {
+    if (isPanelTurn(task)) throw new TaskError('invalid_state', `任务 #${task.id} 当前不能执行该操作：用户接手中`);
+  }
+
+  /** keepStart：从另一种接手方式切过来时保留原起点与打断标记。 */
+  private enterPanelChannel(task: TaskRecord, keepStart: boolean): void {
+    task.takeoverChannel = 'panel';
+    if (!keepStart || task.takeoverStartSeq == null) task.takeoverStartSeq = this.deps.events.getLatestSeq();
+    if (!keepStart) {
+      task.terminalUsed = false;
+      task.interruptedMidTurn = false;
+    }
+    task.lastActivityAt = this.iso();
+  }
+
+  private buildHandback(task: TaskRecord, handbackId: string, humanNote: string | undefined, terminalDiff: string[]): HandbackPackage {
+    const start = task.takeoverStartSeq ?? null;
+    const lost = start !== null && start + 1 < this.deps.events.getMinRetainedSeq(); // 接手起点之后的事件已被裁剪
+    const humanTurns = start === null ? [] : sliceHumanTurns(this.taskEvents(task.id, start));
+    const channel: TakeoverChannel | null = task.takeoverChannel ?? null;
+    let completeness: HandbackPackage['completeness'] = 'complete';
+    if (channel === null || start === null || lost) completeness = 'possibly_incomplete';
+    else if (channel === 'terminal' || task.terminalUsed) completeness = 'best_effort';
+    return fitHandbackBudget(
+      {
+        handbackId,
+        completeness,
+        interruptedMidTurn: task.interruptedMidTurn === true,
+        ...(humanNote ? { humanNote } : {}),
+        humanTurns,
+        workspaceDiff: [...new Set([...humanTurns.flatMap((t) => t.files), ...terminalDiff])],
+        transcriptRef: { taskId: task.id, fromSeq: start ?? 0 },
+      },
+      this.deps.config.get().maxWaitTextChars,
+    );
+  }
+
+  /** 人类回合进行中时先在锁外抓一次工作区差量（停下这一轮也要记得它改过什么）。 */
+  private async scanPanelTurn(taskId: string): Promise<string[]> {
+    const task = this.deps.registry.getTask(taskId);
+    if (!task || !isPanelTurn(task)) return [];
+    return this.tracker.refreshWorkspaceDiff(task.cwd, taskId, this.activeIn(task.cwd)).catch(() => []);
+  }
+
+  private async stopHumanTurn(task: TaskRecord, rt: TaskRuntime, added: string[]): Promise<{ taskId: string; state: TaskState }> {
+    const turn = rt.turn ?? this.beginTurn(task, rt, 'human', '');
+    this.retireHandle(task.id, rt, true);
+    task.interruptedMidTurn = true;
+    await this.endHumanTurn(task, rt, turn, 'turn_failed', { error: HUMAN_STOPPED, interrupted: true }, added);
+    return { taskId: task.id, state: task.state };
+  }
+
+  /** 锁内：结束一个人类回合，回到面板接手态（不增加往返轮数、不通知主控 wait）。 */
+  private async endHumanTurn(
+    task: TaskRecord,
+    rt: TaskRuntime,
+    turn: PanelTurnItem,
+    type: 'turn_completed' | 'turn_failed' | 'quota_exhausted',
+    result: { finalText?: string; error?: string; interrupted?: boolean },
+    added: string[],
+  ): Promise<void> {
+    clearTimeout(rt.watchdogTimer);
+    addTurnFiles(turn, [...rt.pendingTouched, ...added]);
+    this.flushTouched(task, rt);
+    task.touchedFiles = [...new Set([...task.touchedFiles, ...added])];
+    task.possibleConflicts = this.tracker.conflictsFor(task.cwd, task.id);
+    this.apply(task, 'human_turn_end');
+    task.stalledWarning = false;
+    task.lastActivityAt = this.iso();
+    if (result.error !== undefined) task.lastError = result.error;
+    if (result.finalText !== undefined) {
+      task.lastTurnSummary = truncateText(result.finalText.trim(), SUMMARY_CHARS).text;
+      rt.lastFullReply = result.finalText;
+    }
+    rt.finishingTurn = null;
+    const fields = this.endTurn(rt, result);
+    const reply = result.finalText === undefined ? null : truncateText(result.finalText, this.deps.config.get().maxWaitTextChars);
+    await this.save(task);
+    await this.emit(task, type, {
+      ...fields,
+      actor: 'human',
+      ...(reply ? { replyText: reply.text, ...(reply.truncated ? { truncated: true } : {}) } : {}),
+      ...(result.error !== undefined ? { error: result.error } : {}),
+    });
+    this.armIdleRecycle(task.id, rt);
+  }
+
+  /** 人类回合出结果：锁外抓工作区差量（Codex 用 shell 写文件不报工具事件），再进锁收尾。 */
+  private finishHumanTurn(taskId: string, cwd: string, turn: PanelTurnItem, finalText: string): void {
+    void (async () => {
+      const added = await this.tracker.refreshWorkspaceDiff(cwd, taskId, this.activeIn(cwd)).catch(() => []);
+      await this.withTaskLock(taskId, async () => {
+        const task = this.loadTask(taskId);
+        const rt = this.runtime(taskId);
+        if (rt.turn !== turn || !isPanelTurn(task)) return; // 期间被停下或停机了
+        await this.endHumanTurn(task, rt, turn, 'turn_completed', { finalText }, added);
+      });
+    })().catch((e: Error) => this.log(`任务 #${taskId} 收尾人类回合出错：${e.message}`));
+  }
+
+  // ───────────────────────────── 时间线 ─────────────────────────────
+
+  private timeline(task: TaskRecord, rt: TaskRuntime): PanelTurnItem[] {
+    return (rt.timeline ??= rebuildTimeline(task, this.taskEvents(task.id, 0)));
+  }
+
+  private beginTurn(task: TaskRecord, rt: TaskRuntime, actor: TurnActor, prompt: string): PanelTurnItem {
+    rt.turn = newTurn(this.timeline(task, rt), actor, prompt, this.iso());
+    rt.finishingTurn = null;
+    return rt.turn;
+  }
+
+  /** 结束进行中的回合，返回要附在结束事件上的字段（没有进行中的回合则为空）。 */
+  private endTurn(rt: TaskRuntime, result: { finalText?: string; error?: string; interrupted?: boolean }): Partial<HubEvent> {
+    const turn = rt.turn;
+    if (!turn) return {};
+    rt.turn = null;
+    addTurnFiles(turn, rt.pendingTouched);
+    closeTurn(turn, this.iso(), result);
+    return turnEventFields(turn);
+  }
+
+  /** 重启 / 停机打断的回合：内存里没有时，从任务卡片与事件日志找回指令原文。 */
+  private interruptedTurnFields(task: TaskRecord, rt: TaskRuntime): Partial<HubEvent> {
+    if (rt.turn) return this.endTurn(rt, { interrupted: true });
+    if (task.takeoverChannel !== 'panel') return { actor: 'orchestrator', userText: task.lastPrompt };
+    const sent = this.taskEvents(task.id, task.takeoverStartSeq ?? 0).filter((e) => e.type === 'human_message').at(-1);
+    return { actor: 'human', userText: sent?.userText ?? '' };
+  }
+
+  /** 某任务在 afterSeq 之后仍保留着的全部事件。 */
+  private taskEvents(taskId: string, afterSeq: number): HubEvent[] {
+    let r = this.deps.events.query({ taskIds: [taskId], afterSeq, limit: Number.MAX_SAFE_INTEGER });
+    if (r.status !== 'ok') r = this.deps.events.query({ taskIds: [taskId], afterSeq: 0, limit: Number.MAX_SAFE_INTEGER });
+    return r.status === 'ok' ? r.events.filter((e) => e.seq > afterSeq) : [];
+  }
+
+  private activeIn(cwd: string): string[] {
+    const key = normalizeWinPath(cwd);
+    return this.allTasks()
+      .filter((t) => normalizeWinPath(t.cwd) === key && (t.state === 'working' || t.state === 'starting'))
+      .map((t) => t.id);
   }
 
   /** 网页 [继续放行]：paused_round_limit → idle，轮数清零，发 resumed_by_user。 */
@@ -642,6 +1014,8 @@ export class TaskManager {
       task.stalledWarning = false;
       task.lastActivityAt = this.iso();
       clearTimeout(rt.idleTimer);
+      delete task.archived;
+      this.beginTurn(task, rt, 'orchestrator', task.lastPrompt);
       await this.save(task);
       if (rt.handle) {
         const h = rt.handle;
@@ -656,7 +1030,7 @@ export class TaskManager {
           this.apply(task, 'turn_failed');
           task.lastError = err;
           await this.save(task);
-          await this.emit(task, 'turn_failed', { error: err });
+          await this.emit(task, 'turn_failed', { error: err, ...this.endTurn(rt, { error: err }) });
         }
       }
       return { taskId: id, state: task.state };
@@ -674,7 +1048,7 @@ export class TaskManager {
     rt.terminalLaunched = true;
     this.armAttachWait(taskId, rt);
     const epoch = rt.handoffEpoch;
-    setImmediate(() => {
+    const launch = (): void => {
       try {
         this.launchTerminal(taskId);
       } catch (err) {
@@ -691,6 +1065,11 @@ export class TaskManager {
           await this.save(task);
         }).catch((e: Error) => this.log(`任务 #${taskId} 处理终端拉起失败出错：${e.message}`));
       }
+    };
+    setImmediate(() => {
+      const closing = this.closingProcs.get(taskId); // 刚退役的旧进程退干净再开终端
+      if (closing) void closing.then(launch);
+      else launch();
     });
   }
 
@@ -712,11 +1091,9 @@ export class TaskManager {
   /** 回合收尾后锁外执行：git 差量补抓（只在同目录无别的任务在跑时归属），再逐个进锁刷新同目录任务的冲突标记。 */
   private afterTurnScan(taskId: string, cwd: string): void {
     void (async () => {
-      const key = normalizeWinPath(cwd);
-      const active = this.allTasks()
-        .filter((t) => normalizeWinPath(t.cwd) === key && (t.state === 'working' || t.state === 'starting'))
-        .map((t) => t.id);
-      const added = await this.tracker.refreshWorkspaceDiff(cwd, taskId, active);
+      const last = this.runtime(taskId).timeline?.at(-1);
+      const added = await this.tracker.refreshWorkspaceDiff(cwd, taskId, this.activeIn(cwd));
+      if (last) addTurnFiles(last, added);
       for (const id of this.tracker.tasksIn(cwd)) {
         await this.withTaskLock(id, async () => {
           const task = this.deps.registry.getTask(id);
@@ -778,6 +1155,7 @@ export class TaskManager {
 
       onTextDelta: (gen, text) =>
         run(gen, 'onTextDelta', async (task, rt) => {
+          if (rt.turn) appendStream(rt.turn, text);
           if (task.state === 'working') this.armWatchdog(taskId, rt);
           if (task.stalledWarning) {
             task.stalledWarning = false;
@@ -788,6 +1166,7 @@ export class TaskManager {
 
       onActivity: (gen, summary, toolName, status, detail) =>
         run(gen, 'onActivity', async (task, rt) => {
+          if (rt.turn) appendStep(rt.turn, { ...(toolName !== undefined ? { toolName } : {}), summary, status: status ?? 'started', at: this.iso() });
           if (task.state === 'working') this.armWatchdog(taskId, rt);
           if (task.stalledWarning) {
             task.stalledWarning = false;
@@ -807,6 +1186,7 @@ export class TaskManager {
       onFileTouched: (gen, normalizedPath) =>
         run(gen, 'onFileTouched', (_task, rt) => {
           rt.pendingTouched.add(normalizedPath);
+          if (rt.turn) addTurnFiles(rt.turn, [normalizedPath]);
         }),
 
       onTurnCompleted: (gen, finalText) =>
@@ -816,6 +1196,14 @@ export class TaskManager {
             return;
           }
           clearTimeout(rt.watchdogTimer);
+          if (isPanelTurn(task)) {
+            const turn = rt.turn ?? this.beginTurn(task, rt, 'human', '');
+            if (rt.finishingTurn === turn) return;
+            rt.finishingTurn = turn;
+            this.finishHumanTurn(taskId, task.cwd, turn, finalText);
+            return;
+          }
+          const fields = this.endTurn(rt, { finalText });
           this.flushTouched(task, rt);
           const cfg = this.deps.config.get();
           const reply = truncateText(finalText, cfg.maxWaitTextChars);
@@ -830,6 +1218,7 @@ export class TaskManager {
           this.apply(task, hitLimit ? 'turn_reached_round_limit' : 'turn_completed');
           await this.save(task);
           await this.emit(task, hitLimit ? 'round_limit_reached' : 'turn_completed', {
+            ...fields,
             replyText: reply.text,
             ...(reply.truncated ? { truncated: true } : {}),
             ...(conflicts.length > 0 ? { conflictFiles: conflicts } : {}),
@@ -842,12 +1231,17 @@ export class TaskManager {
         run(gen, 'onQuotaExhausted', async (task, rt) => {
           if (task.state !== 'working') return;
           clearTimeout(rt.watchdogTimer);
+          if (isPanelTurn(task)) {
+            await this.endHumanTurn(task, rt, rt.turn ?? this.beginTurn(task, rt, 'human', ''), 'quota_exhausted', { error: reason }, []);
+            return;
+          }
+          const fields = this.endTurn(rt, { error: reason });
           this.flushTouched(task, rt);
           this.apply(task, 'quota_exhausted');
           task.lastError = reason;
           task.lastActivityAt = this.iso();
           await this.save(task);
-          await this.emit(task, 'quota_exhausted', { error: reason });
+          await this.emit(task, 'quota_exhausted', { ...fields, error: reason });
           this.armIdleRecycle(taskId, rt);
         }),
 
@@ -862,14 +1256,18 @@ export class TaskManager {
             this.apply(task, 'start_failed');
             task.lastError = why;
             await this.save(task);
-            await this.emit(task, 'failed', { error: why });
+            await this.emit(task, 'failed', { ...this.endTurn(rt, { error: why }), error: why });
+          } else if (isPanelTurn(task) && !expected) {
+            if (rt.turn && rt.finishingTurn === rt.turn) return; // 结果已到手，等收尾即可
+            await this.endHumanTurn(task, rt, rt.turn ?? this.beginTurn(task, rt, 'human', ''), 'turn_failed', { error: why }, []);
           } else if (task.state === 'working' && !expected) {
+            const fields = this.endTurn(rt, { error: why });
             this.flushTouched(task, rt);
             this.apply(task, 'turn_failed');
             task.lastError = why;
             task.lastActivityAt = this.iso();
             await this.save(task);
-            await this.emit(task, 'turn_failed', { error: why });
+            await this.emit(task, 'turn_failed', { ...fields, error: why });
           } else if (task.state === 'handing_off') {
             // 【唯一拉起点】后台进程（当代）退出后才弹原生 CLI，保证同一会话任何时刻只有一个写入方
             clearTimeout(rt.handoffInterruptTimer);
@@ -931,7 +1329,19 @@ export class TaskManager {
       if (interruptFirst) await h.interrupt().catch((e: Error) => this.log(`任务 #${taskId} interrupt 失败（忽略）：${e.message}`));
       await h.closeGracefully();
     };
-    void close().catch((e: Error) => this.log(`任务 #${taskId} 关闭旧进程失败（忽略）：${e.message}`));
+    const limitMs = this.deps.config.get().handoffInterruptTimeoutSec * 1000;
+    let timer: NodeJS.Timeout | undefined;
+    const overdue = new Promise<void>((resolve) => {
+      timer = setTimeout(() => void h.forceKill().catch(() => undefined).then(resolve), limitMs);
+      timer.unref();
+    });
+    const closed: Promise<void> = Promise.race([close(), overdue])
+      .catch((e: Error) => this.log(`任务 #${taskId} 关闭旧进程失败（忽略）：${e.message}`))
+      .then(() => {
+        clearTimeout(timer);
+        if (this.closingProcs.get(taskId) === closed) this.closingProcs.delete(taskId);
+      });
+    this.closingProcs.set(taskId, closed);
   }
 
   /** 看门狗：working 态超过 N 分钟无活动只告警（每次卡住只发一次 watchdog_timeout），不强杀。 */
@@ -943,7 +1353,7 @@ export class TaskManager {
       if (task.state !== 'working' || task.stalledWarning) return;
       task.stalledWarning = true;
       await this.save(task);
-      await this.emit(task, 'watchdog_timeout', { error: `超过 ${ms / 60_000} 分钟没有任何活动` });
+      await this.emit(task, 'watchdog_timeout', { error: `超过 ${ms / 60_000} 分钟没有任何活动`, ...(isPanelTurn(task) ? { actor: 'human' as const } : {}) });
     });
   }
 
@@ -954,7 +1364,8 @@ export class TaskManager {
     const ms = this.deps.config.get().idleRecycleMinutes * 60_000;
     rt.idleTimer = this.scheduleGuardedTimer(taskId, ms, rt, async () => {
       const task = this.loadTask(taskId);
-      if (!RECYCLABLE.has(task.state) || !rt.handle) return;
+      const panelIdle = task.state === 'takeover_done' && task.takeoverChannel === 'panel';
+      if ((!RECYCLABLE.has(task.state) && !panelIdle) || !rt.handle) return;
       this.log(`任务 #${taskId} 空闲满 ${ms / 60_000} 分钟，回收后台进程`);
       this.retireHandle(taskId, rt, false);
     });
@@ -1018,6 +1429,9 @@ export class TaskManager {
         lastReplyBeforeTakeover: null,
         lastFullReply: null,
         pendingTouched: new Set(),
+        timeline: null,
+        turn: null,
+        finishingTurn: null,
       };
       this.runtimes.set(taskId, rt);
     }
@@ -1038,7 +1452,7 @@ export class TaskManager {
   }
 
   private apply(task: TaskRecord, action: StateAction): void {
-    const r = transition(task.state, action, { hasSessionId: task.sessionId !== null, detachMode: task.detachMode });
+    const r = transition(task.state, action, transitionCtx(task));
     if (!r.ok) throw new TaskError('invalid_state', `任务 #${task.id} 当前不能执行该操作：${r.reason}`);
     task.state = r.nextState;
   }
@@ -1076,6 +1490,15 @@ export class TaskManager {
   private iso(): string {
     return new Date(this.now()).toISOString();
   }
+}
+
+/** 正在跑的是面板里的人类回合。 */
+function isPanelTurn(task: TaskRecord): boolean {
+  return task.state === 'working' && task.takeoverChannel === 'panel';
+}
+
+function transitionCtx(task: TaskRecord): TransitionCtx {
+  return { hasSessionId: task.sessionId !== null, detachMode: task.detachMode, panelTurn: isPanelTurn(task) };
 }
 
 // ───────────────────────────── 入参校验 ─────────────────────────────

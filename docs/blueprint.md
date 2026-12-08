@@ -1,6 +1,6 @@
 # AgentHub 完整架构伪代码蓝图（阶段 3 编码前防屎山闸门）
 
-状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7、2026-12-07 真机体验优化与轻量化改造，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-07  
+状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7、2026-12-07 轻量化改造与 2026-12-08 面板方案 A，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-08  
 配套文档：[design.md](./design.md)、[requirements.md](./requirements.md)
 
 > **阅读与编码硬规则（防屎山 4 条红线）**：
@@ -30,7 +30,7 @@
     | 'turn_completed' | 'turn_failed' | 'handback_completed'
     | 'user_takeover' | 'user_detached' | 'claimed'
     | 'watchdog_timeout' | 'round_limit_reached' | 'quota_exhausted'
-    | 'interrupted_by_restart' | 'interrupted_by_stop' | 'resumed_by_user' | 'failed';
+    | 'interrupted_by_restart' | 'interrupted_by_stop' | 'resumed_by_user' | 'human_message' | 'failed';
 
   export interface TaskRecord {
     id: string;                  // 纯数字字符串，如 "1"（展示时拼 "#1"）
@@ -103,6 +103,10 @@
     envExtra: Record<string, string>;  // 必含 AGENTHUB_CHILD="1"
   }
   ```
+- **面板扩展（2026-12-08，全部向后兼容的可选字段）**：
+  - `TaskRecord`：`initialPrompt`、`takeoverChannel`（`panel` / `terminal`）、`takeoverStartSeq`、`terminalUsed`、`interruptedMidTurn`、`archived`、`lastHandbackId`；
+  - `HubEvent`：`actor`、`userText`、`turnStartedAt`、`steps`、`files`、`handbackId`、`handbackPackage`；
+  - 新类型：`TurnStep`、`PanelTurnItem`、`HandbackPackage`（见 [design.md](./design.md) §6.3）。
 - **TODO**：
   - [ ] 补全 `TranscriptMessage`、`UiStreamMessage` 与 `DEFAULT_CONFIG`。
 
@@ -245,7 +249,17 @@
   export interface GuardedProcess {
     readonly guardPid: number | undefined; // job-guard.exe 自身 PID（非目标 CLI PID）
     readonly child: ChildProcess;          // job-guard.exe 进程对象，透明透传目标 CLI 的 stdio 与退出码
+    readonly jobName: string;              // 命名 Job Object
     forceKillTree(): Promise<void>;        // 终止 job-guard.exe -> OS 关闭 Job -> 销毁整棵目标进程树
+  }
+
+  export function observeJobs(observer: JobObserver): () => void   // 订阅笼子生灭
+  export class ProcessGroupGuard implements JobObserver {
+    constructor(opts: { port; jobGuardExe?; checker?; log? })      // checker 仅测试注入
+    registerJob(name): void
+    unregisterJob(name): void
+    isChildConnection(remotePort): Promise<boolean>                // 无活动笼子直接 false
+    close(): void
   }
 
   export function defaultJobGuardPath(): string
@@ -300,8 +314,8 @@
 
 ### 9. `src/infra/workspace-diff.ts`
 - **大白话**：轻量跑一次 `git status`，补抓 Codex 用 PowerShell 直接写文件时没报出来的改动。
-- **允许导入**：`node:child_process`、`../shared/paths.js`。
-- **核心方法**：`snapshotModifiedFiles(cwd: string): Promise<string[]>`（3 秒超时，非 git 仓库安静返回 `[]`）。
+- **允许导入**：`node:child_process`、`node:fs/promises`、`../shared/paths.js`。
+- **核心方法**：`fileStamp(file)`（修改时间 + 大小指纹）、`snapshotModifiedFiles(cwd: string): Promise<string[]>`（3 秒超时，非 git 仓库安静返回 `[]`）。
 
 ---
 
@@ -472,11 +486,16 @@
 ### 19. `src/core/conflict-tracker.ts`
 - **大白话**：盯住每个文件夹里各个子代理改了哪些文件，发现两家改了同一个就报“可能冲突”。
 - **允许导入**：`../shared/paths.js`、`../infra/workspace-diff.js`。
-- **核心方法**：`recordToolFileTouch(cwd, taskId, rawPath)`、`refreshWorkspaceDiff(cwd, activeTaskIdsInCwd)`。
+- **核心方法**：`recordToolFileTouch(cwd, taskId, rawPath)`、`markBaseline(cwd)`、`refreshWorkspaceDiff(cwd, taskId, activeTaskIdsInCwd)`（新增或指纹变化的脏文件）。
+
+### 19b. `src/core/panel-timeline.ts`
+- **大白话**：面板时间线与交还包的纯函数——攒步骤和流式文本、按事件日志回填、切出人类回合、按预算裁剪。
+- **允许导入**：`../shared/types.js`、`../shared/protocol-utils.js`。
+- **核心方法**：`newTurn`、`appendStep`、`appendStream`、`closeTurn`、`turnEventFields`、`rebuildTimeline`、`sliceHumanTurns`、`fitHandbackBudget`。
 
 ### 20. `src/core/task-manager.ts`
 - **大白话**：大管家——把任务卡片、状态机、定时器和三家适配器串在一起；坚持“锁内不干等、旧代际回调和旧定时器直接扔、唯一触发点弹终端”。
-- **允许导入**：`../shared/*`、`../infra/win-process.js`、`../store/*`、`../adapters/adapter.js`、`../adapters/index.js`、`./state-machine.js`、`./conflict-tracker.js`（**绝不导入 `ws`！**）。
+- **允许导入**：`../shared/*`、`../infra/win-process.js`、`../store/*`、`../adapters/adapter.js`、`../adapters/index.js`、`./state-machine.js`、`./conflict-tracker.js`、`./panel-timeline.js`（**绝不导入 `ws`！**）。
 - **关键结构与非阻塞锁伪代码**：
   ```ts
   interface TaskRuntime {
@@ -549,6 +568,12 @@
       // 4. 核对全部后台 PID 均已退出，返回统计报告
   }
   ```
+- **面板方法（方案 A，严格单写者）**：
+  - `panelTakeover(taskId)`：打断进行中的回合 → `takeover_done(panel)`，记 `takeoverStartSeq`，发 `user_takeover`；
+  - `sendHumanTurn(taskId, text)`：仅 `idle` 或面板接手态；等旧进程退净 → `working`（人类回合）→ 同一 `sendTurn` → 锁外抓工作区差量 → 回 `takeover_done`，不计轮数；
+  - `handback(taskId, note?)`：返回 `handbackPackage`；纯面板按事件切片，动用过终端另走官方读回；
+  - `archiveTask(taskId, archived)`、`getPanelTaskDetail(taskId)`（不含 `ownerToken`）。
+  - 状态机动作新增 `panel_takeover` / `human_turn_start` / `human_turn_end`。
 - **TODO**：
   - [ ] 所有适配器回调（`onTurnCompleted`、`onProcessExited`、`onQuotaExhausted`、`onSessionReady`）统一进 `withTaskLock` 并先校验 `generation === rt.generation`。
   - [ ] `handing_off` 期间丢弃任何自然结束的 `onTurnCompleted`。
@@ -562,6 +587,8 @@
 - **大白话**：只听 `127.0.0.1` 的本地门面，负责鉴权、静态网页、开机自启开关、REST API 和两路 WebSocket（管住全部 `WebSocket` 对象不泄漏给核心层）。
 - **允许导入**：`node:http`、`node:fs`、`node:path`、`node:crypto`、`ws`、`../shared/*`、`../infra/security.js`、`../store/*`、`../core/task-manager.js`。
 - **关键细节（含 S5 约定）**：
+  - 可选注入 `childGuard.isChildConnection(remotePort)`：HTTP 与 WS 升级先查来源，子代理进程组 `403`、无法核实 `503`；
+  - 面板路由 `panel-takeover` / `human-turn` / `panel-detail` / `archive` 只认 Bearer；`wait` 过滤 `actor=human` 事件；
   - 对 `registry-store` **严格只读**（仅服务 `GET /api/tasks` 分页查询），任何任务状态变更一律经由 `TaskManager`；
   - 对外 JSON 统一 `snake_case`，任务视图（`taskView`）与事件视图（`eventView`）均**不回传 `owner_token`**（网页免登录可读）；错误码映射为 `not_found -> 404`、`owner_mismatch -> 403`、`invalid_state -> 409`、`invalid_input -> 400`；
   - 静态网页仅放行 5 个白名单路径（`/`、`/index.html`、`/styles.css`、`/app.js`、`/api.js`），响应带 `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 CSP；免登录；
@@ -572,12 +599,12 @@
 
 ### 22. `src/daemon/main.ts`
 - **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、拉托盘（`DesktopIntegration` 默认关闭，只有进程入口启用）、写 `daemon.log`、听关闭信号体面收尾。
-- **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
+- **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../infra/job-object.js`（连接守卫：`observeJobs` + `ProcessGroupGuard`）、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
 
 ### 23. `src/mcp/server.ts`
-- **大白话**：插在三大主控上的 7 工具插座——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。
-- **允许导入**：`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
-- **关键细节**：完整写入 `design.md` §7.1 的 7 个工具面向模型描述文案；入参 `task_id` 经 `normalizeTaskId` 同时兼容 `"#1"` 与 `"1"`。
+- **大白话**：插在三大主控上的 7 工具插座（宿主支持界面时再加面板工具）——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。
+- **允许导入**：`node:fs/promises`（只读 `dist/mcp-app/*.html`）、`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
+- **关键细节**：完整写入 `design.md` §7.1 的 7 个工具面向模型描述文案；入参 `task_id` 经 `normalizeTaskId` 同时兼容 `"#1"` 与 `"1"`。界面工具与资源在连接前全部注册并禁用，`oninitialized` 按客户端能力打开（design §6.4）。
 
 ### 24. `src/cli/index.ts`
 - **大白话**：给人在终端敲的 `agenthub` 命令（`start`/`stop`/`ui`/`attach`/`watch`）——第一行先查 `AGENTHUB_CHILD=1`，是子代理就全部拦下。
@@ -590,6 +617,11 @@
 
 ### 25. `web/`（4 个极简文件 + `tsconfig.web.json` 零打包编译）
 - `web/index.html`、`web/styles.css`、`web/api.ts`、`web/app.ts`：由 `tsc -p tsconfig.web.json` 直接编成 `dist/web/*.js` 浏览器原生 ES Module，Daemon 直接静态托管；界面展示纯数字 `id` 为 `#${task.id}`。
+
+### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
+- `common.ts`、`card.ts`（内联卡）、`panel.ts`（右侧双列面板）、`styles.css`；`scripts/build-mcp-app.mjs` 连同 `@modelcontextprotocol/ext-apps/app-with-deps` 拼成 `dist/mcp-app/{card,panel}.html`。
+- 只用 `createElement` + `textContent`；只经 `callServerTool` 访问 AgentHub。
+- `plugin/`：可选的 Antigravity 插件清单。
 
 ### 原生程序 `native/agenthub-tray.c`
 - 纯 Win32 托盘：悬停显示状态与端口、双击打开状态页、右键两项；退出经 `MessageBoxW` 确认后运行 `node <cli> stop`；监视父 Daemon，退出即删图标；`--no-icon` 仅供测试。

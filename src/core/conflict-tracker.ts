@@ -3,20 +3,20 @@
 //
 // 两路信号：
 // ① 工具上报（Claude Edit/Write 等）——精确归属到任务；
-// ② git 工作区差量——补抓工具没报出来的改动。为免误报，差量只在“这一轮期间同目录没有别的任务在跑”时才归给收尾的任务；
+// ② git 工作区差量——补抓工具没报出来的改动（含 shell 直接改写已经脏的文件，靠修改时间与大小识别）。为免误报，差量只在“这一轮期间同目录没有别的任务在跑”时才归给收尾的任务；
 //    且以该目录第一次快照为基线，任务开始前就已存在的改动不算任何任务的。
 // 只记录本次 Daemon 运行期间的改动（不从历史卡片回灌），避免多天前的旧改动一直报冲突。
 
 import { normalizeWinPath } from '../shared/paths.js';
-import { snapshotModifiedFiles } from '../infra/workspace-diff.js';
+import { fileStamp, snapshotModifiedFiles } from '../infra/workspace-diff.js';
 
 type Snapshot = (cwd: string) => Promise<string[]>;
 
 export class ConflictTracker {
   /** 规范化 cwd → 任务号 → 该任务改过的规范化文件路径 */
   private readonly touched = new Map<string, Map<string, Set<string>>>();
-  /** 规范化 cwd → 上一次 git 快照 */
-  private readonly lastSnapshot = new Map<string, Set<string>>();
+  /** 规范化 cwd → 上一次 git 快照（文件 → 指纹） */
+  private readonly lastSnapshot = new Map<string, Map<string, string>>();
 
   constructor(private readonly snapshot: Snapshot = snapshotModifiedFiles) {}
 
@@ -28,28 +28,37 @@ export class ConflictTracker {
 
   /** 为目录建立基线快照（任务首次启动时调用；已有基线则不动）。 */
   public async ensureBaseline(cwd: string): Promise<void> {
+    if (!this.lastSnapshot.has(normalizeWinPath(cwd))) await this.markBaseline(cwd);
+  }
+
+  /** 把当前工作区记为基线（面板回合开始前）：此刻之前的改动不再算给下一次归属。 */
+  public async markBaseline(cwd: string): Promise<void> {
     const key = normalizeWinPath(cwd);
-    if (this.lastSnapshot.has(key)) return;
-    this.lastSnapshot.set(key, new Set(await this.snapshot(key)));
+    this.lastSnapshot.set(key, await this.stamped(key));
   }
 
   /**
-   * 回合收尾后调用：拿新快照与上次快照比较，新冒出来的改动在“同目录只有 taskId 在跑”时归给它。
+   * 回合收尾后调用：拿新快照与上次快照比较，新冒出来或指纹变了的改动在“同目录只有 taskId 在跑”时归给它。
    * activeTaskIdsInCwd：这一轮期间同目录仍在运行（working / starting）的其他任务。
    * 返回本次新归属给 taskId 的文件。
    */
   public async refreshWorkspaceDiff(cwd: string, taskId: string, activeTaskIdsInCwd: string[]): Promise<string[]> {
     const key = normalizeWinPath(cwd);
-    const now = new Set(await this.snapshot(key));
+    const now = await this.stamped(key);
     const before = this.lastSnapshot.get(key);
     this.lastSnapshot.set(key, now);
     if (!before) return []; // 没有基线：只建立基线，不归属
     const others = activeTaskIdsInCwd.filter((id) => id !== taskId);
     if (others.length > 0) return [];
-    const added = [...now].filter((f) => !before.has(f));
+    const added = [...now].filter(([f, stamp]) => before.get(f) !== stamp).map(([f]) => f);
     const mine = this.filesOf(key, taskId);
     for (const f of added) mine.add(f);
     return added;
+  }
+
+  private async stamped(key: string): Promise<Map<string, string>> {
+    const files = await this.snapshot(key);
+    return new Map(await Promise.all(files.map(async (f) => [f, await fileStamp(f)] as const)));
   }
 
   /** taskId 在本目录改过、且同目录其他任务也改过的文件（排序后返回）。 */
