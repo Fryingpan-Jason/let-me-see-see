@@ -56,7 +56,7 @@ async function setup(t: TestContext): Promise<Ctx> {
     registry,
     events,
     config,
-    webRoot: path.join(dir, 'no-web'),
+    appRoot: path.join(dir, 'no-app'),
     onStopRequested: async (): Promise<StopReport> => {
       ctx.stopCalls += 1;
       if (ctx.stopDelayMs > 0) await new Promise((r) => setTimeout(r, ctx.stopDelayMs));
@@ -194,7 +194,7 @@ test('浏览器免登录：直接打开状态页与读列表；跨站 Origin / �
   const list = await c.req('GET', '/api/tasks', anon);
   assert.equal(list.status, 200);
   assert.equal(list.headers['access-control-allow-origin'], undefined);
-  for (const p of ['/', '/app.js', '/api/tasks', '/api/config']) {
+  for (const p of ['/', '/panel', '/api/tasks', '/api/config']) {
     assert.equal((await c.req('GET', p, { ...anon, origin: 'http://evil.com' })).status, 403, `${p} 带错误 Origin`);
     assert.equal((await c.req('GET', p, { ...anon, host: `evil.com:${c.port}` })).status, 403, `${p} 伪造 Host`);
   }

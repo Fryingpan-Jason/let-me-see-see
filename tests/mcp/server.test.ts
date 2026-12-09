@@ -62,7 +62,7 @@ test('7 个工具与 design §7.1 文案一致；经 runtime.json + 真实 HTTP 
   const port = await getFreePort();
   const guard = new LocalAuthGuard(port);
   const server = createHttpServer({
-    port, startedAt: 'x', guard, tm, registry, events, config, webRoot: dataDir,
+    port, startedAt: 'x', guard, tm, registry, events, config, appRoot: dataDir,
     onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
     onStopResponded: () => undefined,
     log: () => undefined,

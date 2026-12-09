@@ -1,0 +1,114 @@
+// 路线 B：Daemon 直接托管的独立网页面板——GET /panel（首屏快照内嵌 + CSP 哈希）与 POST /api/panel/call（app_* 分发、同源鉴权）。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { startTestServer, type TestServer } from '../server-harness.js';
+
+/** 浏览器同源调用：不带主令牌，只带同源 Origin。 */
+const call = (s: TestServer, name: string, args: Record<string, unknown> = {}, origin = s.origin) =>
+  s.req('POST', '/api/panel/call', { token: null, origin, body: { name, args } });
+
+test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希放行自带模块脚本', async (t) => {
+  const s = await startTestServer(t);
+  const { taskId } = await s.working();
+  const r = await s.req('GET', `/panel?task=${taskId}`, { token: null });
+  assert.equal(r.status, 200, r.text);
+  assert.match(String(r.headers['content-type']), /text\/html/);
+  assert.equal(r.headers['x-frame-options'], 'DENY');
+
+  const boot = /<script type="application\/json" id="agenthub-boot">([\s\S]*?)<\/script>/.exec(r.text);
+  assert.ok(boot, '页面里有首屏快照数据块');
+  const snap = JSON.parse(boot[1]!);
+  assert.equal(snap.daemon_ok, true);
+  assert.equal(snap.mode, 'host_tree');
+  assert.deepEqual(snap.tasks.map((x: { task_id: string }) => x.task_id), [taskId]);
+  assert.equal(snap.selected_detail.task.task_id, taskId);
+  assert.ok(!boot[1]!.includes('owner_token'), '快照不带归属令牌');
+
+  const mod = /<script type="module">([\s\S]*?)<\/script>/.exec(r.text)!;
+  const hash = createHash('sha256').update(mod[1]!, 'utf8').digest('base64');
+  const csp = String(r.headers['content-security-policy']);
+  assert.ok(csp.includes(`script-src 'sha256-${hash}'`), csp);
+  assert.ok(csp.includes("connect-src 'self'"));
+  assert.ok(csp.includes("frame-ancestors 'none'"));
+
+  assert.equal((await s.req('GET', '/panel', { token: null, origin: 'http://evil.example' })).status, 403, '带了外站 Origin 的 GET 也拒');
+});
+
+test('首页 / 就是面板（托盘双击、agenthub ui 打开它）；旧状态页已删除', async (t) => {
+  const s = await startTestServer(t);
+  const home = await s.req('GET', '/', { token: null });
+  assert.equal(home.status, 200);
+  assert.match(home.text, /id="agenthub-boot"/);
+  for (const p of ['/legacy', '/index.html', '/app.js', '/styles.css']) {
+    assert.equal((await s.req('GET', p, { token: null })).status, 404, p);
+  }
+});
+
+test('新面板开着（刚打开或在轮询）时 spawn 不再自动弹页', async (t) => {
+  const opened: string[] = [];
+  const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
+  await s.req('PATCH', '/api/config', { token: null, origin: s.origin, body: { autoOpenUiOnSpawn: true } });
+  assert.equal((await call(s, 'app_snapshot')).status, 200);
+  assert.equal((await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:/work', prompt: 'x' } })).status, 200);
+  assert.deepEqual(opened, []);
+});
+
+test('面板设置：只读写开放的 6 项，越界值被拒，其余配置不暴露', async (t) => {
+  const s = await startTestServer(t);
+  const got = await call(s, 'app_config');
+  assert.equal(got.status, 200, got.text);
+  assert.deepEqual(Object.keys(got.body).sort(), ['authWrapperPrompt', 'autoOpenUiOnSpawn', 'autoRoundLimit', 'idleRecycleMinutes', 'launchAtLogin', 'watchdogMinutes']);
+  const set = await call(s, 'app_set_config', { watchdogMinutes: 9, autoRoundLimit: 3, port: 1 });
+  assert.equal(set.status, 200, set.text);
+  assert.equal(set.body.watchdogMinutes, 9);
+  assert.equal(set.body.port, undefined);
+  assert.notEqual((await s.req('GET', '/api/config', { token: null })).body.port, 1, '面板改不了端口');
+  assert.equal((await call(s, 'app_set_config', { watchdogMinutes: 0 })).status, 400);
+});
+
+test('POST /api/panel/call：浏览器必须同源 Origin；主令牌照样可用；未知操作 404', async (t) => {
+  const s = await startTestServer(t);
+  await s.working();
+  assert.equal((await call(s, 'app_snapshot', {}, 'http://evil.example')).status, 403);
+  assert.equal((await s.req('POST', '/api/panel/call', { token: null, body: { name: 'app_snapshot' } })).status, 403, '没 Origin 也没令牌');
+  assert.equal((await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: {} } })).status, 200, '主令牌');
+  const bad = await call(s, 'constructor');
+  assert.equal(bad.status, 404);
+  assert.match(bad.body.error, /没有这个面板操作/);
+
+  const snap = await call(s, 'app_snapshot', { host: 'codex' });
+  assert.equal(snap.status, 200, snap.text);
+  assert.equal(snap.body.host_name, 'Codex');
+  assert.deepEqual(snap.body.tasks, [], '按宿主过滤：这条任务没有 master_host，不属于 codex');
+});
+
+test('POST /api/panel/call：详情 → 接手 → 插话 → 同步给主控 → 停下，全程不经 MCP', async (t) => {
+  const s = await startTestServer(t);
+  const { taskId } = await s.working();
+
+  const detail = await call(s, 'app_task_detail', { task_id: taskId });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.body.task.task_id, taskId);
+
+  const take = await call(s, 'app_panel_takeover', { task_id: `#${taskId}` });
+  assert.equal(take.status, 200, take.text);
+  assert.equal(take.body.state, 'takeover_done');
+  await s.settle(taskId);
+
+  const turn = await call(s, 'app_human_turn', { task_id: taskId, message: '换成方案 B' });
+  assert.equal(turn.status, 200, turn.text);
+  assert.equal(turn.body.state, 'working');
+  assert.deepEqual(s.adapter.last.sent.at(-1), '换成方案 B');
+  assert.equal((await call(s, 'app_human_turn', { task_id: taskId })).status, 400, '缺 message');
+
+  const abort = await call(s, 'app_abort', { task_id: taskId });
+  assert.equal(abort.status, 200, abort.text);
+  await s.settle(taskId);
+
+  const sync = await call(s, 'app_sync_to_master', { task_id: taskId });
+  assert.equal(sync.status, 200, sync.text);
+  assert.equal(typeof sync.body.sync_message, 'string');
+  assert.ok(sync.body.sync_message.length > 0);
+});

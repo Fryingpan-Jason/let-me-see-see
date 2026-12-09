@@ -25,8 +25,8 @@ const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
 用法：
   agenthub start          在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
   agenthub stop           优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
-  agenthub ui             在默认浏览器打开本地状态页
-  agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由状态页 [点开亲自聊] 自动弹出，无需手敲）
+  agenthub ui             在默认浏览器打开 AgentHub 面板
+  agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   agenthub watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
                           阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
   agenthub --version | --help`;
@@ -91,7 +91,7 @@ async function start(io: CliIo): Promise<number> {
     const rt = await liveRuntime();
     if (rt && rt.pid === pid) {
       io.out(`AgentHub 已启动（pid ${pid}）：http://127.0.0.1:${rt.port}/`);
-      io.out('已在后台静默运行；需要看状态页时双击右下角托盘图标，或运行 agenthub ui。');
+      io.out('已在后台静默运行；需要看面板时双击右下角托盘图标，或运行 agenthub ui。');
       if (!breakawaySucceeded) {
         io.err('注意：未能脱离当前进程的 Job（DETACH_FALLBACK），后台程序可能随启动它的主控 App 一起关闭；建议在自己的终端里执行 agenthub start。');
       }
@@ -127,7 +127,7 @@ async function ui(io: CliIo): Promise<number> {
     return 1;
   }
   openUrlInBrowser(`http://127.0.0.1:${rt.port}/`);
-  io.out(`已在默认浏览器打开状态页：http://127.0.0.1:${rt.port}/`);
+  io.out(`已在默认浏览器打开 AgentHub 面板：http://127.0.0.1:${rt.port}/`);
   return 0;
 }
 

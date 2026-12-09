@@ -35,7 +35,7 @@ export interface DesktopIntegration {
 
 export interface StartDaemonOptions {
   dataDir?: string;
-  webRoot?: string;
+  appRoot?: string;
   /** 进程级收尾（真正的 Daemon 里是 process.exit）；测试里传空函数。 */
   exit?: (code: number) => void;
   /** 默认关闭；只有独立进程入口传 'system' 用真实实现。测试传假实现。 */
@@ -95,7 +95,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     events,
     config,
     childGuard,
-    webRoot: opts.webRoot ?? layout.webRoot,
+    appRoot: opts.appRoot ?? layout.appRoot,
     onStopRequested: async () => {
       log('收到 agenthub stop，开始优雅停机');
       return stopTasks();

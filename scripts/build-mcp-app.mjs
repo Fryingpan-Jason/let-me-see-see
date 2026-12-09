@@ -1,10 +1,10 @@
 // 把 tsc 编出的页面脚本 + 样式拼成两个极轻零依赖自包含 HTML（零打包器、零外链、不内联 ext-apps 大包）：
 // - dist/mcp-app/card.html：聊天内联卡（< 20 KB，复用 common.ts 的零依赖 SEP-1865 桥）；
-// - dist/mcp-app/panel.html：右侧双列面板（< 80 KB，复用同一零依赖 SEP-1865 桥）。
+// - dist/mcp-app/panel.html：唯一面板（< 96 KB，复用同一零依赖 SEP-1865 桥）。
 
 import { readFile, writeFile } from 'node:fs/promises';
 
-const MAX_PANEL_BYTES = 80_000;
+const MAX_PANEL_BYTES = 96_000; // 2026-12-09 设置并入面板后从 80KB 放宽；主约束是加载时间（见 docs/decisions.md）
 const MAX_CARD_BYTES = 20_000;
 const CARD_CSS_MARKER = '/* ───────────── 内联聊天卡 ───────────── */';
 const PANEL_CSS_MARKER = '/* ───────────── 双列面板 ───────────── */';

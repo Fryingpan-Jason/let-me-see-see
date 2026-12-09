@@ -1,5 +1,5 @@
 // 右侧双列面板：左列是当前子代理的会话（标题 / 真实模型 / 对话流 / 唯一输入框），右列是本对话子代理或宿主对话树。
-// 零外部依赖（复用 common.ts SEP-1865 桥）；所有后台调用排成一条队（在途最多 1 个 callServerTool）；DOM 分区按内容签名重画，输入框常驻不重建。
+// 零外部依赖；同一份页面跑在 MCP Apps iframe（复用 common.ts SEP-1865 桥）或 Daemon 托管的 /panel 独立网页（直连 /api/panel/call）；所有后台调用排成一条队；DOM 分区按内容签名重画，输入框常驻不重建。
 
 import { ICONS, brandIcon, createMcpAppBridge, dot, el, harnessName, icon, modelInfo, taskName, tone, type TaskView } from './common.js';
 
@@ -23,6 +23,7 @@ Object.assign(ICONS, {
   bolt: ['M13 3L5.5 13.5H12L11 21l7.5-10.5H12z'],
   x: ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11'],
   arrow: ['M5 12h13', 'M13 7l5 5-5 5'],
+  gear: ['M12 8.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4z', 'M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6'],
 });
 
 const STATE_TEXT: Record<string, string> = {
@@ -156,21 +157,58 @@ const signatures = new Map<Element, string>();
 const app = createMcpAppBridge({ name: 'agenthub-panel', version: '0.1.0', autoResize: false });
 app.onhostcontextchanged = () => render();
 
-const hostCanMessage = (): boolean => Boolean(app.getHostCapabilities()?.message);
+/**
+ * 面板传输层（路线 B）：同一份页面跑在两种容器里。
+ * - MCP Apps iframe：经宿主转发 callServerTool 到 MCP Server 的 app_* 工具（原路径不变）；
+ * - Daemon 托管的独立网页（/ 或 /panel，页面里带首屏快照）：同源 POST /api/panel/call 直连 Daemon，不经宿主。
+ */
+interface PanelTransport {
+  call(name: string, args: Record<string, unknown>): Promise<unknown>;
+  /** 能否把“同步给主控”交出去（直连模式退化为复制到剪贴板）。 */
+  canSync(): boolean;
+}
+
+/** 只有 Daemon 托管的页面才带首屏快照数据块；MCP Apps iframe 里永远没有它。 */
+const bootEl = document.getElementById('agenthub-boot');
+const DIRECT = bootEl !== null;
+/** 独立网页可用 ?host=antigravity 只看某个宿主。 */
+const directHost = DIRECT ? (new URLSearchParams(location.search).get('host') ?? '') : '';
+
+const transport: PanelTransport = DIRECT
+  ? {
+      async call(name, args) {
+        let r: Response;
+        try {
+          r = await fetch('/api/panel/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, args }) });
+        } catch {
+          throw new Error('连不上 AgentHub。请在独立终端运行 agenthub start。');
+        }
+        const body = (await r.json().catch(() => ({}))) as { error?: string };
+        if (!r.ok) throw new Error(body.error || `操作失败（${r.status}）`);
+        return body;
+      },
+      canSync: () => true,
+    }
+  : {
+      async call(name, args) {
+        const r = await app.callServerTool({ name, arguments: scopeId ? { ...args, scope_id: scopeId } : args });
+        if (r.isError) {
+          const first = r.content?.[0];
+          throw new Error(first?.type === 'text' ? first.text : '操作失败');
+        }
+        return r.structuredContent;
+      },
+      canSync: () => Boolean(app.getHostCapabilities()?.message),
+    };
+
+const hostCanMessage = (): boolean => transport.canSync();
 
 // ───────────── 后台调用（严格串行） ─────────────
 
 let chain: Promise<unknown> = Promise.resolve();
 
 function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const next = chain.then(async () => {
-    const r = await app.callServerTool({ name, arguments: scopeId ? { ...args, scope_id: scopeId } : args });
-    if (r.isError) {
-      const first = r.content?.[0];
-      throw new Error(first?.type === 'text' ? first.text : '操作失败');
-    }
-    return r.structuredContent as T;
-  });
+  const next = chain.then(async () => (await transport.call(name, args)) as T);
   chain = next.catch(() => undefined);
   return next;
 }
@@ -178,7 +216,11 @@ function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
 async function refresh(): Promise<void> {
   const reqArgs: Record<string, unknown> = {};
   if (selected) reqArgs.selected_task_id = selected;
-  const snap = await call<Snapshot>('app_snapshot', reqArgs);
+  if (directHost) reqArgs.host = directHost;
+  await applySnapshot(await call<Snapshot>('app_snapshot', reqArgs));
+}
+
+async function applySnapshot(snap: Snapshot): Promise<void> {
   panelMode = snap.mode ?? (scopeId ? 'conversation' : 'host_tree');
   if (snap.host_name) hostName = snap.host_name;
   conversations = Array.isArray(snap.conversations) ? snap.conversations : [];
@@ -431,6 +473,12 @@ function renderList(): void {
     const top = el('div', 'list-head');
     top.append(el('span', 'list-title ellipsis', `${hostName} 的对话`));
     if (activeCount > 0) top.append(el('span', 'list-count', String(activeCount)));
+    const gear = el('button', 'gear');
+    gear.title = '设置';
+    gear.setAttribute('aria-label', '设置');
+    gear.append(icon('gear'));
+    gear.onclick = () => void openSettings();
+    top.append(gear);
     out.push(top);
 
     treeEntries.forEach(({ conv, items }, idx) => {
@@ -1052,6 +1100,10 @@ function renderTimeline(d: Detail): void {
 
 async function syncToMaster(id: string): Promise<void> {
   const r = await call<{ sync_message: string }>('app_sync_to_master', { task_id: id });
+  if (DIRECT) {
+    // 独立网页没有宿主的发消息能力：同步已落账，把消息放进剪贴板交给用户粘贴
+    return toast((await copyText(r.sync_message)) ? '已同步并复制，回到主控对话粘贴即可' : '已同步。请回到主控对话告诉它继续');
+  }
   const content = [{ type: 'text' as const, text: r.sync_message }];
   const host = app.getHostCapabilities();
   try {
@@ -1093,6 +1145,98 @@ function confirmSync(id: string): void {
   ok.onclick = () => {
     close();
     void act(() => syncToMaster(id));
+  };
+  cancel.focus();
+}
+
+// ───────────── 设置（原旧状态页的设置抽屉，并入面板） ─────────────
+
+interface Settings {
+  authWrapperPrompt: string;
+  watchdogMinutes: number;
+  autoRoundLimit: number;
+  idleRecycleMinutes: number;
+  autoOpenUiOnSpawn: boolean;
+  launchAtLogin: boolean;
+}
+
+const SETTING_FIELDS: Array<[keyof Settings, string, 'text' | 'num' | 'bool', number?]> = [
+  ['authWrapperPrompt', '派任务时给子代理划的授权范围', 'text'],
+  ['watchdogMinutes', '多久没动静就提醒（分钟）', 'num', 1440],
+  ['autoRoundLimit', '主控与子代理自动来回几轮后先暂停', 'num', 100],
+  ['idleRecycleMinutes', '待命多久后关掉后台进程（分钟）', 'num', 1440],
+  ['autoOpenUiOnSpawn', '派任务时若面板没开着，自动在浏览器打开', 'bool'],
+  ['launchAtLogin', '开机自动静默启动 AgentHub', 'bool'],
+];
+
+async function openSettings(): Promise<void> {
+  closeMenu();
+  let cfg: Settings;
+  try {
+    cfg = await call<Settings>('app_config');
+  } catch (err) {
+    return toast((err as Error).message, 'error');
+  }
+  const card = el('div', 'dialog settings');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-label', '设置');
+  card.append(el('div', 'dialog-title', '设置'));
+  const inputs = new Map<keyof Settings, HTMLInputElement | HTMLTextAreaElement>();
+  for (const [key, label, kind, max] of SETTING_FIELDS) {
+    const row = el('label', kind === 'bool' ? 'setting check' : 'setting');
+    if (kind === 'text') {
+      const ta = el('textarea');
+      ta.rows = 5;
+      ta.value = String(cfg[key] ?? '');
+      inputs.set(key, ta);
+      row.append(el('span', 'setting-label', label), ta);
+    } else {
+      const input = el('input');
+      input.type = kind === 'bool' ? 'checkbox' : 'number';
+      if (kind === 'bool') input.checked = cfg[key] === true;
+      else {
+        input.min = '1';
+        input.max = String(max);
+        input.value = String(cfg[key]);
+      }
+      inputs.set(key, input);
+      if (kind === 'bool') row.append(input, el('span', '', label));
+      else row.append(el('span', 'setting-label', label), input);
+    }
+    card.append(row);
+  }
+  const msg = el('p', 'setting-error');
+  msg.hidden = true;
+  const cancel = el('button', 'btn', '取消');
+  const save = el('button', 'btn primary', '保存');
+  const actions = el('div', 'dialog-actions');
+  actions.append(cancel, save);
+  card.append(msg, actions);
+  dialogEl.replaceChildren(card);
+  dialogEl.hidden = false;
+  const close = (): void => {
+    dialogEl.hidden = true;
+    dialogEl.replaceChildren();
+  };
+  dialogEl.onclick = (e) => e.target === dialogEl && close();
+  cancel.onclick = close;
+  save.onclick = async () => {
+    const patch: Record<string, unknown> = {};
+    for (const [key, , kind] of SETTING_FIELDS) {
+      const input = inputs.get(key)!;
+      patch[key] = kind === 'bool' ? (input as HTMLInputElement).checked : kind === 'num' ? Number(input.value) : input.value;
+    }
+    save.disabled = true;
+    try {
+      await call('app_set_config', patch);
+      close();
+      toast('设置已保存，立即生效');
+    } catch (err) {
+      msg.textContent = (err as Error).message;
+      msg.hidden = false;
+      save.disabled = false;
+    }
   };
   cancel.focus();
 }
@@ -1341,7 +1485,21 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render();
-void app.connect().then(() => {
+if (DIRECT) {
+  // 独立网页：Daemon 已把首屏快照写进页面，直接画出来，零请求；之后照常轮询
+  ready = true;
+  let boot: Snapshot | null = null;
+  try {
+    boot = JSON.parse(bootEl?.textContent || 'null') as Snapshot | null;
+  } catch {
+    boot = null;
+  }
+  if (boot) {
+    void applySnapshot(boot)
+      .catch((err: Error) => toast(err.message, 'error'))
+      .finally(() => (timer = window.setTimeout(() => void poll(), POLL_ACTIVE_MS)));
+  } else void poll();
+} else void app.connect().then(() => {
   // 面板被内联在聊天里时给一个固定高度；在侧边栏里由宿主决定尺寸
   if (app.getHostContext()?.displayMode === 'inline') {
     document.documentElement.style.height = `${INLINE_HEIGHT_PX}px`;

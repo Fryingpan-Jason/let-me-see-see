@@ -96,7 +96,7 @@ export interface InstallLayout {
   mcpEntryJs: string;
   jobGuardExe: string;
   trayExe: string;
-  webRoot: string;
+  appRoot: string;
 }
 
 export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): InstallLayout {
@@ -110,7 +110,7 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
     mcpEntryJs: path.join(distDir, 'mcp', 'server.js'),
     jobGuardExe: path.join(root, 'bin', 'job-guard.exe'),
     trayExe: path.join(root, 'bin', 'agenthub-tray.exe'),
-    webRoot: path.join(distDir, 'web'),
+    appRoot: path.join(distDir, 'mcp-app'),
   };
 }
 

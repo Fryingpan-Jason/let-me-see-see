@@ -42,7 +42,7 @@ async function startServer(t: TestContext, guardOpts: { fake?: (port: number) =>
     events,
     config,
     childGuard,
-    webRoot: path.join(REPO_ROOT, 'dist', 'web'),
+    appRoot: path.join(REPO_ROOT, 'dist', 'mcp-app'),
     onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
     onStopResponded: () => undefined,
     log: (m) => logs.push(m),

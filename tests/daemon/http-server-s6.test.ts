@@ -152,11 +152,3 @@ test('停机关闭 WebSocket：attach 被断开但任务保持 takeover（原生
   assert.equal(s.registry.getTask(id)!.state, 'takeover');
   assert.equal((await openWs(s, `/ws/attach/${id}`, { Authorization: `Bearer ${s.token}` })).status, 503, '停机中拒绝新连接');
 });
-
-test('静态页 CSP 显式放行本机 ws://127.0.0.1 与 ws://localhost', async (t) => {
-  const s = await startTestServer(t);
-  const r = await s.req('GET', '/', { token: null });
-  assert.equal(r.status, 200);
-  const csp = String(r.headers['content-security-policy']);
-  assert.match(csp, new RegExp(`connect-src 'self' ws://127\\.0\\.0\\.1:${s.port} ws://localhost:${s.port}`));
-});

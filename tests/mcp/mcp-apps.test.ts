@@ -1,4 +1,4 @@
-// MCP Apps 条件暴露：按 initialize 能力降级、零依赖 SEP-1865 桥（card < 20KB、panel < 80KB）、
+// MCP Apps 条件暴露：按 initialize 能力降级、零依赖 SEP-1865 桥（card < 20KB、panel < 96KB）、
 // conversation_id / conversation_title、单对话严格隔离（mode: 'conversation'）与按宿主过滤的两级对话树（mode: 'host_tree'）、
 // 单次往返 app_snapshot、卡片定位 app_select_task、归属令牌零泄露。
 
@@ -16,6 +16,8 @@ import { startTestServer } from '../server-harness.js';
 const MCP_ENTRY = path.join(REPO_ROOT, 'dist', 'mcp', 'server.js');
 const PLAIN_TOOLS = ['cancel', 'claim', 'reply', 'spawn', 'status', 'transcript', 'wait'];
 const APP_TOOLS = [
+  'app_config',
+  'app_set_config',
   'app_model_options',
   'app_open_folder',
   'app_recycle_idle',
@@ -69,7 +71,7 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
   }
 });
 
-test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 80KB)、open_panel 带 aux_pane + global；零 innerHTML / eval / 外链', async (t) => {
+test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)、open_panel 带 aux_pane + global；零 innerHTML / eval / 外链', async (t) => {
   const client = await connect(t, await makeDataDir(t), AGY, 'antigravity-client');
   const tools = (await client.listTools()).tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, ...APP_TOOLS, 'open_panel'].sort());
@@ -102,7 +104,7 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 80KB)�
       assert.ok(bytes < 20_000, `card.html 体积必须 < 20_000 字节，实际 ${bytes}`);
       assert.match(c.text, /app_select_task/, 'card.html 支持点击通知面板定位');
     } else {
-      assert.ok(bytes < 80_000, `panel.html 体积必须 < 80_000 字节，实际 ${bytes}`);
+      assert.ok(bytes < 96_000, `panel.html 体积必须 < 96_000 字节，实际 ${bytes}`);
       assert.match(styleMatch[1]!, /\.alerts\s*>\s*\.alert\b/, 'panel.html 提示条规则必须限定在 .alerts > .alert 内');
       assert.doesNotMatch(c.text, /等你同步/, '右列不再有等你同步焦虑分组');
       assert.doesNotMatch(c.text, /全局只读总览/, '移除全局只读死胡同提示');

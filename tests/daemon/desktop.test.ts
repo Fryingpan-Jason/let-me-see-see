@@ -15,7 +15,7 @@ async function boot(t: TestContext, config: Record<string, unknown>, desktop: (c
   const port = await getFreePort();
   fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ ...DEFAULT_CONFIG, ...config, port }));
   const calls: unknown[][] = [];
-  const daemon = await startDaemon({ dataDir, webRoot: path.join(REPO_ROOT, 'dist', 'web'), exit: () => undefined, desktop: desktop(calls, dataDir) });
+  const daemon = await startDaemon({ dataDir, appRoot: path.join(REPO_ROOT, 'dist', 'mcp-app'), exit: () => undefined, desktop: desktop(calls, dataDir) });
   // 先停 Daemon 再删目录（停机时还要写 daemon.log），所以合在一个 after 里
   t.after(async () => {
     await daemon.stop();

@@ -17,6 +17,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod';
 import { HARNESS_TYPES } from '../shared/types.js';
 import { normalizeTaskId } from '../shared/paths.js';
+import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
 import { deriveConversationOwnerToken, ownerGroupOf } from '../infra/security.js';
 
@@ -177,30 +178,12 @@ function clip(text: string, max: number): string {
 }
 
 /** MCP clientInfo.name → 主控归类；认不出就原样记下。 */
+export { formatHostName };
+
 export function detectMasterHost(clientName: string | undefined): string | undefined {
   const name = clientName?.trim().toLowerCase();
   if (!name) return undefined;
   return ['antigravity', 'claude', 'codex'].find((host) => name.includes(host)) ?? name.slice(0, 64);
-}
-
-/** 宿主规范名 → 面板展示用可读名。 */
-export function formatHostName(host: string | undefined): string {
-  if (host === 'antigravity') return 'Antigravity';
-  if (host === 'claude') return 'Claude';
-  if (host === 'codex') return 'Codex';
-  return 'AgentHub';
-}
-
-/** 判断一条任务是否属于当前连接的 MCP 客户端宿主（严禁跨宿主串任务）。 */
-function belongsToHost(task: Json, currentHost: string | undefined): boolean {
-  if (!currentHost) return true;
-  const host = typeof task.master_host === 'string' ? task.master_host.trim().toLowerCase() : '';
-  if (host) return host === currentHost;
-  if (currentHost === 'antigravity') {
-    const label = typeof task.owner_label === 'string' ? task.owner_label.trim().toLowerCase() : '';
-    return label.startsWith('antigravity');
-  }
-  return false;
 }
 
 interface ScopeEntry {
@@ -208,38 +191,6 @@ interface ScopeEntry {
   groupId: string;
   label?: string;
   conversationId?: string;
-}
-
-interface ConversationSummary {
-  group_id: string;
-  title: string;
-  conversation_id: string | null;
-  count: number;
-  latest_at: string;
-}
-
-const ACTIVE_STATES = new Set(['starting', 'working', 'handing_off']);
-const ALERT_STATES = new Set(['failed', 'quota_exhausted', 'paused_round_limit']);
-
-/** 与面板右列分组一致的默认选中优先级：需关注 → 干活中 → 待命 → 已归档。 */
-function defaultSelectedTaskId(tasks: Json[]): string | null {
-  const rank = (t: Json): number => {
-    if (t.archived === true) return 3;
-    const state = String(t.state ?? '');
-    if (t.stalled_warning === true || ALERT_STATES.has(state)) return 0;
-    if (ACTIVE_STATES.has(state)) return 1;
-    return 2;
-  };
-  let best: { id: string; rank: number } | null = null;
-  for (const t of tasks) {
-    if (typeof t.task_id !== 'string') continue;
-    const r = rank(t);
-    if (!best || r < best.rank) {
-      best = { id: t.task_id, rank: r };
-      if (r === 0) break;
-    }
-  }
-  return best?.id ?? null;
 }
 
 /**
@@ -276,50 +227,6 @@ function createScopes() {
 }
 
 type Scopes = ReturnType<typeof createScopes>;
-
-/** 按宿主内任务的 owner_group 聚合成按最近活跃降序排列的父对话清单（绝不含 owner_token）。 */
-function buildConversations(tasks: Json[]): ConversationSummary[] {
-  const timeOf = (t: Json): string =>
-    typeof t.last_activity_at === 'string' && t.last_activity_at
-      ? t.last_activity_at
-      : typeof t.created_at === 'string'
-        ? t.created_at
-        : '';
-  const ordered = [...tasks].sort((a, b) => timeOf(b).localeCompare(timeOf(a)));
-  const byGroup = new Map<
-    string,
-    { group_id: string; convTitle: string | null; ownerLabel: string | null; convId: string | null; count: number; latest_at: string }
-  >();
-  for (const t of ordered) {
-    const groupId = typeof t.owner_group === 'string' && t.owner_group ? t.owner_group : 'grp_unknown';
-    let bucket = byGroup.get(groupId);
-    if (!bucket) {
-      bucket = { group_id: groupId, convTitle: null, ownerLabel: null, convId: null, count: 0, latest_at: '' };
-      byGroup.set(groupId, bucket);
-    }
-    bucket.count += 1;
-    const at = timeOf(t);
-    if (at && (!bucket.latest_at || at > bucket.latest_at)) bucket.latest_at = at;
-    if (!bucket.convTitle && typeof t.conversation_title === 'string' && t.conversation_title.trim()) {
-      bucket.convTitle = clip(t.conversation_title, 48);
-    }
-    if (!bucket.ownerLabel && typeof t.owner_label === 'string' && t.owner_label.trim()) {
-      bucket.ownerLabel = clip(t.owner_label, 48);
-    }
-    if (!bucket.convId && typeof t.conversation_id === 'string' && t.conversation_id.trim()) {
-      bucket.convId = t.conversation_id.trim();
-    }
-  }
-  return [...byGroup.values()]
-    .map((b) => ({
-      group_id: b.group_id,
-      title: b.convTitle || b.ownerLabel || (b.convId ? `对话 ${b.convId.slice(0, 8)}` : '未命名对话'),
-      conversation_id: b.convId,
-      count: b.count,
-      latest_at: b.latest_at,
-    }))
-    .sort((a, b) => b.latest_at.localeCompare(a.latest_at));
-}
 
 /** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
 async function spawnCard(spawned: Json, args: Json): Promise<Json> {
@@ -567,6 +474,25 @@ function registerAppSurface(
       'app_set_model',
       { ...appOnly, inputSchema: { ...byId, model: z.string().optional(), effort: z.string().optional(), fast: z.boolean().optional() } },
       (a) => act(a, 'model', { model: a.model, effort: a.effort, fast: a.fast }),
+    ),
+    // 面板设置：与独立网页同走 Daemon 的 /api/panel/call，只读写面板开放的那几项
+    server.registerTool('app_config', { ...appOnly, inputSchema: {} }, () =>
+      appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_config', args: {} })),
+    ),
+    server.registerTool(
+      'app_set_config',
+      {
+        ...appOnly,
+        inputSchema: {
+          authWrapperPrompt: z.string().optional(),
+          watchdogMinutes: z.number().optional(),
+          autoRoundLimit: z.number().optional(),
+          idleRecycleMinutes: z.number().optional(),
+          autoOpenUiOnSpawn: z.boolean().optional(),
+          launchAtLogin: z.boolean().optional(),
+        },
+      },
+      (a) => appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_set_config', args: a })),
     ),
   );
 

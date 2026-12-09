@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { REPO_ROOT } from './helpers.js';
 
-const SHARED = ['src/shared/types.ts', 'src/shared/paths.ts', 'src/shared/protocol-utils.ts', 'src/shared/model-catalog.ts'];
+const SHARED = ['src/shared/types.ts', 'src/shared/paths.ts', 'src/shared/protocol-utils.ts', 'src/shared/model-catalog.ts', 'src/shared/panel-snapshot.ts'];
 const STORES = ['src/store/config-store.ts', 'src/store/registry-store.ts', 'src/store/event-store.ts'];
 const ADAPTER_COMMON = [
   'src/adapters/adapter.ts',
@@ -23,6 +23,8 @@ const WHITELIST: Record<string, string[]> = {
   'src/shared/paths.ts': ['node:path', 'node:os'],
   'src/shared/protocol-utils.ts': [],
   'src/shared/model-catalog.ts': ['src/shared/types.ts'],
+  // 面板快照纯函数：MCP app_snapshot 与 Daemon /api/panel/call 共用（路线 B，2026-12-09）
+  'src/shared/panel-snapshot.ts': [],
   // Layer 1
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
@@ -86,6 +88,7 @@ const WHITELIST: Record<string, string[]> = {
     'zod',
     'src/shared/types.ts',
     'src/shared/paths.ts',
+    'src/shared/panel-snapshot.ts',
     'src/infra/runtime-file.ts',
     'src/infra/security.ts',
   ],

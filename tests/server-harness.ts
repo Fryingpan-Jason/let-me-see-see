@@ -77,7 +77,7 @@ export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: 
     registry,
     events,
     config,
-    webRoot: path.join(REPO_ROOT, 'dist', 'web'), // npm test 先 build，真实状态页产物在这里
+    appRoot: path.join(REPO_ROOT, 'dist', 'mcp-app'), // npm test 先 build，真实状态页产物在这里
     onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
     onStopResponded: () => undefined,
     log: () => undefined,

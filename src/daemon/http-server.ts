@@ -1,4 +1,4 @@
-// 蓝图 #21 · Layer 5：只听 127.0.0.1 的本地门面——鉴权、静态网页、REST API、两路 WebSocket（/ws/ui、/ws/attach/:id）。
+// 蓝图 #21 · Layer 5：只听 127.0.0.1 的本地门面——鉴权、面板网页（/ 与 /panel）、REST API、两路 WebSocket（/ws/ui、/ws/attach/:id）。
 // 允许导入：node:http、node:fs、node:path、node:crypto、ws、../shared/*、../infra/security.js、../store/*、
 //           ../core/task-manager.js。
 //
@@ -12,11 +12,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { ValidationError, normalizeTaskId } from '../shared/paths.js';
 import { formatDisplayModel } from '../shared/model-catalog.js';
+import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
 import { ownerGroupOf, type LocalAuthGuard } from '../infra/security.js';
 import { ConfigError, type ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
@@ -28,26 +29,17 @@ export const CHILD_FORBIDDEN_MESSAGE = '禁止子代理进程组访问 AgentHub'
 const MAX_WAIT_SEC = 600;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_TASK_EVENTS = 500;
+/** 面板快照一次最多列出的任务数（与 MCP 侧 app_snapshot 一致）。 */
+const PANEL_LIST_LIMIT = 200;
+const PANEL_SETTING_KEYS = ['authWrapperPrompt', 'watchdogMinutes', 'autoRoundLimit', 'idleRecycleMinutes', 'autoOpenUiOnSpawn', 'launchAtLogin'];
 const PROMPT_PREVIEW_CHARS = 120;
 const WS_PING_MS = 30_000;
+/** 新面板（轮询、不连 WS）最近这么久内调用过 /api/panel/call，就算“开着”，spawn 不再自动弹页。 */
+const PANEL_ALIVE_MS = 20_000;
 /** spawn 时自动打开状态页的最小间隔：防主控连着两次 spawn 弹出两个标签页。 */
 const AUTO_OPEN_UI_INTERVAL_MS = 10_000;
 /** 停机关闭 attach 长连接用的关闭码：attach 端据此知道是 Daemon 停了，继续后台重连、不打扰原生 CLI。 */
 export const WS_CLOSE_DAEMON_STOPPING = 1001;
-
-/** 状态页静态资源白名单（S6 落地 web/ 后由 tsc 编到 dist/web/）。 */
-const STATIC_FILES: Record<string, string> = {
-  '/': 'index.html',
-  '/index.html': 'index.html',
-  '/styles.css': 'styles.css',
-  '/app.js': 'app.js',
-  '/api.js': 'api.js',
-};
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-};
 
 export interface HttpServerDeps {
   port: number;
@@ -57,7 +49,8 @@ export interface HttpServerDeps {
   registry: RegistryStore;
   events: EventStore;
   config: ConfigStore;
-  webRoot: string;
+  /** 面板构建产物目录（dist/mcp-app）；首页 / 与 /panel 读其中的 panel.html。 */
+  appRoot: string;
   /** POST /api/daemon/stop：执行优雅停机并返回统计（不关 HTTP 服务）。 */
   onStopRequested: () => Promise<StopReport>;
   /** stop 的响应发完之后调用：关服务、清 runtime.json、退出进程。 */
@@ -113,14 +106,15 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   const attachWsMap = new Map<string, WebSocket>(); // connId -> WebSocket（核心层只认 connId）
   let stopping = false;
   let lastAutoOpenAt = -Infinity;
+  let lastPanelSeenAt = -Infinity;
 
   /**
    * spawn 成功后：开关打开（默认关）、当前没有浏览器连着状态页、距上次自动弹窗超过 10 秒，就打开状态页。
    * 失败只记日志，绝不影响调用方。
    */
   const maybeAutoOpenUi = (): void => {
-    if (!deps.openUiUrl || !config.get().autoOpenUiOnSpawn || uiClients.size > 0) return;
     const now = Date.now();
+    if (!deps.openUiUrl || !config.get().autoOpenUiOnSpawn || uiClients.size > 0 || now - lastPanelSeenAt < PANEL_ALIVE_MS) return;
     if (now - lastAutoOpenAt < AUTO_OPEN_UI_INTERVAL_MS) return;
     lastAutoOpenAt = now;
     try {
@@ -160,6 +154,151 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
     for (const ws of uiClients) if (ws.readyState === ws.OPEN) ws.send(text);
   });
   tm.setDisconnectAttachConn((connId) => attachWsMap.get(connId)?.close(4000, 'disconnected by daemon'));
+
+  // ───────── 面板动作（REST 路由与 /api/panel/call 共用同一份实现，返回对外 snake_case JSON） ─────────
+  type Body = Record<string, unknown>;
+  const ops = {
+    detail: async (id: string) => {
+      const d = await tm.getPanelTaskDetail(id);
+      return {
+        task: taskView(d.task),
+        initial_prompt: d.initialPrompt,
+        turns: d.turns.map(turnView),
+        first_unsynced_turn_id: d.firstUnsyncedTurnId,
+        unsynced_human_turns: d.task.unsyncedHumanTurns ?? 0,
+        handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
+        conflicts: d.conflicts,
+        latest_seq: d.latestSeq,
+      };
+    },
+    takeover: async (id: string) => {
+      const r = await tm.panelTakeover(id);
+      return { task_id: r.taskId, state: r.state, interrupted_mid_turn: r.interruptedMidTurn };
+    },
+    humanTurn: async (id: string, text: string) => {
+      const r = await tm.sendHumanTurn(id, text);
+      return { task_id: r.taskId, state: r.state };
+    },
+    handback: async (id: string, b: Body) => {
+      if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
+        throw new HttpError(400, 'human_note 必须是字符串');
+      }
+      const r = await tm.handback(id, typeof b.human_note === 'string' ? b.human_note : undefined);
+      return {
+        task_id: r.taskId,
+        state: r.state,
+        handback_id: r.handbackId,
+        handback_package: handbackView(r.handbackPackage),
+        sync_message: r.syncMessage,
+      };
+    },
+    archive: async (id: string, b: Body) => {
+      const r = await tm.archiveTask(id, optBool(b, 'archived') !== false);
+      return { task_id: r.taskId, archived: r.archived, native_synced: r.nativeSynced, ...(r.note ? { note: r.note } : {}) };
+    },
+    remove: async (id: string) => {
+      const r = await tm.deleteTask(id);
+      return { task_id: r.taskId, deleted: r.deleted, native_deleted: r.nativeDeleted, ...(r.note ? { note: r.note } : {}) };
+    },
+    resumeLimit: async (id: string) => {
+      const r = await tm.resumeRoundLimit(id);
+      return { task_id: r.taskId, state: r.state };
+    },
+    retry: async (id: string) => {
+      const r = await tm.retryQuota(id);
+      return { task_id: r.taskId, state: r.state };
+    },
+    abort: async (id: string) => {
+      const r = await tm.abort(id);
+      return { task_id: r.taskId, state: r.state };
+    },
+    handoff: async (id: string, b: Body) => {
+      const r = await tm.handoff(id, b.detach === true);
+      return { task_id: r.taskId, state: r.state, detach_mode: r.detachMode };
+    },
+    openFolder: async (id: string) => {
+      const cwd = tm.taskCwd(id); // 只开任务自己的目录，不收客户端路径
+      if (!deps.openDirectory) throw new HttpError(409, '当前运行方式不能打开资源管理器');
+      try {
+        deps.openDirectory(cwd);
+      } catch (err) {
+        throw new HttpError(409, (err as Error).message);
+      }
+      return { task_id: id, cwd, opened: true };
+    },
+    recycle: async (id: string) => {
+      const r = await tm.recycleIdleProcess(id);
+      return { task_id: r.taskId, recycled: r.recycled, running: r.running };
+    },
+    modelOptions: async (id: string) => {
+      const r = await tm.modelOptions(id);
+      return { harness: r.harness, current: currentModelView(r.current), can_switch: r.canSwitch, supports_fast: r.supportsFast, models: r.models };
+    },
+    setModel: async (id: string, b: Body) => {
+      const fast = optBool(b, 'fast');
+      const r = await tm.setModel(id, { ...optStr(b, 'model', 'model'), ...optStr(b, 'effort', 'effort'), ...(fast === undefined ? {} : { fast }) });
+      return { task_id: r.taskId, current: currentModelView(r.current), recycled: r.recycled };
+    },
+  };
+
+  /**
+   * 独立网页面板的快照：与 MCP 侧 app_snapshot 的 host_tree 模式同形。
+   * host 可选（只看某个宿主）；没有 MCP 进程，也就没有 scope 绑定与 pending-select。
+   */
+  const panelSnapshot = async (a: Body): Promise<Body> => {
+    const host = typeof a.host === 'string' && a.host.trim() ? a.host.trim().toLowerCase() : undefined;
+    const page = registry.listTasks({ limit: PANEL_LIST_LIMIT });
+    const tasks = page.tasks.map(taskView).filter((t) => belongsToHost(t, host));
+    let target = defaultSelectedTaskId(tasks);
+    const raw = a.selected_task_id;
+    if (typeof raw === 'string' || typeof raw === 'number') {
+      const wanted = String(raw).replace(/^#/, '').trim();
+      if (tasks.some((t) => t.task_id === wanted)) target = wanted;
+    }
+    return {
+      daemon_ok: true,
+      mode: 'host_tree',
+      scope: 'global',
+      host_name: formatHostName(host),
+      conversations: buildConversations(tasks),
+      health: { pid: process.pid, port: deps.port, started_at: deps.startedAt },
+      tasks,
+      next_before: page.nextBefore,
+      latest_seq: events.getLatestSeq(),
+      status_url: statusUrl(deps.port),
+      selected_detail: target ? await ops.detail(target).catch(() => null) : null,
+    };
+  };
+
+  /** 面板设置只读写这几项（与旧状态页设置抽屉一致），其余配置不经面板暴露。 */
+  const pickSettings = (src: object): Body => {
+    const out: Body = {};
+    for (const k of PANEL_SETTING_KEYS) if (k in src) out[k] = (src as Body)[k];
+    return out;
+  };
+
+  /** 面板工具名 → 实现；与 MCP Server 的 app_* 工具一一对应（独立网页面板经 POST /api/panel/call 直调）。 */
+  const tid = (a: Body): string => normalizeTaskId(String(a.task_id ?? ''));
+  const panelCalls = new Map<string, (a: Body) => Promise<unknown>>([
+    ['app_snapshot', panelSnapshot],
+    ['app_select_task', async (a) => ({ task_id: tid(a), queued: false })],
+    ['app_task_detail', (a) => ops.detail(tid(a))],
+    ['app_panel_takeover', (a) => ops.takeover(tid(a))],
+    ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'))],
+    ['app_sync_to_master', (a) => ops.handback(tid(a), a)],
+    ['app_resume_limit', (a) => ops.resumeLimit(tid(a))],
+    ['app_retry', (a) => ops.retry(tid(a))],
+    ['app_abort', (a) => ops.abort(tid(a))],
+    ['app_archive', (a) => ops.archive(tid(a), a)],
+    ['app_delete', (a) => ops.remove(tid(a))],
+    ['app_open_terminal', (a) => ops.handoff(tid(a), { detach: false })],
+    ['app_open_folder', (a) => ops.openFolder(tid(a))],
+    ['app_recycle_idle', (a) => ops.recycle(tid(a))],
+    ['app_model_options', (a) => ops.modelOptions(tid(a))],
+    ['app_set_model', (a) => ops.setModel(tid(a), a)],
+    ['app_config', async () => pickSettings(config.get())],
+    ['app_set_config', async (a) => pickSettings((await patchConfig(pickSettings(a))) as Body)],
+  ]);
 
   const routes: Route[] = [
     {
@@ -286,55 +425,25 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/open-folder$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const cwd = tm.taskCwd(params[0]!); // 只开任务自己的目录，不收客户端路径
-        if (!deps.openDirectory) throw new HttpError(409, '当前运行方式不能打开资源管理器');
-        try {
-          deps.openDirectory(cwd);
-        } catch (err) {
-          throw new HttpError(409, (err as Error).message);
-        }
-        sendJson(res, 200, { task_id: params[0]!, cwd, opened: true });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.openFolder(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/recycle-idle$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const r = await tm.recycleIdleProcess(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, recycled: r.recycled, running: r.running });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.recycle(params[0]!)),
     },
     {
       method: 'GET',
       pattern: /^\/api\/tasks\/(\d+)\/model-options$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const r = await tm.modelOptions(params[0]!);
-        sendJson(res, 200, {
-          harness: r.harness,
-          current: currentModelView(r.current),
-          can_switch: r.canSwitch,
-          supports_fast: r.supportsFast,
-          models: r.models,
-        });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.modelOptions(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/model$/,
       auth: 'either',
-      handler: async ({ req, res, params }) => {
-        const b = await readJsonBody(req);
-        const fast = optBool(b, 'fast');
-        const r = await tm.setModel(params[0]!, {
-          ...optStr(b, 'model', 'model'),
-          ...optStr(b, 'effort', 'effort'),
-          ...(fast === undefined ? {} : { fast }),
-        });
-        sendJson(res, 200, { task_id: r.taskId, current: currentModelView(r.current), recycled: r.recycled });
-      },
+      handler: async ({ req, res, params }) => sendJson(res, 200, await ops.setModel(params[0]!, await readJsonBody(req))),
     },
     {
       method: 'POST',
@@ -447,11 +556,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/handoff$/,
       auth: 'either',
-      handler: async ({ req, res, params }) => {
-        const b = await readJsonBody(req);
-        const r = await tm.handoff(params[0]!, b.detach === true);
-        sendJson(res, 200, { task_id: r.taskId, state: r.state, detach_mode: r.detachMode });
-      },
+      handler: async ({ req, res, params }) => sendJson(res, 200, await ops.handoff(params[0]!, await readJsonBody(req))),
     },
     // 交还与“同步给主控”是同一个动作：切出私聊、回 idle、写 handback_completed，并给一条可直接发给主控的 sync_message
     ...['handback', 'sync-to-master'].map(
@@ -459,20 +564,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
         method: 'POST',
         pattern: new RegExp(`^/api/tasks/(\\d+)/${action}$`),
         auth: 'either',
-        handler: async ({ req, res, params }) => {
-          const b = await readJsonBody(req);
-          if (b.human_note !== undefined && b.human_note !== null && typeof b.human_note !== 'string') {
-            throw new HttpError(400, 'human_note 必须是字符串');
-          }
-          const r = await tm.handback(params[0]!, typeof b.human_note === 'string' ? b.human_note : undefined);
-          sendJson(res, 200, {
-            task_id: r.taskId,
-            state: r.state,
-            handback_id: r.handbackId,
-            handback_package: handbackView(r.handbackPackage),
-            sync_message: r.syncMessage,
-          });
-        },
+        handler: async ({ req, res, params }) => sendJson(res, 200, await ops.handback(params[0]!, await readJsonBody(req))),
       }),
     ),
     // 以下面板接口只认 Bearer：绝不开放给免登录的浏览器通道
@@ -480,83 +572,63 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/panel-takeover$/,
       auth: 'bearer',
-      handler: async ({ res, params }) => {
-        const r = await tm.panelTakeover(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, state: r.state, interrupted_mid_turn: r.interruptedMidTurn });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.takeover(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/human-turn$/,
       auth: 'bearer',
-      handler: async ({ req, res, params }) => {
-        const b = await readJsonBody(req);
-        const r = await tm.sendHumanTurn(params[0]!, str(b.text, 'text'));
-        sendJson(res, 200, { task_id: r.taskId, state: r.state });
-      },
+      handler: async ({ req, res, params }) => sendJson(res, 200, await ops.humanTurn(params[0]!, str((await readJsonBody(req)).text, 'text'))),
     },
     {
       method: 'GET',
       pattern: /^\/api\/tasks\/(\d+)\/panel-detail$/,
       auth: 'bearer',
-      handler: async ({ res, params }) => {
-        const d = await tm.getPanelTaskDetail(params[0]!);
-        sendJson(res, 200, {
-          task: taskView(d.task),
-          initial_prompt: d.initialPrompt,
-          turns: d.turns.map(turnView),
-          first_unsynced_turn_id: d.firstUnsyncedTurnId,
-          unsynced_human_turns: d.task.unsyncedHumanTurns ?? 0,
-          handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
-          conflicts: d.conflicts,
-          latest_seq: d.latestSeq,
-        });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.detail(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/archive$/,
       auth: 'bearer',
-      handler: async ({ req, res, params }) => {
-        const b = await readJsonBody(req);
-        const r = await tm.archiveTask(params[0]!, optBool(b, 'archived') !== false);
-        sendJson(res, 200, { task_id: r.taskId, archived: r.archived, native_synced: r.nativeSynced, ...(r.note ? { note: r.note } : {}) });
-      },
+      handler: async ({ req, res, params }) => sendJson(res, 200, await ops.archive(params[0]!, await readJsonBody(req))),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/delete$/,
       auth: 'bearer',
-      handler: async ({ res, params }) => {
-        const r = await tm.deleteTask(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, deleted: r.deleted, native_deleted: r.nativeDeleted, ...(r.note ? { note: r.note } : {}) });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.remove(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/resume-limit$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const r = await tm.resumeRoundLimit(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, state: r.state });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.resumeLimit(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/retry$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const r = await tm.retryQuota(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, state: r.state });
-      },
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.retry(params[0]!)),
     },
     {
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/abort$/,
       auth: 'either',
-      handler: async ({ res, params }) => {
-        const r = await tm.abort(params[0]!);
-        sendJson(res, 200, { task_id: r.taskId, state: r.state });
+      handler: async ({ res, params }) => sendJson(res, 200, await ops.abort(params[0]!)),
+    },
+    // 独立网页面板的统一入口（路线 B）：按 app_* 名字分发。either：带主令牌，或浏览器同源 POST（强检 Origin）。
+    {
+      method: 'POST',
+      pattern: /^\/api\/panel\/call$/,
+      auth: 'either',
+      handler: async ({ req, res }) => {
+        lastPanelSeenAt = Date.now();
+        const b = await readJsonBody(req);
+        const name = str(b.name, 'name');
+        const fn = panelCalls.get(name);
+        if (!fn) throw new HttpError(404, `没有这个面板操作：${name}`);
+        const args = b.args && typeof b.args === 'object' && !Array.isArray(b.args) ? (b.args as Body) : {};
+        sendJson(res, 200, await fn(args));
       },
     },
     {
@@ -725,15 +797,47 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       return;
     }
 
-    if ((method === 'GET' || method === 'HEAD') && url.pathname in STATIC_FILES) {
+    if ((method === 'GET' || method === 'HEAD') && (url.pathname === '/' || url.pathname === '/panel')) {
       if (!guard.verifyBrowserRequest(host, req.headers.origin, false)) {
         sendJson(res, 403, { error: 'Origin 不在白名单' });
         return;
       }
-      serveStatic(res, deps.webRoot, STATIC_FILES[url.pathname]!, deps.port);
+      await servePanel(res, url);
       return;
     }
+
     sendJson(res, 404, { error: '没有这个地址' });
+  }
+
+  /**
+   * 独立网页面板：读构建好的单文件 panel.html，把首屏快照作为非执行的 JSON 数据块写进页面（首屏零请求），
+   * CSP 只按哈希放行页面自带的那段模块脚本。
+   */
+  async function servePanel(res: http.ServerResponse, url: URL): Promise<void> {
+    lastPanelSeenAt = Date.now();
+    const file = path.join(deps.appRoot, 'panel.html');
+    let html: string;
+    try {
+      html = await fs.promises.readFile(file, 'utf8');
+    } catch {
+      sendHtml(res, 200, page('AgentHub 面板尚未构建', '请在仓库里运行 <code>npm run build</code>。'));
+      return;
+    }
+    const open = '<script type="module">';
+    const at = html.indexOf(open);
+    const close = html.indexOf('</script>', at);
+    if (at < 0 || close < 0) throw new HttpError(500, 'panel.html 结构异常');
+    const hash = createHash('sha256').update(html.slice(at + open.length, close), 'utf8').digest('base64');
+    const q = url.searchParams;
+    const boot = await panelSnapshot({ host: q.get('host') ?? undefined, selected_task_id: q.get('task') ?? undefined }).catch(() => null);
+    const json = JSON.stringify(boot).replace(/</g, '\\u003c');
+    const body = `${html.slice(0, at)}<script type="application/json" id="agenthub-boot">${json}</script>\n${html.slice(at)}`;
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    });
+    res.end(body);
   }
 
   function authorized(req: http.IncomingMessage, method: string, auth: Auth): boolean {
@@ -971,25 +1075,4 @@ function page(title: string, bodyHtml: string): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>AgentHub · ${title}</title>
 <style>body{font:15px/1.6 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222}code{background:#f2f2f2;padding:.1em .4em;border-radius:4px}</style>
 </head><body><h1>${title}</h1><p>${bodyHtml}</p></body></html>`;
-}
-
-function serveStatic(res: http.ServerResponse, webRoot: string, file: string, port: number): void {
-  const full = path.join(webRoot, file);
-  let body: Buffer;
-  try {
-    body = fs.readFileSync(full);
-  } catch {
-    if (file === 'index.html') {
-      sendHtml(res, 200, page('AgentHub 状态页尚未构建', '请在仓库里运行 <code>npm run build</code>。MCP 工具与 <code>agenthub</code> 命令行照常可用。'));
-      return;
-    }
-    sendJson(res, 404, { error: '没有这个文件' });
-    return;
-  }
-  res.writeHead(200, {
-    ...SECURITY_HEADERS,
-    'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream',
-    'Content-Security-Policy': `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; img-src 'self' data:`,
-  });
-  res.end(body);
 }
