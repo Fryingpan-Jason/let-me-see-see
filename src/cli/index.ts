@@ -6,7 +6,10 @@
 // S5：start / stop / ui；S6：attach / watch。
 
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import WebSocket from 'ws';
+import { agyPluginsDir, installAgyPlugin, uninstallAgyPlugin } from './install-agy.js';
 import type { RuntimeInfo } from '../shared/types.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { buildCleanChildEnv } from '../shared/protocol-utils.js';
@@ -26,6 +29,8 @@ const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
   agenthub start          在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
   agenthub stop           优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
   agenthub ui             在默认浏览器打开 AgentHub 面板
+  agenthub install-agy     把面板装进 Antigravity 侧栏（写入 ~/.gemini/config/plugins/agenthub）
+  agenthub uninstall-agy   从 Antigravity 移除 AgentHub 侧栏插件
   agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   agenthub watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
                           阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
@@ -64,6 +69,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await stop(io);
       case 'ui':
         return await ui(io);
+      case 'install-agy':
+        return await installAgy(io);
+      case 'uninstall-agy':
+        return await uninstallAgy(io);
       case 'attach':
         return await attach(argv.slice(1), io);
       case 'watch':
@@ -128,6 +137,27 @@ async function ui(io: CliIo): Promise<number> {
   }
   openUrlInBrowser(`http://127.0.0.1:${rt.port}/`);
   io.out(`已在默认浏览器打开 AgentHub 面板：http://127.0.0.1:${rt.port}/`);
+  return 0;
+}
+
+async function installAgy(io: CliIo): Promise<number> {
+  const layout = resolveInstallLayout(process.argv[1]);
+  let version = '0.0.0';
+  try {
+    const pkg = JSON.parse(await readFile(path.join(layout.root, 'package.json'), 'utf8')) as { version?: unknown };
+    if (typeof pkg.version === 'string') version = pkg.version;
+  } catch {
+    /* 读不到就用 0.0.0 */
+  }
+  const r = await installAgyPlugin({ pluginsDir: agyPluginsDir(), nodeExe: layout.nodeExe, sidecarJs: layout.agySidecarJs, version });
+  io.out(`已写入：${r.dir}`);
+  io.out('已安装。若 Antigravity 侧栏里没出现 AgentHub，重启 Antigravity 即可。面板需要 AgentHub 在运行（agenthub start）。');
+  return 0;
+}
+
+async function uninstallAgy(io: CliIo): Promise<number> {
+  const removed = await uninstallAgyPlugin(agyPluginsDir());
+  io.out(removed ? '已移除' : '本来就没装');
   return 0;
 }
 

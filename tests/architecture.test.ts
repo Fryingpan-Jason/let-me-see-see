@@ -93,6 +93,9 @@ const WHITELIST: Record<string, string[]> = {
     'src/infra/security.ts',
   ],
   // src/shared/protocol-utils.ts 为 S6 新增（attach 用 buildCleanChildEnv 构造原生 CLI 环境），待 agy 同步进 blueprint #24
+  // 路线 B：Antigravity 侧栏 sidecar（薄转发到 Daemon 的唯一面板），2026-12-09
+  'src/sidecar/agy-sidecar.ts': ['node:http', 'node:crypto', 'src/infra/runtime-file.ts'],
+  'src/cli/install-agy.ts': ['node:fs/promises', 'node:path', 'node:os'],
   'src/cli/index.ts': [
     'src/shared/protocol-utils.ts',
     'node:child_process',
@@ -101,6 +104,10 @@ const WHITELIST: Record<string, string[]> = {
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
     'src/infra/win-process.ts',
+    // install-agy / uninstall-agy（2026-12-09）
+    'node:fs/promises',
+    'node:path',
+    'src/cli/install-agy.ts',
   ],
 };
 

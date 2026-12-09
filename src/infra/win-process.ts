@@ -97,6 +97,8 @@ export interface InstallLayout {
   jobGuardExe: string;
   trayExe: string;
   appRoot: string;
+  /** Antigravity 侧栏 sidecar 入口（agenthub install-agy 写进 sidecar.json）。 */
+  agySidecarJs: string;
 }
 
 export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): InstallLayout {
@@ -111,6 +113,7 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
     jobGuardExe: path.join(root, 'bin', 'job-guard.exe'),
     trayExe: path.join(root, 'bin', 'agenthub-tray.exe'),
     appRoot: path.join(distDir, 'mcp-app'),
+    agySidecarJs: path.join(distDir, 'sidecar', 'agy-sidecar.js'),
   };
 }
 

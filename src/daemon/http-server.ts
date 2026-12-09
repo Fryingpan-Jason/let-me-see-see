@@ -260,6 +260,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       mode: 'host_tree',
       scope: 'global',
       host_name: formatHostName(host),
+      host_filter: host ?? null,
       conversations: buildConversations(tasks),
       health: { pid: process.pid, port: deps.port, started_at: deps.startedAt },
       tasks,

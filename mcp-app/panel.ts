@@ -112,6 +112,7 @@ interface Snapshot {
   mode?: 'conversation' | 'host_tree';
   scope?: 'conversation' | 'global' | 'expired';
   host_name?: string;
+  host_filter?: string | null;
   conversations?: ConversationSummary[];
   error?: string;
   tasks?: TaskView[];
@@ -171,15 +172,20 @@ interface PanelTransport {
 /** 只有 Daemon 托管的页面才带首屏快照数据块；MCP Apps iframe 里永远没有它。 */
 const bootEl = document.getElementById('agenthub-boot');
 const DIRECT = bootEl !== null;
-/** 独立网页可用 ?host=antigravity 只看某个宿主。 */
-const directHost = DIRECT ? (new URLSearchParams(location.search).get('host') ?? '') : '';
+const pageQuery = new URLSearchParams(location.search);
+/** 独立网页可用 ?host=antigravity 只看某个宿主；Antigravity 侧栏（sidecar）由首屏快照的 host_filter 带过来。 */
+let directHost = DIRECT ? (pageQuery.get('host') ?? '') : '';
+/** Antigravity 侧栏给 sidecar 页面带的访问令牌，按钮请求都要带上。 */
+const sidecarToken = pageQuery.get('token') ?? '';
 
 const transport: PanelTransport = DIRECT
   ? {
       async call(name, args) {
         let r: Response;
         try {
-          r = await fetch('/api/panel/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, args }) });
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (sidecarToken) headers['X-Sidecar-Token'] = sidecarToken;
+          r = await fetch('/api/panel/call', { method: 'POST', headers, body: JSON.stringify({ name, args }) });
         } catch {
           throw new Error('连不上 AgentHub。请在独立终端运行 agenthub start。');
         }
@@ -1484,6 +1490,25 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void poll();
 });
 
+function applyHostTheme(vars: Record<string, unknown>): void {
+  const pick = (...keys: string[]): string => {
+    for (const k of keys) if (typeof vars[k] === 'string' && vars[k]) return vars[k] as string;
+    return '';
+  };
+  const root = document.documentElement;
+  const bg = pick('--vscode-sideBar-background', '--vscode-editor-background', '--background');
+  const fg = pick('--vscode-sideBar-foreground', '--vscode-foreground', '--foreground');
+  const m = /^#([0-9a-f]{6})$/i.exec(bg);
+  if (m) {
+    const n = parseInt(m[1]!, 16);
+    const dark = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) < 128;
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    root.style.colorScheme = dark ? 'dark' : 'light';
+  }
+  if (bg) root.style.setProperty('--color-background-primary', bg);
+  if (fg) root.style.setProperty('--color-text-primary', fg);
+}
+
 render();
 if (DIRECT) {
   // 独立网页：Daemon 已把首屏快照写进页面，直接画出来，零请求；之后照常轮询
@@ -1494,6 +1519,12 @@ if (DIRECT) {
   } catch {
     boot = null;
   }
+  if (boot?.host_filter && !directHost) directHost = boot.host_filter;
+  // Antigravity 侧栏推主题：{ type: 'theme-change', payload: { cssVariables } }（VS Code 风格变量名）
+  window.addEventListener('message', (e: MessageEvent) => {
+    const d = e.data as { type?: string; payload?: { cssVariables?: Record<string, unknown> } } | null;
+    if (d?.type === 'theme-change') applyHostTheme(d.payload?.cssVariables ?? {});
+  });
   if (boot) {
     void applySnapshot(boot)
       .catch((err: Error) => toast(err.message, 'error'))
