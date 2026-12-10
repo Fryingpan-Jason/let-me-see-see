@@ -1,0 +1,132 @@
+// 蓝图 #21c · Layer 5：对外 JSON 视图——把内部记录转成 snake_case 契约，并脱敏（绝不带 owner_token）。
+// 允许导入：../shared/types.js、../shared/model-catalog.js、../infra/security.js、../core/task-manager.js（仅类型）。
+//
+// - 纯函数，无状态；REST 路由、面板动作与 WebSocket 推送共用同一份视图，字段形状只在这里定义。
+// - taskView 只在记录里本来带 ownerToken 时才附 owner_group（令牌的不可逆分组号），不会把令牌本身送出去。
+
+import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
+import { formatDisplayModel } from '../shared/model-catalog.js';
+import { ownerGroupOf } from '../infra/security.js';
+import type { ModelOptions } from '../core/task-manager.js';
+
+const PROMPT_PREVIEW_CHARS = 120;
+
+export function currentModelView(c: ModelOptions['current']): Record<string, unknown> {
+  return { model: c.model, display_model: c.displayModel, effort: c.effort, fast: c.fast };
+}
+
+export function taskView(t: TaskRecord | Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
+  return {
+    task_id: t.id,
+    display_id: `#${t.id}`,
+    name: t.name,
+    harness: t.harness,
+    profile: t.profile,
+    cwd: t.cwd,
+    model: t.model ?? null,
+    effort: t.effort ?? null,
+    fast: t.fast === true,
+    resolved_model: t.resolvedModel ?? null,
+    display_model: t.displayModel ?? (t.resolvedModel ? formatDisplayModel(t.harness, t.resolvedModel) : null),
+    resolved_effort: t.resolvedEffort ?? null,
+    resolved_fast: t.resolvedFast ?? null,
+    master_host: t.masterHost ?? null,
+    conversation_id: t.conversationId ?? null,
+    conversation_title: t.conversationTitle ?? null,
+    ...('ownerToken' in t && typeof t.ownerToken === 'string' ? { owner_group: ownerGroupOf(t.ownerToken) } : {}),
+    unsynced_human_turns: t.unsyncedHumanTurns ?? 0,
+    state: t.state,
+    session_id: t.sessionId,
+    owner_label: t.ownerLabel ?? null,
+    parent_task_id: t.parentTaskId,
+    detach_mode: t.detachMode,
+    stalled_warning: t.stalledWarning,
+    auto_rounds: t.autoRounds,
+    takeover_channel: t.takeoverChannel ?? null,
+    interrupted_mid_turn: t.interruptedMidTurn === true,
+    archived: t.archived === true,
+    initial_prompt_preview: (t.initialPrompt ?? '').slice(0, PROMPT_PREVIEW_CHARS),
+    last_turn_summary: t.lastTurnSummary,
+    last_error: t.lastError ?? null,
+    touched_files_count: t.touchedFiles.length,
+    touched_files: t.touchedFiles,
+    possible_conflicts: t.possibleConflicts,
+    created_at: t.createdAt,
+    updated_at: t.updatedAt,
+    last_activity_at: t.lastActivityAt,
+  };
+}
+
+export function eventView(e: HubEvent): Record<string, unknown> {
+  return {
+    seq: e.seq,
+    task_id: e.taskId,
+    display_id: `#${e.taskId}`,
+    type: e.type,
+    timestamp: e.timestamp,
+    ...(e.replyText !== undefined ? { reply_text: e.replyText } : {}),
+    ...(e.truncated ? { truncated: true } : {}),
+    ...(e.humanNote !== undefined ? { human_note: e.humanNote } : {}),
+    ...(e.conflictFiles !== undefined ? { conflict_files: e.conflictFiles } : {}),
+    ...(e.error !== undefined ? { error: e.error } : {}),
+    // userText / steps 只供时间线回填，不进事件视图（免得主控把自己的指令又读一遍）
+    ...(e.actor !== undefined ? { actor: e.actor } : {}),
+    ...(e.files !== undefined ? { files: e.files } : {}),
+    ...(e.handbackId !== undefined ? { handback_id: e.handbackId } : {}),
+    ...(e.handbackPackage !== undefined ? { handback_package: handbackView(e.handbackPackage) } : {}),
+  };
+}
+
+export function handbackView(p: HandbackPackage): Record<string, unknown> {
+  return {
+    handback_id: p.handbackId,
+    completeness: p.completeness,
+    interrupted_mid_turn: p.interruptedMidTurn,
+    ...(p.humanNote !== undefined ? { human_note: p.humanNote } : {}),
+    human_turns: p.humanTurns.map((t) => ({ text: t.text, child_final: t.childFinal, files: t.files })),
+    workspace_diff: p.workspaceDiff,
+    transcript_ref: { task_id: p.transcriptRef.taskId, from_seq: p.transcriptRef.fromSeq },
+    ...(p.truncated ? { truncated: true } : {}),
+  };
+}
+
+export function turnView(t: PanelTurnItem): Record<string, unknown> {
+  return {
+    id: t.id,
+    actor: t.actor,
+    prompt: t.prompt,
+    steps: t.steps.map((s) => ({ tool_name: s.toolName ?? null, summary: s.summary, status: s.status, at: s.at })),
+    streaming_text: t.streamingText,
+    final_text: t.finalText,
+    thinking: t.thinking ?? '',
+    files: t.files,
+    started_at: t.startedAt,
+    completed_at: t.completedAt,
+    interrupted: t.interrupted,
+    error: t.error ?? null,
+  };
+}
+
+/** 推给浏览器的状态页消息：task_updated / hub_event 一律经视图脱敏（绝不带 owner_token）。 */
+export function uiView(msg: UiStreamMessage): Record<string, unknown> {
+  switch (msg.kind) {
+    case 'task_updated':
+      return { kind: 'task_updated', task: taskView(msg.task) };
+    case 'task_deleted':
+      return { kind: 'task_deleted', task_id: msg.taskId };
+    case 'hub_event':
+      return { kind: 'hub_event', event: eventView(msg.event) };
+    case 'activity':
+      return {
+        kind: 'activity',
+        task_id: msg.taskId,
+        summary: msg.summary,
+        tool_name: msg.toolName ?? null,
+        status: msg.status ?? null,
+        detail: msg.detail ?? null,
+        timestamp: msg.timestamp,
+      };
+    case 'text_delta':
+      return { kind: 'text_delta', task_id: msg.taskId, text: msg.text };
+  }
+}
