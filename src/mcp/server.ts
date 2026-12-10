@@ -60,7 +60,9 @@ export const SERVER_INSTRUCTIONS =
   'If you have a built-in browser tool (for example the Claude desktop app’s `mcp__Claude_Browser__navigate`), the panel lives there: ' +
   'right after each `spawn`, and whenever the user asks to open / see the panel or a subagent, or the AgentHub card tells you the user clicked “打开面板”, ' +
   'navigate the built-in browser to the `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the AgentHub tab if one is already open. ' +
-  'Do not pop an external window in that case. Without a built-in browser, call `open_panel` and it opens a standalone window.';
+  'Make sure that pane is visible to the user. When the host says an AgentHub widget / card has context for you, read it and act on it. ' +
+  'Do not pop an external window in that case. Without a built-in browser, call `open_panel` and it opens a standalone window. ' +
+  'Grouping: if your host gives you no conversation ID, pass the `owner_token` from your first `spawn` on every later `spawn` in this conversation, so its subagents stay in one panel group.';
 
 export const TOOL_DESCRIPTIONS = {
   spawn:
