@@ -1,6 +1,9 @@
 // 把 tsc 编出的页面脚本 + 样式拼成两个极轻零依赖自包含 HTML（零打包器、零外链、不内联 ext-apps 大包）：
 // - dist/mcp-app/card.html：聊天内联卡（< 20 KB，复用 common.ts 的零依赖 SEP-1865 桥）；
 // - dist/mcp-app/panel.html：唯一面板（< 96 KB，复用同一零依赖 SEP-1865 桥）。
+// 拼接 = 去掉 import / export 前缀后按固定顺序首尾相接，所有模块共用一个脚本作用域：
+// 因此各文件顶层名字不得重名（下面会检查）；顶层求值时要用到的值必须来自排在前面的模块，
+// 函数声明会提升，模块间的互相调用（api <-> list <-> render）与顺序无关。
 
 import { readFile, writeFile } from 'node:fs/promises';
 
@@ -8,10 +11,34 @@ const MAX_PANEL_BYTES = 96_000; // 2026-12-09 设置并入面板后从 80KB 放�
 const MAX_CARD_BYTES = 20_000;
 const CARD_CSS_MARKER = '/* ───────────── 内联聊天卡 ───────────── */';
 const PANEL_CSS_MARKER = '/* ───────────── 双列面板 ───────────── */';
+// 面板脚本拼接顺序（tsc 编到 dist/mcp-app/js/ 下的相对路径，common 永远在最前）：
+//   panel/state    类型 / 常量 / 唯一可变状态 S / 选择器，不依赖其他面板模块
+//   panel/dom      面板图标、骨架节点、paint、toast、剪贴板、通用按钮（顶层只创建节点）
+//   panel/api      传输层、串行 call、快照与轮询、act
+//   panel/list     右列清单、对话树、三点菜单与删除确认
+//   panel/header   标题区、模型浮层、提示条
+//   panel/timeline 对话流与极简 Markdown
+//   panel/composer 输入框、同步给主控
+//   panel/settings 设置对话框
+//   panel/render   总渲染入口
+//   panel          入口：装配骨架、全局事件、宿主桥回调与启动（必须最后，顶层会立即 render() 并启动）
+const PANEL_MODULES = ['panel/state', 'panel/dom', 'panel/api', 'panel/list', 'panel/header', 'panel/timeline', 'panel/composer', 'panel/settings', 'panel/render', 'panel'];
 const root = new URL('../', import.meta.url);
 const read = (p) => readFile(new URL(p, root), 'utf8');
 
 const stripModuleSyntax = (js) => js.replace(/^import [^;]*;\r?$/gm, '').replace(/^export (?=(async )?(function|const|let|class)\b)/gm, '');
+/** 拼接后残留 import / export 会让内联脚本整体失效，顶层重名同理（tsc 对各自独立的模块不会报）：构建时早失败。 */
+function assertConcatSafe(page, scripts) {
+  const seen = new Map();
+  for (const [file, js] of scripts) {
+    if (/^(import|export) /m.test(js)) throw new Error(`${page}：${file} 拼接后仍残留 import / export 语句`);
+    for (const m of js.matchAll(/^(?:async )?(?:function\*? |const |let |var |class )([A-Za-z_$][\w$]*)/gm)) {
+      const prev = seen.get(m[1]);
+      if (prev) throw new Error(`${page}：顶层名字 ${m[1]} 在 ${prev} 与 ${file} 中重复`);
+      seen.set(m[1], file);
+    }
+  }
+}
 const compactLines = (text) => text.replace(/\r\n/g, '\n').replace(/^[ \t]+/gm, '').replace(/\n{2,}/g, '\n').trim() + '\n';
 const compactCss = (css) =>
   css
@@ -33,7 +60,11 @@ const panelCss = compactCss(fullCss.slice(0, cardMarkerIdx) + '\n' + fullCss.sli
 
 for (const page of ['card', 'panel']) {
   const isPanel = page === 'panel';
-  const rawScript = [common, stripModuleSyntax(await read(`dist/mcp-app/js/${page}.js`))]
+  const scripts = [['common', common]];
+  for (const name of isPanel ? PANEL_MODULES : [page]) scripts.push([name, stripModuleSyntax(await read(`dist/mcp-app/js/${name}.js`))]);
+  assertConcatSafe(page, scripts);
+  const rawScript = scripts
+    .map(([, js]) => js)
     .join('\n')
     .replaceAll('</script', '<\\/script');
   const script = compactLines(rawScript);
