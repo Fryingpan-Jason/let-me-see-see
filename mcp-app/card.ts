@@ -31,7 +31,7 @@ let feedbackTimer: number | undefined;
 
 function selectInPanel(): void {
   if (error || !data.task_id) return;
-  feedback = '已通知右侧面板切换 · 如未展开可点下方 ↗ 打开';
+  feedback = '右侧 AgentHub 面板已切到它 · 面板没开的话先从右侧打开';
   render();
   window.clearTimeout(feedbackTimer);
   feedbackTimer = window.setTimeout(() => {

@@ -64,6 +64,8 @@ export interface McpAppBridgeOptions {
   name: string;
   version: string;
   autoResize?: boolean;
+  /** 页面支持的显示方式；宿主只会切到声明过的。 */
+  displayModes?: string[];
 }
 
 export interface McpAppBridge {
@@ -164,7 +166,7 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
     async connect(): Promise<void> {
       const res = (await request('ui/initialize', {
         appInfo: { name: opts.name, version: opts.version },
-        appCapabilities: {},
+        appCapabilities: opts.displayModes ? { availableDisplayModes: opts.displayModes } : {},
         protocolVersion: SEP_1865_PROTOCOL_VERSION,
       })) as { hostCapabilities?: HostCapabilities; hostContext?: HostThemeContext } | undefined;
       hostCapabilities = res?.hostCapabilities;

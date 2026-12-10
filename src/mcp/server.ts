@@ -43,6 +43,16 @@ export const AGY_UI_EXTENSION = 'com.google.antigravity/ui';
 export const APP_MIME = 'text/html;profile=mcp-app';
 export const CARD_URI = 'ui://agenthub/card.html';
 export const PANEL_URI = 'ui://agenthub/panel.html';
+/** ChatGPT 桌面端（Codex）的插件扩展入口：对话右侧面板的标签页 + 左侧栏；主控调 open_panel 时也直接开成标签页。 */
+const CODEX_PANEL_META = {
+  ui: { resourceUri: PANEL_URI },
+  'openai/ui': { entrypoints: [{ type: 'thread' }, { type: 'global' }], preferredModelDisplayMode: 'fullscreen' },
+};
+/** ChatGPT 读的页面级提示：面板默认进标签页；聊天卡片取消它默认的 200px 最小高度（否则卡片下面一大块空白）。 */
+const CODEX_RESOURCE_META: Record<string, Record<string, unknown>> = {
+  [PANEL_URI]: { 'openai/ui': { preferredDisplayMode: 'fullscreen', availableDisplayModes: ['inline', 'fullscreen'] } },
+  [CARD_URI]: { 'openai/widgetMinFrameHeight': 0, 'openai/widgetHeightHint': 72 },
+};
 const PANEL_LIST_LIMIT = 200;
 const PREVIEW_CHARS = 120;
 const MAX_PANEL_SCOPES = 200;
@@ -62,6 +72,7 @@ export const SERVER_INSTRUCTIONS =
   'navigate the built-in browser to the `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the AgentHub tab if one is already open. ' +
   'Make sure that pane is visible to the user. When the host says an AgentHub widget / card has context for you, read it and act on it. ' +
   'Do not pop an external window in that case. Without a built-in browser, call `open_panel` and it opens a standalone window. ' +
+  'Codex / ChatGPT is the exception: do not use a browser for the panel, call `open_panel` instead (the ChatGPT desktop app shows it in its own UI, where the user can also open “AgentHub” from the side panel; the CLI gets a standalone window). ' +
   'Grouping: if your host gives you no conversation ID, pass the `owner_token` from your first `spawn` on every later `spawn` in this conversation, so its subagents stay in one panel group.';
 
 export const TOOL_DESCRIPTIONS = {
@@ -234,6 +245,10 @@ function createScopes() {
       }
       return id;
     },
+    /** 进程重启后界面还拿着旧 scope_id：宿主能证明是哪个对话时，按原号认回来。 */
+    restore(scopeId: string, ownerToken: string, conversationId: string): void {
+      entries.set(scopeId, { ownerToken, groupId: ownerGroupOf(ownerToken), conversationId });
+    },
     get: (scopeId: string): ScopeEntry | undefined => entries.get(scopeId),
     owner: (scopeId: string): string | undefined => entries.get(scopeId)?.ownerToken,
   };
@@ -285,15 +300,26 @@ async function panelPageUrl(host: string, taskId: string | null): Promise<string
   return `http://127.0.0.1:${rt.port}/${qs ? `?${qs}` : ''}`;
 }
 
-/** 面板在哪：window = Daemon 弹独立小窗（Claude 等）；agy-sidecar = Antigravity 侧栏插件；agy-legacy = Antigravity 旧辅助栏面板。 */
-type PanelMode = 'window' | 'agy-sidecar' | 'agy-legacy';
+/** Codex 每次调工具都在 _meta.threadId 带上对话号（模型自己拿不到）；别的宿主返回 undefined。 */
+function codexThreadId(host: string | undefined, meta: unknown): string | undefined {
+  const id = (meta as { threadId?: unknown } | undefined)?.threadId;
+  return host === 'codex' && typeof id === 'string' && id.trim() ? id.trim() : undefined;
+}
+
+/** 面板在哪：window = Daemon 弹独立小窗（Claude、Codex CLI 等）；agy-sidecar = Antigravity 侧栏插件；agy-legacy = Antigravity 旧辅助栏面板；codex = ChatGPT 桌面端内嵌面板。 */
+type PanelMode = 'window' | 'agy-sidecar' | 'agy-legacy' | 'codex';
 
 /** 注册 MCP Apps 的资源与工具，全部默认禁用；返回的开关在 initialize 之后按能力打开。 */
 function registerAppSurface(
   server: McpServer,
   scopes: Scopes,
   getHost: () => string | undefined,
-): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool; setPanelMode(mode: PanelMode): void } {
+): Array<RegisteredTool | RegisteredResource> & {
+  openPanel: RegisteredTool;
+  /** 打开面板的最小一套：页面资源 + open_panel。 */
+  entry: Array<RegisteredTool | RegisteredResource>;
+  setPanelMode(mode: PanelMode): void;
+} {
   const items: Array<RegisteredTool | RegisteredResource> = [];
   let pendingSelectTaskId: string | null = null;
   let panelMode: PanelMode = 'window';
@@ -311,10 +337,24 @@ function registerAppSurface(
     const meta = { ui: { prefersBorder: false } };
     items.push(
       server.registerResource(name, uri, { mimeType: APP_MIME, _meta: meta }, async () => ({
-        contents: [{ uri, mimeType: APP_MIME, text: await readFile(new URL(`../mcp-app/${file}`, import.meta.url), 'utf8'), _meta: meta }],
+        contents: [
+          {
+            uri,
+            mimeType: APP_MIME,
+            text: await readFile(new URL(`../mcp-app/${file}`, import.meta.url), 'utf8'),
+            _meta: getHost() === 'codex' ? { ...meta, ...CODEX_RESOURCE_META[uri] } : meta,
+          },
+        ],
       })),
     );
   }
+
+  const resources = [...items];
+  const hasTasks = (owner: string): Promise<boolean> =>
+    callDaemon('GET', `/api/tasks${query({ owner_token: owner, limit: 1 })}`).then(
+      (r) => Boolean((r as { tasks?: unknown[] }).tasks?.length),
+      () => false,
+    );
 
   const openPanel = server.registerTool(
     'open_panel',
@@ -330,7 +370,7 @@ function registerAppSurface(
           .describe('Default true. Pass false when you will show `panel_page_url` in your own built-in browser pane instead of popping a window'),
       },
     },
-    async (a) => {
+    async (a, extra) => {
       if (panelMode === 'window') {
         const wanted = a.task_id === undefined ? null : idOf(a.task_id);
         if (a.window === false) {
@@ -376,8 +416,14 @@ function registerAppSurface(
           ],
         };
       }
-      const convId = a.conversation_id?.trim() || undefined;
-      const effectiveOwner = a.owner_token?.trim() || (convId ? deriveConversationOwnerToken(convId) : undefined);
+      let convId = a.conversation_id?.trim() || undefined;
+      let effectiveOwner = a.owner_token?.trim() || (convId ? deriveConversationOwnerToken(convId) : undefined);
+      // Codex 从侧栏点开时不带参数：本对话派过子代理就绑定本对话，否则看整棵对话树
+      const threadId = effectiveOwner ? undefined : codexThreadId(getHost(), extra._meta);
+      if (threadId && (await hasTasks(deriveConversationOwnerToken(threadId)))) {
+        convId = threadId;
+        effectiveOwner = deriveConversationOwnerToken(threadId);
+      }
       const scopeId = effectiveOwner ? scopes.bind(effectiveOwner, { conversationId: convId }) : null;
       const currentHost = getHost();
       const r = await run(async () => {
@@ -427,11 +473,14 @@ function registerAppSurface(
     server.registerTool(
       'app_snapshot',
       { ...appOnly, inputSchema: { scope_id: z.string().optional(), selected_task_id: taskIdSchema.optional() } },
-      (a) =>
+      (a, extra) =>
         appRun(async () => {
           const reqScope = a.scope_id?.trim() || undefined;
           const currentHost = getHost();
           const hostName = formatHostName(currentHost);
+          // ChatGPT 重启后旧面板仍带着旧 scope_id，但调用里有对话号：认回本对话，不让用户看到“绑定已失效”
+          const threadId = reqScope && !scopes.get(reqScope) ? codexThreadId(currentHost, extra._meta) : undefined;
+          if (reqScope && threadId) scopes.restore(reqScope, deriveConversationOwnerToken(threadId), threadId);
 
           if (reqScope) {
             const entry = scopes.get(reqScope);
@@ -592,7 +641,7 @@ function registerAppSurface(
   );
 
   for (const item of items) item.enabled = false;
-  return Object.assign(items, { openPanel, setPanelMode: (mode: PanelMode) => void (panelMode = mode) });
+  return Object.assign(items, { openPanel, entry: [...resources, openPanel], setPanelMode: (mode: PanelMode) => void (panelMode = mode) });
 }
 
 export function buildAgentHubServer(): McpServer {
@@ -625,12 +674,15 @@ export function buildAgentHubServer(): McpServer {
         fast: z.boolean().optional().describe('Default false. Codex priority (fast) tier costs 1.5x+; set true only when the user explicitly asks'),
       },
     },
-    async (a) => {
-      const r = await run(() => callDaemon('POST', '/api/tasks', { ...a, ...masterHost() }));
+    async (a, extra) => {
+      // Codex 主控拿不到自己的对话号，宿主随调用带来：补上，同一对话的子代理归一组
+      const threadId = a.owner_token ? undefined : codexThreadId(getHost(), extra._meta);
+      const input = threadId ? { ...a, conversation_id: threadId } : a;
+      const r = await run(() => callDaemon('POST', '/api/tasks', { ...input, ...masterHost() }));
       if (r.isError) return r;
       const spawned = JSON.parse(r.content[0]!.text) as Json;
       if (typeof spawned.owner_token === 'string' && spawned.owner_token) {
-        scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: a.conversation_id?.trim() });
+        scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: input.conversation_id?.trim() });
       }
       if (!ui) return r;
       const card = await spawnCard(spawned, a, panelMode === 'window' ? (getHost() ?? '') : null);
@@ -750,18 +802,26 @@ export function buildAgentHubServer(): McpServer {
   server.server.oninitialized = () => {
     const support = detectUiSupport(server.server.getClientCapabilities());
     ui = support.supportsMcpApps;
+    const codex = getHost() === 'codex';
+    if (codex) {
+      // ChatGPT 桌面端是用一条不声明 MCP Apps 的连接来找侧栏入口的，所以 Codex 的每条连接都要列出入口。
+      // Codex CLI 也走这里：它没有界面，调 open_panel 就弹独立小窗。
+      appSurface.openPanel.title = 'AgentHub';
+      appSurface.openPanel._meta = CODEX_PANEL_META;
+      for (const item of appSurface.entry) item.enabled = true;
+    }
     if (!ui) return;
     spawn._meta = { ui: { resourceUri: CARD_URI } };
-    // 面板只有一份：Antigravity 装了侧栏 sidecar 就在侧栏；其余宿主（Claude 等）弹独立小窗；
-    // 只有没装 sidecar 的 Antigravity 还沿用旧的辅助栏面板
-    panelMode = support.supportsAgyAuxPane ? (agySidecarInstalled() ? 'agy-sidecar' : 'agy-legacy') : 'window';
+    // 面板只有一份：Antigravity 装了侧栏 sidecar 就在侧栏；ChatGPT 桌面端内嵌；其余宿主（Claude 等）弹独立小窗；
+    // 没装 sidecar 的 Antigravity 还沿用旧的辅助栏面板
+    panelMode = support.supportsAgyAuxPane ? (agySidecarInstalled() ? 'agy-sidecar' : 'agy-legacy') : codex ? 'codex' : 'window';
     appSurface.setPanelMode(panelMode);
     if (panelMode === 'agy-legacy') {
       appSurface.openPanel._meta = {
         ui: { resourceUri: PANEL_URI },
         [AGY_UI_EXTENSION]: { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] },
       };
-    } else {
+    } else if (panelMode !== 'codex') {
       delete appSurface.openPanel._meta;
     }
     for (const item of appSurface) item.enabled = true;

@@ -155,8 +155,14 @@ const openState = new Map<string, boolean>();
 const convOpenState = new Map<string, boolean>();
 const signatures = new Map<Element, string>();
 
-const app = createMcpAppBridge({ name: 'agenthub-panel', version: '0.1.0', autoResize: false });
-app.onhostcontextchanged = () => render();
+const app = createMcpAppBridge({ name: 'agenthub-panel', version: '0.1.0', autoResize: false, displayModes: ['inline', 'fullscreen'] });
+app.onhostcontextchanged = (context) => {
+  // 内联在聊天里时给固定高度；挪进标签页 / 侧栏后撤掉，尺寸交给宿主
+  const inline = context?.displayMode === 'inline';
+  document.documentElement.style.height = inline ? `${INLINE_HEIGHT_PX}px` : '';
+  if (inline) app.sendSizeChanged({ height: INLINE_HEIGHT_PX });
+  render();
+};
 
 /**
  * 面板传输层（路线 B）：同一份页面跑在两种容器里。
@@ -1551,11 +1557,6 @@ if (DIRECT) {
       .finally(() => (timer = window.setTimeout(() => void poll(), POLL_ACTIVE_MS)));
   } else void poll();
 } else void app.connect().then(() => {
-  // 面板被内联在聊天里时给一个固定高度；在侧边栏里由宿主决定尺寸
-  if (app.getHostContext()?.displayMode === 'inline') {
-    document.documentElement.style.height = `${INLINE_HEIGHT_PX}px`;
-    app.sendSizeChanged({ height: INLINE_HEIGHT_PX });
-  }
   // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉宿主对话树
   timer = window.setTimeout(begin, SCOPE_WAIT_MS);
 });

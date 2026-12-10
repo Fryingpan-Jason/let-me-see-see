@@ -73,6 +73,62 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
   }
 });
 
+const CODEX_ENTRY = {
+  ui: { resourceUri: 'ui://agenthub/panel.html' },
+  'openai/ui': { entrypoints: [{ type: 'thread' }, { type: 'global' }], preferredModelDisplayMode: 'fullscreen' },
+};
+
+test('Codex 无界面连接（CLI、ChatGPT 找侧栏入口用的连接）：多出带侧栏入口的 open_panel 与页面资源，不暴露 app 工具', async (t) => {
+  const client = await connect(t, await makeDataDir(t), undefined, 'codex-mcp-client');
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, 'open_panel'].sort());
+  const panel = tools.find((x) => x.name === 'open_panel')!;
+  assert.deepEqual(metaOf(panel), CODEX_ENTRY);
+  assert.equal(panel.title, 'AgentHub');
+  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri).sort(), ['ui://agenthub/card.html', 'ui://agenthub/panel.html']);
+  // 没有界面：open_panel 走独立小窗（Daemon 没开时如实说明）
+  const opened = await client.callTool({ name: 'open_panel', arguments: {} });
+  assert.equal(textOf(opened), NOT_RUNNING_MESSAGE);
+  assert.equal(opened.structuredContent, undefined);
+});
+
+test('ChatGPT 桌面端：open_panel 内嵌面板带侧栏入口；按 _meta.threadId 归组并绑定本对话', async (t) => {
+  const s = await startTestServer(t);
+  const client = await connect(t, s.dataDir, UI, 'codex-mcp-client');
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, ...APP_TOOLS, 'open_panel'].sort());
+  assert.deepEqual(metaOf(tools.find((x) => x.name === 'open_panel')!), CODEX_ENTRY);
+  const pageMeta = async (uri: string): Promise<any> => ((await client.readResource({ uri })).contents[0] as { _meta?: unknown })._meta;
+  assert.equal((await pageMeta('ui://agenthub/panel.html'))['openai/ui'].preferredDisplayMode, 'fullscreen', '面板默认开成标签页');
+  assert.equal((await pageMeta('ui://agenthub/card.html'))['openai/widgetMinFrameHeight'], 0, '卡片不要 ChatGPT 默认的 200px 最小高度');
+
+  // 本对话还没派过子代理：不绑定，看整棵对话树
+  const empty = await client.callTool({ name: 'open_panel', arguments: {}, _meta: { threadId: 'thread-1' } });
+  assert.deepEqual(empty.structuredContent, { scope_id: null, selected_task_id: null, tasks_count: 0 });
+
+  const spawned = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work', prompt: '干活' }, _meta: { threadId: 'thread-1' } });
+  const { owner_token } = JSON.parse(textOf(spawned)) as { owner_token: string };
+  assert.equal(owner_token, deriveConversationOwnerToken('thread-1'));
+  assert.equal((spawned.structuredContent as { panel_url?: string }).panel_url, undefined, '卡片不再弹外部窗口');
+
+  const opened = await client.callTool({ name: 'open_panel', arguments: {}, _meta: { threadId: 'thread-1' } });
+  const bound = opened.structuredContent as { scope_id: string | null; tasks_count: number };
+  assert.match(bound.scope_id ?? '', /^scope_/);
+  assert.equal(bound.tasks_count, 1);
+
+  // ChatGPT 重启 = 新的 MCP 进程，旧面板拿着旧 scope_id 回来：按对话号认回，之后的操作照常可用
+  const restarted = await connect(t, s.dataDir, UI, 'codex-mcp-client');
+  const stale = { scope_id: bound.scope_id! };
+  const unknown = await restarted.callTool({ name: 'app_snapshot', arguments: stale });
+  assert.equal((unknown.structuredContent as { scope: string }).scope, 'expired', '没有对话号时仍按失效处理');
+  const restored = await restarted.callTool({ name: 'app_snapshot', arguments: stale, _meta: { threadId: 'thread-1' } });
+  const snapshot = restored.structuredContent as { scope: string; tasks: Array<{ task_id: string }> };
+  assert.equal(snapshot.scope, 'conversation');
+  assert.equal(snapshot.tasks.length, 1);
+  const detail = await restarted.callTool({ name: 'app_task_detail', arguments: { ...stale, task_id: snapshot.tasks[0]!.task_id } });
+  assert.notEqual(detail.isError, true);
+});
+
 test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)、open_panel 带 aux_pane + global；零 innerHTML / eval / 外链', async (t) => {
   const client = await connect(t, await makeDataDir(t), AGY, 'antigravity-client');
   const tools = (await client.listTools()).tools;
