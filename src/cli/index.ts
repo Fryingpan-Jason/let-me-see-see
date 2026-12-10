@@ -14,7 +14,7 @@ import type { RuntimeInfo } from '../shared/types.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { buildCleanChildEnv } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
-import { openConsoleStdio, openUrlInBrowser, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
+import { openConsoleStdio, openPanelWindow, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
 
 export const CLI_VERSION = '0.1.0';
 const START_WAIT_MS = 15_000;
@@ -135,8 +135,8 @@ async function ui(io: CliIo): Promise<number> {
     io.err('AgentHub 未运行，请先执行 agenthub start');
     return 1;
   }
-  openUrlInBrowser(`http://127.0.0.1:${rt.port}/`);
-  io.out(`已在默认浏览器打开 AgentHub 面板：http://127.0.0.1:${rt.port}/`);
+  const how = openPanelWindow(`http://127.0.0.1:${rt.port}/`);
+  io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开 AgentHub 面板：http://127.0.0.1:${rt.port}/`);
   return 0;
 }
 

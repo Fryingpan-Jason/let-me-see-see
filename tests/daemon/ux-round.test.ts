@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { startTestServer } from '../server-harness.js';
-import { openUrlInBrowser } from '../../src/infra/win-process.js';
+import { openPanelWindow, openUrlInBrowser, resolveDefaultBrowserExe } from '../../src/infra/win-process.js';
 import { NOT_RUNNING_MESSAGE, TOOL_DESCRIPTIONS } from '../../src/mcp/server.js';
 import { DEFAULT_CONFIG } from '../../src/shared/types.js';
 
@@ -95,6 +95,41 @@ test('openUrlInBrowser：经 System32\\rundll32.exe url.dll,FileProtocolHandler 
     assert.throws(() => openUrlInBrowser(bad, fakeSpawn), /只允许打开本机状态页地址/, bad);
   }
   assert.equal(calls.length, 1, '被拒的地址绝不 spawn');
+});
+
+test('openPanelWindow：默认浏览器是 Chromium 系就用 --app 独立小窗，Firefox 等退回普通打开；非本机地址拒绝', () => {
+  const calls: Array<{ cmd: string; args: string[] }> = [];
+  const fakeSpawn = ((cmd: string, args: string[]) => {
+    calls.push({ cmd, args });
+    return { unref: () => undefined };
+  }) as unknown as typeof import('node:child_process').spawn;
+  const url = 'http://127.0.0.1:43900/?host=claude&task=7';
+  const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  assert.equal(openPanelWindow(url, { spawnFn: fakeSpawn, browserExe: chrome }), 'app');
+  assert.equal(calls[0]!.cmd, chrome);
+  assert.equal(calls[0]!.args[0], `--app=${url}`);
+  assert.equal(openPanelWindow(url, { spawnFn: fakeSpawn, browserExe: 'C:\\Program Files\\Mozilla Firefox\\firefox.exe' }), 'browser');
+  assert.equal(openPanelWindow(url, { spawnFn: fakeSpawn, browserExe: null }), 'browser');
+  assert.deepEqual(calls.slice(1).map((c) => c.args[0]), ['url.dll,FileProtocolHandler', 'url.dll,FileProtocolHandler']);
+  assert.throws(() => openPanelWindow('http://evil.com/', { spawnFn: fakeSpawn, browserExe: chrome }), /只允许打开本机状态页地址/);
+  assert.equal(calls.length, 3);
+});
+
+test('resolveDefaultBrowserExe：先读 UserChoiceLatest（新版 Windows）再读 UserChoice，按 ProgId 找 open 命令里的 exe', () => {
+  const reg: Record<string, string> = {
+    'https\\UserChoiceLatest\\ProgId': '    ProgId    REG_SZ    ChromeHTML\r\n',
+    'https\\UserChoice': '    ProgId    REG_SZ    MSEdgeHTM\r\n',
+    'HKCR\\ChromeHTML\\shell\\open\\command': '    (Default)    REG_SZ    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --single-argument %1\r\n',
+  };
+  const query = (args: string[]): string => {
+    const hit = Object.keys(reg).find((k) => args[1]!.endsWith(k));
+    if (!hit) throw new Error('not found');
+    return reg[hit]!;
+  };
+  assert.equal(resolveDefaultBrowserExe(query), 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+  delete reg['https\\UserChoiceLatest\\ProgId'];
+  assert.equal(resolveDefaultBrowserExe(query), null, '旧位置的 Edge 找不到 open 命令时返回 null，不乱猜');
+  assert.equal(resolveDefaultBrowserExe(() => { throw new Error('x'); }), null);
 });
 
 test('MCP 文案：spawn 带三家 model / effort 速查与“别翻源码”；wait 写明默认 45 秒、单次 ≤ 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {

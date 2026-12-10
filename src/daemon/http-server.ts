@@ -36,6 +36,8 @@ const PROMPT_PREVIEW_CHARS = 120;
 const WS_PING_MS = 30_000;
 /** 新面板（轮询、不连 WS）最近这么久内调用过 /api/panel/call，就算“开着”，spawn 不再自动弹页。 */
 const PANEL_ALIVE_MS = 20_000;
+/** 手动开面板小窗的最小间隔（防连点、防外部页面刷窗）。 */
+const MANUAL_OPEN_INTERVAL_MS = 3_000;
 /** spawn 时自动打开状态页的最小间隔：防主控连着两次 spawn 弹出两个标签页。 */
 const AUTO_OPEN_UI_INTERVAL_MS = 10_000;
 /** 停机关闭 attach 长连接用的关闭码：attach 端据此知道是 Daemon 停了，继续后台重连、不打扰原生 CLI。 */
@@ -107,8 +109,38 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   let stopping = false;
   let lastAutoOpenAt = -Infinity;
   let lastPanelSeenAt = -Infinity;
-  /** 主控 open_panel / 聊天卡片点击要面板选中的任务：下一次面板快照带出后即清空。 */
-  let pendingSelect: string | null = null;
+  /** 按宿主记面板最近一次刷新（'' = 不分宿主的总面板）：判断某宿主的面板小窗 / 侧栏是否还开着。 */
+  const panelSeenByHost = new Map<string, number>();
+  /** 主控 open_panel / 聊天卡片点击要某宿主面板选中的任务：该宿主面板下一次快照带出后即清空。 */
+  const pendingSelect = new Map<string, string>();
+  let lastManualOpenAt = -Infinity;
+  const hostKey = (h: unknown): string => (typeof h === 'string' ? h.trim().toLowerCase() : '');
+  const markPanelSeen = (h: unknown): void => {
+    lastPanelSeenAt = Date.now();
+    panelSeenByHost.set(hostKey(h), lastPanelSeenAt);
+  };
+
+  /**
+   * 打开面板小窗：该宿主的面板还开着（20 秒内刷新过）就不再开新的，只让它选中任务；
+   * 否则开小窗（3 秒内只开一次，防连点 / 外部页面刷窗）。
+   */
+  const openPanelWindow = (task: string | null, host: string | undefined): 'reused' | 'opened' | 'throttled' | 'unavailable' => {
+    const key = hostKey(host);
+    // 不分宿主的总面板（托盘 / agenthub ui 打开的）也算：开着就让它选中，不再开新窗
+    const keys = key ? [key, ''] : [''];
+    if (task) for (const k of keys) pendingSelect.set(k, task);
+    const now = Date.now();
+    if (keys.some((k) => now - (panelSeenByHost.get(k) ?? -Infinity) < PANEL_ALIVE_MS)) return 'reused';
+    if (!deps.openUiUrl) return 'unavailable';
+    if (now - lastManualOpenAt < MANUAL_OPEN_INTERVAL_MS) return 'throttled';
+    lastManualOpenAt = now;
+    const q = new URLSearchParams();
+    if (key) q.set('host', key);
+    if (task) q.set('task', task);
+    const qs = q.toString();
+    deps.openUiUrl(statusUrl(deps.port) + (qs ? `?${qs}` : ''));
+    return 'opened';
+  };
 
   /**
    * spawn 成功后：开关打开（默认关）、当前没有浏览器连着状态页、距上次自动弹窗超过 10 秒，就打开状态页。
@@ -258,9 +290,10 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       if (tasks.some((t) => t.task_id === wanted)) target = wanted;
     }
     let picked: string | null = null;
-    if (pendingSelect && tasks.some((t) => t.task_id === pendingSelect)) {
-      picked = target = pendingSelect;
-      pendingSelect = null;
+    const pending = pendingSelect.get(hostKey(a.host));
+    if (pending && tasks.some((t) => t.task_id === pending)) {
+      picked = target = pending;
+      pendingSelect.delete(hostKey(a.host));
     }
     return {
       daemon_ok: true,
@@ -290,7 +323,14 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   const tid = (a: Body): string => normalizeTaskId(String(a.task_id ?? ''));
   const panelCalls = new Map<string, (a: Body) => Promise<unknown>>([
     ['app_snapshot', panelSnapshot],
-    ['app_select_task', async (a) => ({ task_id: (pendingSelect = tid(a)), queued: true })],
+    [
+      'app_select_task',
+      async (a) => {
+        const id = tid(a);
+        pendingSelect.set(hostKey(a.host), id);
+        return { task_id: id, queued: true };
+      },
+    ],
     ['app_task_detail', (a) => ops.detail(tid(a))],
     ['app_panel_takeover', (a) => ops.takeover(tid(a))],
     ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'))],
@@ -631,13 +671,27 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       pattern: /^\/api\/panel\/call$/,
       auth: 'either',
       handler: async ({ req, res }) => {
-        lastPanelSeenAt = Date.now();
         const b = await readJsonBody(req);
         const name = str(b.name, 'name');
         const fn = panelCalls.get(name);
         if (!fn) throw new HttpError(404, `没有这个面板操作：${name}`);
         const args = b.args && typeof b.args === 'object' && !Array.isArray(b.args) ? (b.args as Body) : {};
+        if (name === 'app_snapshot') markPanelSeen(args.host);
+        else lastPanelSeenAt = Date.now();
         sendJson(res, 200, await fn(args));
+      },
+    },
+    // 主控 open_panel（Claude 等）：开面板小窗或让已开的小窗选中任务。只认主令牌。
+    {
+      method: 'POST',
+      pattern: /^\/api\/panel\/open$/,
+      auth: 'bearer',
+      handler: async ({ req, res }) => {
+        const b = await readJsonBody(req);
+        const raw = b.task_id;
+        const task = typeof raw === 'string' || typeof raw === 'number' ? normalizeTaskId(String(raw)) : null;
+        const host = typeof b.host === 'string' ? b.host : undefined;
+        sendJson(res, 200, { result: openPanelWindow(task, host) });
       },
     },
     {
@@ -806,6 +860,35 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       return;
     }
 
+    // 聊天卡片「打开面板」：宿主用默认浏览器打开这个地址（ui/open-link），Daemon 再开面板小窗。
+    // 只接受顶层导航（拒绝 <img> 等子资源），且有节流：外部页面最多只能让本机多弹一个面板窗。
+    if (method === 'GET' && url.pathname === '/open-panel') {
+      const dest = req.headers['sec-fetch-dest'];
+      if (!guard.verifyBrowserRequest(host, undefined, false) || (dest !== undefined && dest !== 'document')) {
+        sendJson(res, 403, { error: '不允许的请求' });
+        return;
+      }
+      const rawTask = url.searchParams.get('task');
+      let task: string | null = null;
+      try {
+        task = rawTask ? normalizeTaskId(rawTask) : null;
+      } catch {
+        task = null;
+      }
+      const result = openPanelWindow(task, url.searchParams.get('host') ?? undefined);
+      const text =
+        result === 'unavailable' ? '这台机器上的 AgentHub 没有桌面环境，无法弹出面板窗口。' : 'AgentHub 面板已在独立小窗打开，可以关掉这个页面。';
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      });
+      res.end(
+        `<!doctype html><meta charset="utf-8"><title>AgentHub</title><body style="font:15px system-ui;margin:48px;color:#444">${text}</body>`,
+      );
+      return;
+    }
+
     if ((method === 'GET' || method === 'HEAD') && (url.pathname === '/' || url.pathname === '/panel')) {
       if (!guard.verifyBrowserRequest(host, req.headers.origin, false)) {
         sendJson(res, 403, { error: 'Origin 不在白名单' });
@@ -823,7 +906,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
    * CSP 只按哈希放行页面自带的那段模块脚本。
    */
   async function servePanel(res: http.ServerResponse, url: URL): Promise<void> {
-    lastPanelSeenAt = Date.now();
+    markPanelSeen(url.searchParams.get('host'));
     const file = path.join(deps.appRoot, 'panel.html');
     let html: string;
     try {

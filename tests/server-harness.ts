@@ -29,6 +29,7 @@ export interface ReqOpts {
   origin?: string;
   host?: string;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 
 export interface TestServer {
@@ -112,6 +113,7 @@ export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: 
         if (token) headers.Authorization = `Bearer ${token}`;
         if (o.cookie) headers.Cookie = o.cookie;
         if (o.origin) headers.Origin = o.origin;
+        Object.assign(headers, o.headers ?? {});
         const payload = o.body === undefined ? undefined : JSON.stringify(o.body);
         if (payload) headers['Content-Type'] = 'application/json';
         const r = http.request({ host: '127.0.0.1', port, method, path: p, headers }, (res) => {

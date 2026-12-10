@@ -1,4 +1,5 @@
-// 聊天里的内联卡：复用零依赖 SEP-1865 桥（< 20 KB），交代派给谁、用什么模型、干什么；点击通知侧边栏定位该任务。
+// 聊天里的内联卡：复用零依赖 SEP-1865 桥（< 20 KB），交代派给谁、用什么模型、干什么。
+// Antigravity：点击通知侧栏面板定位该任务；Claude 等：只看，带「打开面板」按钮弹独立小窗。
 
 import { brandIcon, createMcpAppBridge, dot, el, icon, modelInfo, taskName } from './common.js';
 
@@ -15,6 +16,8 @@ interface CardData {
   resolved_fast?: boolean | null;
   state?: string;
   prompt_preview?: string;
+  /** 面板小窗模式（Claude 等）：「打开面板」按钮经宿主 ui/open-link 打开的本机地址。 */
+  panel_url?: string;
 }
 
 const root = document.getElementById('root')!;
@@ -36,8 +39,39 @@ function selectInPanel(): void {
   void app.callServerTool({ name: 'app_select_task', arguments: { task_id: data.task_id } }).catch(() => undefined);
 }
 
+async function openPanel(): Promise<void> {
+  const url = data.panel_url;
+  if (!url) return;
+  let ok = false;
+  try {
+    ok = !(await app.openLink(url)).isError;
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    // 宿主不支持 / 拒绝 open-link：退为复制地址，让用户粘到浏览器
+    const copied = await navigator.clipboard?.writeText(url).then(
+      () => true,
+      () => false,
+    );
+    showFeedback(copied ? '已复制面板地址，粘贴到浏览器地址栏打开' : `请在浏览器打开 ${url}`);
+    return;
+  }
+  showFeedback('正在打开 AgentHub 面板小窗…');
+}
+
+function showFeedback(text: string): void {
+  feedback = text;
+  render();
+  window.clearTimeout(feedbackTimer);
+  feedbackTimer = window.setTimeout(() => {
+    feedback = '';
+    render();
+  }, 4200);
+}
+
 function render(): void {
-  const clickable = !error && Boolean(data.task_id);
+  const clickable = !error && Boolean(data.task_id) && !data.panel_url;
   const card = el('div', error ? 'card failed' : clickable ? 'card clickable' : 'card');
   if (clickable) {
     card.tabIndex = 0;
@@ -71,7 +105,14 @@ function render(): void {
   body.append(line, el('div', subCls, subText));
 
   card.append(mark, body);
-  if (!error) {
+  if (!error && data.panel_url) {
+    const btn = el('button', 'card-open', '打开面板');
+    btn.type = 'button';
+    btn.title = '在独立小窗打开 AgentHub 面板并定位此子代理';
+    btn.append(icon('external'));
+    btn.onclick = () => void openPanel();
+    card.append(btn);
+  } else if (!error) {
     const hint = el('div', 'card-hint');
     hint.append(el('span', '', clickable ? '点击定位到右侧面板' : '右侧 AgentHub 面板查看'));
     card.append(hint);

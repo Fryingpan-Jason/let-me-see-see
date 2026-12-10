@@ -68,6 +68,34 @@ test('面板设置：只读写开放的 6 项，越界值被拒，其余配置�
   assert.equal((await call(s, 'app_set_config', { watchdogMinutes: 0 })).status, 400);
 });
 
+test('开面板小窗：同宿主面板开着就只让它选中、不再开新窗；3 秒节流；/open-panel 只接受顶层导航', async (t) => {
+  const opened: string[] = [];
+  const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
+  const spawned = await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'x', master_host: 'claude' } });
+  const a = { taskId: String(spawned.body.task_id) };
+  const open = (body: Record<string, unknown>) => s.req('POST', '/api/panel/open', { body });
+
+  assert.equal((await open({ task_id: a.taskId, host: 'claude' })).body.result, 'opened');
+  assert.deepEqual(opened, [`http://127.0.0.1:${s.port}/?host=claude&task=${a.taskId}`]);
+  assert.equal((await open({ host: 'codex' })).body.result, 'throttled', '3 秒内不再开第二个窗');
+  assert.equal((await s.req('POST', '/api/panel/open', { token: null, origin: s.origin, body: {} })).status, 401, '浏览器不能调');
+
+  // 小窗加载后在刷新：再点只让它选中
+  assert.equal((await call(s, 'app_snapshot', { host: 'claude' })).status, 200);
+  assert.equal((await open({ task_id: a.taskId, host: 'claude' })).body.result, 'reused');
+  assert.equal((await call(s, 'app_snapshot', { host: 'claude' })).body.pending_select_task_id, a.taskId);
+  assert.equal(opened.length, 1);
+
+  // 聊天卡片经宿主打开的地址：顶层导航可以，<img> 等子资源不行
+  const img = await s.req('GET', `/open-panel?task=${a.taskId}&host=claude`, { token: null, headers: { 'Sec-Fetch-Dest': 'image' } });
+  assert.equal(img.status, 403);
+  const nav = await s.req('GET', `/open-panel?task=${a.taskId}&host=claude`, { token: null, headers: { 'Sec-Fetch-Dest': 'document' } });
+  assert.equal(nav.status, 200);
+  assert.match(nav.text, /独立小窗打开/);
+  assert.match(String(nav.headers['content-security-policy']), /default-src 'none'/);
+  assert.equal((await s.req('GET', '/open-panel', { token: null, host: 'evil.example' })).status, 403, 'Host 不在白名单');
+});
+
 test('app_select_task：下一次快照选中该任务并带 pending_select_task_id，只生效一次', async (t) => {
   const s = await startTestServer(t);
   const a = await s.working();

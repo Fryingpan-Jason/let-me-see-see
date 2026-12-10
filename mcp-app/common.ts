@@ -73,6 +73,8 @@ export interface McpAppBridge {
   connect(): Promise<void>;
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResultParams>;
   sendMessage(params: { role: 'user'; content: ContentBlock[] }): Promise<{ isError?: boolean }>;
+  /** SEP-1865 ui/open-link：请宿主在外部打开链接（宿主可拒绝）。 */
+  openLink(url: string): Promise<{ isError?: boolean }>;
   updateModelContext(params: { content?: ContentBlock[]; structuredContent?: Record<string, unknown> }): Promise<unknown>;
   sendSizeChanged(params: { width?: number; height?: number }): void;
   getHostCapabilities(): HostCapabilities | undefined;
@@ -181,6 +183,10 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
       if (!initialized) throw new Error('界面尚未完成初始化');
       return request<{ isError?: boolean }>('ui/message', params as unknown as Record<string, unknown>);
     },
+    openLink: async (url) => {
+      if (!initialized) throw new Error('界面尚未完成初始化');
+      return request<{ isError?: boolean }>('ui/open-link', { url });
+    },
     updateModelContext: async (params) => {
       if (!initialized) throw new Error('界面尚未完成初始化');
       return request('ui/update-model-context', params as unknown as Record<string, unknown>);
@@ -236,6 +242,7 @@ export const SVG_NS = 'http://www.w3.org/2000/svg';
 export const ICONS: Record<string, string[]> = {
   alert: ['M12 4l9 16H3z', 'M12 10v4', 'M12 17h.01'],
   spark: ['M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9z'],
+  external: ['M14 5h5v5', 'M19 5l-8 8', 'M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4'],
 };
 
 export function icon(name: string, className = ''): SVGSVGElement {

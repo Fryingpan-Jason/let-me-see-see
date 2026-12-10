@@ -5,7 +5,7 @@
 // S4：resolveRealExe 及其辅助；S5：resolveInstallLayout、spawnDetachedDaemonViaGuard、openUrlInBrowser；
 // S6：launchAttachTerminal；launchTrayIcon（系统托盘 bin/agenthub-tray.exe）；setLaunchAtLogin（开机自启项）。
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { HarnessType } from '../shared/types.js';
@@ -160,6 +160,61 @@ export function openUrlInBrowser(url: string, spawnFn: typeof spawn = spawn): vo
   }
   const rundll32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe');
   spawnFn(rundll32, ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+}
+
+/** 支持 --app=<url> 应用窗口模式的 Chromium 系浏览器（按可执行文件名认）。 */
+const APP_MODE_BROWSERS = new Set(['chrome.exe', 'msedge.exe', 'brave.exe', 'vivaldi.exe', 'chromium.exe']);
+
+type RegQuery = (args: string[]) => string;
+const defaultRegQuery: RegQuery = (args) =>
+  execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe'), args, { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/**
+ * 读用户自己设的默认浏览器可执行文件路径；读不到返回 null。
+ * 新版 Windows 记在 UrlAssociations\https\UserChoiceLatest\ProgId，旧位置 UserChoice 可能残留旧值，所以先新后旧。
+ */
+export function resolveDefaultBrowserExe(regQuery: RegQuery = defaultRegQuery): string | null {
+  const base = 'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations';
+  const readValue = (key: string, name: string | null): string | null => {
+    try {
+      const out = regQuery(['query', key, ...(name ? ['/v', name] : ['/ve'])]);
+      const m = /REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(out);
+      return m ? m[1]!.trim() : null;
+    } catch {
+      return null;
+    }
+  };
+  let progId: string | null = null;
+  for (const scheme of ['https', 'http']) {
+    progId = readValue(`${base}\\${scheme}\\UserChoiceLatest\\ProgId`, 'ProgId') ?? readValue(`${base}\\${scheme}\\UserChoice`, 'ProgId');
+    if (progId) break;
+  }
+  if (!progId || !/^[\w.\-]+$/.test(progId)) return null;
+  const command = readValue(`HKCR\\${progId}\\shell\\open\\command`, null);
+  if (!command) return null;
+  const m = /^\s*"([^"]+\.exe)"/i.exec(command) ?? /^\s*(\S+\.exe)/i.exec(command);
+  return m ? m[1]! : null;
+}
+
+/**
+ * 打开 AgentHub 面板小窗：默认浏览器是 Chromium 系（Chrome / Edge / Brave…）就用它的 --app 应用窗口模式，
+ * 否则（Firefox 等）退回 openUrlInBrowser 普通打开。只允许本机地址；参数直接交给浏览器进程，绝不经 cmd.exe。
+ */
+export function openPanelWindow(
+  url: string,
+  deps: { spawnFn?: typeof spawn; browserExe?: string | null } = {},
+): 'app' | 'browser' {
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/[\w\-./?=&%~]*$/.test(url)) {
+    throw new Error(`只允许打开本机状态页地址：${url}`);
+  }
+  const spawnFn = deps.spawnFn ?? spawn;
+  const exe = deps.browserExe === undefined ? resolveDefaultBrowserExe() : deps.browserExe;
+  if (exe && APP_MODE_BROWSERS.has(path.basename(exe).toLowerCase())) {
+    spawnFn(exe, [`--app=${url}`, '--window-size=1180,780'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+    return 'app';
+  }
+  openUrlInBrowser(url, spawnFn);
+  return 'browser';
 }
 
 export interface TrayLaunchOptions {

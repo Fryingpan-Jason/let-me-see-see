@@ -9,7 +9,7 @@
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
-import { launchTrayIcon, openDirectoryInExplorer, openUrlInBrowser, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
+import { launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
@@ -165,7 +165,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (message: string) => void): DesktopIntegration {
   const trayFailed = (why: string): void => log(`系统托盘启动失败（不影响使用）：${why}`);
   return {
-    openUiUrl: (url) => openUrlInBrowser(url),
+    openUiUrl: (url) => void openPanelWindow(url),
     openDirectory: (dirPath) => openDirectoryInExplorer(dirPath),
     setLaunchAtLogin: (enabled) => setLaunchAtLogin(enabled, layout),
     launchTray: ({ parentPid, port }) => {

@@ -207,8 +207,27 @@ static __declspec(noreturn) void quit_now(void)
 
 /* ---------------- 动作 ---------------- */
 
+/* 打开面板：运行 `"<node>" "<cli>" ui`（按用户默认浏览器开独立小窗，Firefox 等则普通打开），不等它结束；
+ * 起不来时退回用默认浏览器打开面板地址。 */
 static void open_status_page(void)
 {
+    size_t cap = wcslen(g_node) + wcslen(g_cli) + 16;
+    wchar_t *cmd = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    if (cmd != NULL) {
+        swprintf_s(cmd, cap, L"\"%ls\" \"%ls\" ui", g_node, g_cli);
+        STARTUPINFOW si;
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&pi, sizeof(pi));
+        BOOL ok = CreateProcessW(g_node, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+        free(cmd);
+        if (ok) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return;
+        }
+    }
     wchar_t url[64];
     swprintf_s(url, ARRAYSIZE(url), L"http://127.0.0.1:%d/", g_port);
     ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);

@@ -137,10 +137,23 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)�
   });
 });
 
-test('只声明标准 MCP Apps（无 aux_pane）：open_panel 不带 Antigravity 私有入口', async (t) => {
-  const client = await connect(t, await makeDataDir(t), UI);
-  const open = (await client.listTools()).tools.find((x) => x.name === 'open_panel')!;
-  assert.deepEqual(metaOf(open), { ui: { resourceUri: 'ui://agenthub/panel.html' } });
+test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，改由 Daemon 弹独立小窗；spawn 卡片带「打开面板」地址', async (t) => {
+  const opened: string[] = [];
+  const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
+  const client = await connect(t, s.dataDir, UI, 'claude-ai');
+  const tools = (await client.listTools()).tools;
+  assert.equal(metaOf(tools.find((x) => x.name === 'open_panel')!), undefined);
+  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } });
+
+  const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
+  const card = sp.structuredContent as { task_id: string; panel_url?: string };
+  assert.equal(card.panel_url, `http://127.0.0.1:${s.port}/open-panel?task=${card.task_id}&host=claude`);
+
+  const r = await client.callTool({ name: 'open_panel', arguments: { task_id: card.task_id } });
+  assert.notEqual(r.isError, true);
+  assert.match(textOf(r), /独立小窗/);
+  assert.equal(r.structuredContent, undefined);
+  assert.deepEqual(opened, [`http://127.0.0.1:${s.port}/?host=claude&task=${card.task_id}`]);
 });
 
 test('conversation_id 与 conversation_title：多次 spawn 与 open_panel 确定性归组并透传可读标题', async (t) => {
@@ -407,7 +420,6 @@ test('主控识别与可读宿主名：按 MCP clientInfo 归类，未知宿主�
 
 test('Antigravity 已装侧栏 sidecar：open_panel 不再声明旧辅助栏入口、不带面板 UI，只提示并让侧栏选中任务', async (t) => {
   const s = await startTestServer(t);
-  const { taskId } = await s.working();
   const plugins = path.join(s.dataDir, 'agy-plugins');
   const { mkdir, writeFile } = await import('node:fs/promises');
   await mkdir(path.join(plugins, 'agenthub', 'sidecars', 'agenthub_panel'), { recursive: true });
@@ -417,10 +429,13 @@ test('Antigravity 已装侧栏 sidecar：open_panel 不再声明旧辅助栏入�
   const openPanel = tools.find((x) => x.name === 'open_panel')!;
   assert.equal(metaOf(openPanel), undefined, '没有 ui.resourceUri，也没有 com.google.antigravity/ui 入口');
   assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } }, '聊天卡片照旧');
+  const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
+  const taskId = (sp.structuredContent as { task_id: string; panel_url?: string }).task_id;
+  assert.equal((sp.structuredContent as { panel_url?: string }).panel_url, undefined, 'Antigravity 卡片仍是点击定位侧栏，不带小窗地址');
   const r = await client.callTool({ name: 'open_panel', arguments: { task_id: taskId } });
   assert.notEqual(r.isError, true);
   assert.match(textOf(r), /侧栏的 AgentHub 标签/);
   assert.equal(r.structuredContent, undefined);
-  const snap = await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: {} } });
+  const snap = await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: { host: 'antigravity' } } });
   assert.equal(snap.body.pending_select_task_id, taskId, '侧栏面板下一次快照选中它');
 });

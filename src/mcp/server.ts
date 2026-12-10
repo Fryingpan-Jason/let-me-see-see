@@ -82,7 +82,7 @@ export const TOOL_DESCRIPTIONS = {
 
 export const APP_TOOL_DESCRIPTIONS = {
   open_panel:
-    'Open the AgentHub side panel, where the user watches subagents live, chats with them directly and syncs the result back to you. ' +
+    'Open the AgentHub panel (a standalone small window, or the AgentHub tab in the Antigravity sidebar), where the user watches subagents live, chats with them directly and syncs the result back to you. ' +
     'Pass `conversation_id` (preferred when available, e.g. Antigravity\'s Conversation ID from `<user_information>`) or the `owner_token` from `spawn` so the panel binds strictly to this conversation; optional `task_id` preselects one. Without either it opens a host-scoped conversation tree and remains interactive. Does not change any task.',
   app: 'AgentHub side panel internal action. Only the panel UI calls this.',
 } as const;
@@ -232,8 +232,16 @@ function createScopes() {
 type Scopes = ReturnType<typeof createScopes>;
 
 /** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
-async function spawnCard(spawned: Json, args: Json): Promise<Json> {
+async function spawnCard(spawned: Json, args: Json, panelHost: string | null): Promise<Json> {
   let task: Json = {};
+  let panelUrl: string | null = null;
+  if (panelHost !== null) {
+    // 面板小窗模式（Claude 等）：卡片「打开面板」按钮经宿主 ui/open-link 打开这个本机地址，Daemon 再弹小窗
+    const rt = await readRuntimeInfo().catch(() => null);
+    const q = new URLSearchParams({ task: String(spawned.task_id ?? '') });
+    if (panelHost) q.set('host', panelHost);
+    if (rt) panelUrl = `http://127.0.0.1:${rt.port}/open-panel?${q.toString()}`;
+  }
   try {
     const list = (await callDaemon('GET', `/api/tasks${query({ task_id: String(spawned.task_id) })}`)) as { tasks?: Json[] };
     task = list.tasks?.[0] ?? {};
@@ -250,22 +258,25 @@ async function spawnCard(spawned: Json, args: Json): Promise<Json> {
     cwd: task.cwd ?? args.cwd,
     state: spawned.state,
     prompt_preview: clip(String(args.prompt ?? ''), PREVIEW_CHARS),
+    ...(panelUrl ? { panel_url: panelUrl } : {}),
   };
 }
+
+/** 面板在哪：window = Daemon 弹独立小窗（Claude 等）；agy-sidecar = Antigravity 侧栏插件；agy-legacy = Antigravity 旧辅助栏面板。 */
+type PanelMode = 'window' | 'agy-sidecar' | 'agy-legacy';
 
 /** 注册 MCP Apps 的资源与工具，全部默认禁用；返回的开关在 initialize 之后按能力打开。 */
 function registerAppSurface(
   server: McpServer,
   scopes: Scopes,
   getHost: () => string | undefined,
-): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool; setSidecarMode(on: boolean): void } {
+): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool; setPanelMode(mode: PanelMode): void } {
   const items: Array<RegisteredTool | RegisteredResource> = [];
   let pendingSelectTaskId: string | null = null;
-  /** Antigravity 已装侧栏 sidecar：面板在侧栏 AgentHub 标签里，open_panel 只提示并让它选中任务，不再弹旧面板。 */
-  let sidecarMode = false;
-  /** 让 Daemon 托管的面板（网页 / sidecar）下一次快照选中这个任务；尽力而为，失败不影响调用方。 */
+  let panelMode: PanelMode = 'window';
+  /** 让 Daemon 托管的面板（小窗 / 侧栏）下一次快照选中这个任务；尽力而为，失败不影响调用方。 */
   const selectInDaemonPanel = (id: string): Promise<void> =>
-    callDaemon('POST', '/api/panel/call', { name: 'app_select_task', args: { task_id: id } }).then(
+    callDaemon('POST', '/api/panel/call', { name: 'app_select_task', args: { task_id: id, host: getHost() } }).then(
       () => undefined,
       () => undefined,
     );
@@ -293,7 +304,27 @@ function registerAppSurface(
       },
     },
     async (a) => {
-      if (sidecarMode) {
+      if (panelMode === 'window') {
+        const wanted = a.task_id === undefined ? null : idOf(a.task_id);
+        let result: string;
+        try {
+          result = ((await callDaemon('POST', '/api/panel/open', { task_id: wanted, host: getHost() })) as { result?: string }).result ?? '';
+        } catch (err) {
+          if (err instanceof DaemonNotRunning) return { content: [{ type: 'text' as const, text: NOT_RUNNING_MESSAGE }], isError: true };
+          throw err;
+        }
+        const pick = wanted ? `，并切到任务 #${wanted}` : '';
+        const text =
+          result === 'reused'
+            ? `AgentHub 面板小窗已经开着${pick}。请提醒用户切到那个窗口查看。`
+            : result === 'opened'
+              ? `已在独立小窗打开 AgentHub 面板${pick}。`
+              : result === 'throttled'
+                ? '面板小窗刚刚打开过，请提醒用户查看已弹出的 AgentHub 窗口。'
+                : 'AgentHub 所在机器没有桌面环境，无法弹出面板窗口。';
+        return { content: [{ type: 'text' as const, text }] };
+      }
+      if (panelMode === 'agy-sidecar') {
         const wanted = a.task_id === undefined ? null : idOf(a.task_id);
         if (wanted) await selectInDaemonPanel(wanted);
         return {
@@ -521,13 +552,14 @@ function registerAppSurface(
   );
 
   for (const item of items) item.enabled = false;
-  return Object.assign(items, { openPanel, setSidecarMode: (on: boolean) => void (sidecarMode = on) });
+  return Object.assign(items, { openPanel, setPanelMode: (mode: PanelMode) => void (panelMode = mode) });
 }
 
 export function buildAgentHubServer(): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const scopes = createScopes();
   let ui = false;
+  let panelMode: PanelMode = 'window';
   const getHost = (): string | undefined => detectMasterHost(server.server.getClientVersion()?.name);
   const masterHost = (): Json => {
     const host = getHost();
@@ -561,7 +593,7 @@ export function buildAgentHubServer(): McpServer {
         scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: a.conversation_id?.trim() });
       }
       if (!ui) return r;
-      return { ...r, structuredContent: await spawnCard(spawned, a) };
+      return { ...r, structuredContent: await spawnCard(spawned, a, panelMode === 'window' ? (getHost() ?? '') : null) };
     },
   );
 
@@ -675,18 +707,17 @@ export function buildAgentHubServer(): McpServer {
     ui = support.supportsMcpApps;
     if (!ui) return;
     spawn._meta = { ui: { resourceUri: CARD_URI } };
-    // Antigravity 装了侧栏 sidecar：面板只在侧栏（唯一一份），不再声明旧的辅助栏入口，open_panel 退为提示
-    const sidecar = support.supportsAgyAuxPane && agySidecarInstalled();
-    appSurface.setSidecarMode(sidecar);
-    if (sidecar) {
-      delete appSurface.openPanel._meta;
-    } else {
+    // 面板只有一份：Antigravity 装了侧栏 sidecar 就在侧栏；其余宿主（Claude 等）弹独立小窗；
+    // 只有没装 sidecar 的 Antigravity 还沿用旧的辅助栏面板
+    panelMode = support.supportsAgyAuxPane ? (agySidecarInstalled() ? 'agy-sidecar' : 'agy-legacy') : 'window';
+    appSurface.setPanelMode(panelMode);
+    if (panelMode === 'agy-legacy') {
       appSurface.openPanel._meta = {
         ui: { resourceUri: PANEL_URI },
-        ...(support.supportsAgyAuxPane
-          ? { [AGY_UI_EXTENSION]: { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] } }
-          : {}),
+        [AGY_UI_EXTENSION]: { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] },
       };
+    } else {
+      delete appSurface.openPanel._meta;
     }
     for (const item of appSurface) item.enabled = true;
   };
