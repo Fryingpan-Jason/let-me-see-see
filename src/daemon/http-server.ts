@@ -107,6 +107,8 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   let stopping = false;
   let lastAutoOpenAt = -Infinity;
   let lastPanelSeenAt = -Infinity;
+  /** 主控 open_panel / 聊天卡片点击要面板选中的任务：下一次面板快照带出后即清空。 */
+  let pendingSelect: string | null = null;
 
   /**
    * spawn 成功后：开关打开（默认关）、当前没有浏览器连着状态页、距上次自动弹窗超过 10 秒，就打开状态页。
@@ -255,6 +257,11 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       const wanted = String(raw).replace(/^#/, '').trim();
       if (tasks.some((t) => t.task_id === wanted)) target = wanted;
     }
+    let picked: string | null = null;
+    if (pendingSelect && tasks.some((t) => t.task_id === pendingSelect)) {
+      picked = target = pendingSelect;
+      pendingSelect = null;
+    }
     return {
       daemon_ok: true,
       mode: 'host_tree',
@@ -268,6 +275,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
       latest_seq: events.getLatestSeq(),
       status_url: statusUrl(deps.port),
       selected_detail: target ? await ops.detail(target).catch(() => null) : null,
+      ...(picked ? { pending_select_task_id: picked } : {}),
     };
   };
 
@@ -282,7 +290,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   const tid = (a: Body): string => normalizeTaskId(String(a.task_id ?? ''));
   const panelCalls = new Map<string, (a: Body) => Promise<unknown>>([
     ['app_snapshot', panelSnapshot],
-    ['app_select_task', async (a) => ({ task_id: tid(a), queued: false })],
+    ['app_select_task', async (a) => ({ task_id: (pendingSelect = tid(a)), queued: true })],
     ['app_task_detail', (a) => ops.detail(tid(a))],
     ['app_panel_takeover', (a) => ops.takeover(tid(a))],
     ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'))],

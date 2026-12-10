@@ -9,7 +9,10 @@
 // - 客户端没声明 MCP Apps 能力时只有 7 个纯文本工具：UI 工具与资源默认禁用、spawn 不带 _meta，
 //   initialize 声明了能力才打开（design §6.4）。
 
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { McpServer, type RegisteredResource, type RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -255,9 +258,17 @@ function registerAppSurface(
   server: McpServer,
   scopes: Scopes,
   getHost: () => string | undefined,
-): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool } {
+): Array<RegisteredTool | RegisteredResource> & { openPanel: RegisteredTool; setSidecarMode(on: boolean): void } {
   const items: Array<RegisteredTool | RegisteredResource> = [];
   let pendingSelectTaskId: string | null = null;
+  /** Antigravity 已装侧栏 sidecar：面板在侧栏 AgentHub 标签里，open_panel 只提示并让它选中任务，不再弹旧面板。 */
+  let sidecarMode = false;
+  /** 让 Daemon 托管的面板（网页 / sidecar）下一次快照选中这个任务；尽力而为，失败不影响调用方。 */
+  const selectInDaemonPanel = (id: string): Promise<void> =>
+    callDaemon('POST', '/api/panel/call', { name: 'app_select_task', args: { task_id: id } }).then(
+      () => undefined,
+      () => undefined,
+    );
 
   for (const [name, uri, file] of [
     ['agenthub-card', CARD_URI, 'card.html'],
@@ -282,6 +293,18 @@ function registerAppSurface(
       },
     },
     async (a) => {
+      if (sidecarMode) {
+        const wanted = a.task_id === undefined ? null : idOf(a.task_id);
+        if (wanted) await selectInDaemonPanel(wanted);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `AgentHub 面板在 Antigravity 侧栏的 AgentHub 标签里，会自动跟随当前对话${wanted ? `，已让它选中任务 #${wanted}` : ''}。请提醒用户在侧栏查看，无需再调用 open_panel。`,
+            },
+          ],
+        };
+      }
       const convId = a.conversation_id?.trim() || undefined;
       const effectiveOwner = a.owner_token?.trim() || (convId ? deriveConversationOwnerToken(convId) : undefined);
       const scopeId = effectiveOwner ? scopes.bind(effectiveOwner, { conversationId: convId }) : null;
@@ -440,6 +463,7 @@ function registerAppSurface(
       appRun(async () => {
         const id = idOf(a.task_id);
         pendingSelectTaskId = id;
+        await selectInDaemonPanel(id);
         return { task_id: id, queued: true };
       }),
     ),
@@ -497,7 +521,7 @@ function registerAppSurface(
   );
 
   for (const item of items) item.enabled = false;
-  return Object.assign(items, { openPanel });
+  return Object.assign(items, { openPanel, setSidecarMode: (on: boolean) => void (sidecarMode = on) });
 }
 
 export function buildAgentHubServer(): McpServer {
@@ -651,16 +675,29 @@ export function buildAgentHubServer(): McpServer {
     ui = support.supportsMcpApps;
     if (!ui) return;
     spawn._meta = { ui: { resourceUri: CARD_URI } };
-    appSurface.openPanel._meta = {
-      ui: { resourceUri: PANEL_URI },
-      ...(support.supportsAgyAuxPane
-        ? { [AGY_UI_EXTENSION]: { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] } }
-        : {}),
-    };
+    // Antigravity 装了侧栏 sidecar：面板只在侧栏（唯一一份），不再声明旧的辅助栏入口，open_panel 退为提示
+    const sidecar = support.supportsAgyAuxPane && agySidecarInstalled();
+    appSurface.setSidecarMode(sidecar);
+    if (sidecar) {
+      delete appSurface.openPanel._meta;
+    } else {
+      appSurface.openPanel._meta = {
+        ui: { resourceUri: PANEL_URI },
+        ...(support.supportsAgyAuxPane
+          ? { [AGY_UI_EXTENSION]: { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] } }
+          : {}),
+      };
+    }
     for (const item of appSurface) item.enabled = true;
   };
 
   return server;
+}
+
+/** agenthub install-agy 写的 Antigravity 侧栏插件是否在（AGENTHUB_AGY_PLUGINS_DIR 可覆写插件根目录）。 */
+function agySidecarInstalled(): boolean {
+  const root = process.env.AGENTHUB_AGY_PLUGINS_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins');
+  return existsSync(path.join(root, 'agenthub', 'sidecars', 'agenthub_panel', 'sidecar.json'));
 }
 
 /** 子代理模式：声明工具能力但列表为空，任何调用一律拒绝。 */

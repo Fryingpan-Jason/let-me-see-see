@@ -38,10 +38,12 @@ const APP_TOOLS = [
 const UI = { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } };
 const AGY = { ...UI, 'com.google.antigravity/ui': { entrypoints: ['aux_pane', 'global'] } };
 
-async function connect(t: TestContext, dataDir: string, extensions?: Record<string, object>, name = 'agenthub-test'): Promise<Client> {
+async function connect(t: TestContext, dataDir: string, extensions?: Record<string, object>, name = 'agenthub-test', agyPluginsDir?: string): Promise<Client> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'AGENTHUB_CHILD') env[k] = v;
   env.AGENTHUB_DATA_DIR = dataDir;
+  // 默认指向不存在的插件目录：结果不受本机是否装了 Antigravity 侧栏插件影响
+  env.AGENTHUB_AGY_PLUGINS_DIR = agyPluginsDir ?? path.join(dataDir, 'no-agy-plugins');
   const client = new Client({ name, version: '0.0.0' }, { capabilities: extensions ? { extensions } : {} });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_ENTRY], env, stderr: 'pipe' }));
   t.after(() => client.close());
@@ -401,4 +403,24 @@ test('主控识别与可读宿主名：按 MCP clientInfo 归类，未知宿主�
     ['antigravity', 'claude', 'codex', 'somethingelse', undefined].map(formatHostName),
     ['Antigravity', 'Claude', 'Codex', 'AgentHub', 'AgentHub'],
   );
+});
+
+test('Antigravity 已装侧栏 sidecar：open_panel 不再声明旧辅助栏入口、不带面板 UI，只提示并让侧栏选中任务', async (t) => {
+  const s = await startTestServer(t);
+  const { taskId } = await s.working();
+  const plugins = path.join(s.dataDir, 'agy-plugins');
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  await mkdir(path.join(plugins, 'agenthub', 'sidecars', 'agenthub_panel'), { recursive: true });
+  await writeFile(path.join(plugins, 'agenthub', 'sidecars', 'agenthub_panel', 'sidecar.json'), '{}');
+  const client = await connect(t, s.dataDir, AGY, 'antigravity-client', plugins);
+  const tools = (await client.listTools()).tools;
+  const openPanel = tools.find((x) => x.name === 'open_panel')!;
+  assert.equal(metaOf(openPanel), undefined, '没有 ui.resourceUri，也没有 com.google.antigravity/ui 入口');
+  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } }, '聊天卡片照旧');
+  const r = await client.callTool({ name: 'open_panel', arguments: { task_id: taskId } });
+  assert.notEqual(r.isError, true);
+  assert.match(textOf(r), /侧栏的 AgentHub 标签/);
+  assert.equal(r.structuredContent, undefined);
+  const snap = await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: {} } });
+  assert.equal(snap.body.pending_select_task_id, taskId, '侧栏面板下一次快照选中它');
 });

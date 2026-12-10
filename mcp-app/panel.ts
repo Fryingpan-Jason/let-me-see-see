@@ -175,6 +175,9 @@ const DIRECT = bootEl !== null;
 const pageQuery = new URLSearchParams(location.search);
 /** 独立网页可用 ?host=antigravity 只看某个宿主；Antigravity 侧栏（sidecar）由首屏快照的 host_filter 带过来。 */
 let directHost = DIRECT ? (pageQuery.get('host') ?? '') : '';
+/** Antigravity 侧栏的当前主控对话（?conversationId= 或 workspace-change 推送）：自动展开并选中本对话的子代理。 */
+let followConvId = DIRECT ? (pageQuery.get('conversationId') ?? '') : '';
+let followedConvId = '';
 /** Antigravity 侧栏给 sidecar 页面带的访问令牌，按钮请求都要带上。 */
 const sidecarToken = pageQuery.get('token') ?? '';
 
@@ -226,6 +229,18 @@ async function refresh(): Promise<void> {
   await applySnapshot(await call<Snapshot>('app_snapshot', reqArgs));
 }
 
+function applyFollow(): void {
+  if (!followConvId || followConvId === followedConvId) return;
+  const conv = conversations.find((c) => c.conversation_id === followConvId);
+  if (!conv) return; // 本对话还没有子代理：等它出现在快照里再跟
+  followedConvId = followConvId;
+  for (const c of conversations) convOpenState.set(c.group_id, c.group_id === conv.group_id);
+  const mine = tasks.filter((t) => (t.owner_group || 'grp_unknown') === conv.group_id && !t.archived);
+  const pick = mine.find((t) => t.task_id === selected) ?? mine.find((t) => ACTIVE.includes(t.state)) ?? mine[0];
+  if (pick && pick.task_id !== selected) select(pick.task_id);
+  else render();
+}
+
 async function applySnapshot(snap: Snapshot): Promise<void> {
   panelMode = snap.mode ?? (scopeId ? 'conversation' : 'host_tree');
   if (snap.host_name) hostName = snap.host_name;
@@ -259,6 +274,7 @@ async function applySnapshot(snap: Snapshot): Promise<void> {
     if (id === selected) detail = fresh; // 请求在路上时用户可能已经换了任务
   }
   render();
+  applyFollow();
 }
 
 async function poll(): Promise<void> {
@@ -1522,8 +1538,12 @@ if (DIRECT) {
   if (boot?.host_filter && !directHost) directHost = boot.host_filter;
   // Antigravity 侧栏推主题：{ type: 'theme-change', payload: { cssVariables } }（VS Code 风格变量名）
   window.addEventListener('message', (e: MessageEvent) => {
-    const d = e.data as { type?: string; payload?: { cssVariables?: Record<string, unknown> } } | null;
+    const d = e.data as { type?: string; payload?: { cssVariables?: Record<string, unknown>; conversationId?: unknown } } | null;
     if (d?.type === 'theme-change') applyHostTheme(d.payload?.cssVariables ?? {});
+    else if (d?.type === 'workspace-change' && typeof d.payload?.conversationId === 'string') {
+      followConvId = d.payload.conversationId;
+      applyFollow();
+    }
   });
   if (boot) {
     void applySnapshot(boot)

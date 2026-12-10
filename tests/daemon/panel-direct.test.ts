@@ -68,6 +68,19 @@ test('面板设置：只读写开放的 6 项，越界值被拒，其余配置�
   assert.equal((await call(s, 'app_set_config', { watchdogMinutes: 0 })).status, 400);
 });
 
+test('app_select_task：下一次快照选中该任务并带 pending_select_task_id，只生效一次', async (t) => {
+  const s = await startTestServer(t);
+  const a = await s.working();
+  await s.working();
+  assert.equal((await call(s, 'app_select_task', { task_id: a.taskId })).status, 200);
+  const first = await call(s, 'app_snapshot', { selected_task_id: '2' });
+  assert.equal(first.body.pending_select_task_id, a.taskId);
+  assert.equal(first.body.selected_detail.task.task_id, a.taskId);
+  const second = await call(s, 'app_snapshot', { selected_task_id: '2' });
+  assert.equal(second.body.pending_select_task_id, undefined);
+  assert.equal(second.body.selected_detail.task.task_id, '2');
+});
+
 test('POST /api/panel/call：浏览器必须同源 Origin；主令牌照样可用；未知操作 404', async (t) => {
   const s = await startTestServer(t);
   await s.working();

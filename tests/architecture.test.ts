@@ -84,6 +84,10 @@ const WHITELIST: Record<string, string[]> = {
   ],
   'src/mcp/server.ts': [
     'node:fs/promises',
+    // 检测 Antigravity 侧栏 sidecar 插件是否已装（2026-12-09）
+    'node:fs',
+    'node:os',
+    'node:path',
     '@modelcontextprotocol/sdk',
     'zod',
     'src/shared/types.ts',
