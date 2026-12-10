@@ -17,7 +17,8 @@ const MODEL_CHEATSHEET =
   'Copy these model names directly; do NOT look them up in CLI help, AgentHub source, or local config files. ' +
   '`codex`: `gpt-6-luna` (cheapest), `gpt-6.2-sol` (balanced), `gpt-6.2-astra` (flagship); effort `low|medium|high|xhigh|max|ultra` (no `ultra` on gpt-6-luna). ' +
   '`claude`: `haiku` | `sonnet` | `opus`; effort `low|medium|high|xhigh|max`. ' +
-  '`agy`: `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-4-neon-{low,medium,high,xhigh}`, `claude-sonnet-5-5-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}` (the suffix already sets the effort). ';
+  '`agy`: `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-4-neon-{low,medium,high,xhigh}`, `claude-sonnet-5-5-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}` (the suffix already sets the effort). ' +
+  '`dsh` (DeepSeek Harness, uses whatever the user is signed in with in the DeepSeek Harness desktop app): omit `model` to follow the desktop app\'s default; otherwise `deepseek-flash` (cheap) or `deepseek-v4-pro` (strong), optionally as `deepseek-account/<model>` (account balance) or `deepseek-official/<model>` (API key); effort `off|low|high|max`. ';
 
 /** 进每个主控系统提示词的服务说明：面板在哪看。 */
 export const SERVER_INSTRUCTIONS =
@@ -32,7 +33,7 @@ export const SERVER_INSTRUCTIONS =
 
 export const TOOL_DESCRIPTIONS = {
   spawn:
-    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `conversation_id` (ALWAYS pass your host\'s native conversation ID, e.g. Antigravity\'s Conversation ID from `<user_information>`, so all tasks in this conversation deterministically share one `owner_token` and group together in the panel), `conversation_title` (optional short readable title of the current conversation so the panel tree labels it clearly), `owner_token` (or pass your existing `owner_token` when `conversation_id` is unavailable), `name` (name by task intent such as `fix-login-bug`, NOT by model or harness name), `model`, `effort`, `fast`, `owner_label`. ' +
+    'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy` | `dsh`), `cwd`, `prompt`. Optional: `conversation_id` (ALWAYS pass your host\'s native conversation ID, e.g. Antigravity\'s Conversation ID from `<user_information>`, so all tasks in this conversation deterministically share one `owner_token` and group together in the panel), `conversation_title` (optional short readable title of the current conversation so the panel tree labels it clearly), `owner_token` (or pass your existing `owner_token` when `conversation_id` is unavailable), `name` (name by task intent such as `fix-login-bug`, NOT by model or harness name), `model`, `effort`, `fast`, `owner_label`. ' +
     'Omit `model` / `effort` unless the user asked for specific ones. `fast` defaults to `false` to avoid the 1.5x+ Codex priority (fast) usage surcharge; only set `true` when the user explicitly asks for fast. ' +
     'Cost & context discipline: start a fresh `spawn` with a concise handoff for each new independent work unit — especially when an older session has been idle > 55 minutes (prompt cache expired) — instead of continuously `reply`ing to a huge old session. ' +
     MODEL_CHEATSHEET +

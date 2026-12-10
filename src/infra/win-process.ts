@@ -1,5 +1,5 @@
 // 蓝图 #8 · Layer 1：在 Windows 上找到三家真正的 .exe（绝不误启 .cmd/.bat/.ps1，也不经 Scoop 转发壳），
-// 以及（S5/S6）安全弹出原生终端与打开浏览器。
+// 以及（S5/S6）安全弹出原生终端与打开浏览器；撕掉 DSH 沙箱留在工作目录上的标记。
 // 允许导入：node:child_process、node:fs、node:path、../shared/types.js。
 //
 // S4：resolveRealExe 及其辅助；S5：resolveInstallLayout、spawnDetachedDaemonViaGuard、openUrlInBrowser；
@@ -15,6 +15,7 @@ export interface ExeLookupEnv {
   PATH?: string | undefined;
   Path?: string | undefined;
   USERPROFILE?: string | undefined;
+  LOCALAPPDATA?: string | undefined;
 }
 
 export class ExeNotFoundError extends Error {
@@ -50,7 +51,36 @@ export function resolveRealExe(harness: HarnessType, env: ExeLookupEnv = process
     }
     case 'codex':
       return resolveCodexNativeExe(env);
+    case 'dsh':
+      return resolveDshExe(env);
   }
+}
+
+const DSH_EXE_NAME = 'DeepSeek Harness.exe';
+
+/**
+ * DeepSeek Harness 桌面端本体（自带 dsh CLI，以 ELECTRON_RUN_AS_NODE=1 跑成 Node）。
+ * 先读桌面端安装时登记的 dsh:// 协议命令，再看默认的按用户安装目录；要求旁边有 resources\app.asar。
+ */
+export function resolveDshExe(env: ExeLookupEnv = process.env, regQuery: RegQuery = defaultRegQuery): string {
+  const candidates: string[] = [];
+  try {
+    const out = regQuery(['query', 'HKCU\\Software\\Classes\\dsh\\shell\\open\\command', '/ve']);
+    const command = /REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(out)?.[1]?.trim();
+    const m = command ? (/^\s*"([^"]+\.exe)"/i.exec(command) ?? /^\s*(\S+\.exe)/i.exec(command)) : null;
+    if (m) candidates.push(m[1]!);
+  } catch {
+    /* 没登记协议：继续看默认目录 */
+  }
+  if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', DSH_EXE_NAME));
+  const hit = candidates.find((exe) => path.basename(exe).toLowerCase() === DSH_EXE_NAME.toLowerCase() && isFile(exe) && isFile(path.join(path.dirname(exe), 'resources', 'app.asar')));
+  if (!hit) throw new ExeNotFoundError('找不到 DeepSeek Harness 桌面端（dsh:// 协议没登记，%LOCALAPPDATA%\\Programs\\DeepSeek Harness 也没有）');
+  return hit;
+}
+
+/** 桌面端自带 CLI 的入口脚本（在 app.asar 里，只有以 Electron 跑成 Node 时可读）；与官方 dsh.cmd 指向的是同一个。 */
+export function dshCliEntry(exe: string): string {
+  return path.join(path.dirname(exe), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
 }
 
 /**
@@ -381,4 +411,82 @@ export function openDirectoryInExplorer(dirPath: string, spawnFn: typeof spawn =
   const child = spawnFn(explorer, [`"${dir}"`], { detached: true, stdio: 'ignore', shell: false, windowsHide: false, windowsVerbatimArguments: true });
   child.on('error', () => undefined);
   child.unref();
+}
+
+// ───────────────────────────── DSH 沙箱残留标记（decisions 2026-12-10 最后一条） ─────────────────────────────
+
+/** 清理脚本最长运行时间（改权限要逐个传到子项，目录大时慢）；超时视为没清掉，不阻塞任何流程。 */
+const DSH_MARK_CLEANUP_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * 生成清理 DSH Windows 沙箱留在目录上的显式标记的 PowerShell 脚本（纯函数，单测直接看）。
+ * 只在目录上见到 `S-1-4-*` 的显式允许项（DSH 沙箱身份）时动手：先把完整性标签整个删掉（不是改成 Medium），
+ * 再删这些允许项和 Everyone 只拦“删除子项”的拒绝项；其余权限一概不碰。输出最后一行是 cleared 或 none。路径只以单引号字面量嵌入。
+ */
+export function buildDshSandboxCleanupScript(dir: string): string {
+  const lit = `'${dir.replace(/'/g, "''")}'`;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$p = ${lit}`,
+    '$acl = Get-Acl -LiteralPath $p',
+    '$rules = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))',
+    "$sandbox = @($rules | Where-Object { $_.IdentityReference.Value -like 'S-1-4-*' -and $_.AccessControlType -eq 'Allow' })",
+    "if ($sandbox.Count -eq 0) { 'none'; exit 0 }",
+    // 先删完整性标签、后删权限项：中途失败或超时，下次还能凭 S-1-4-* 允许项认出来重试。
+    // 标签整个删掉（换成空的标签表，子项自动重新继承），而不是改成 Medium：
+    // 显式 Medium 会把从这里启动的 exe 钉在 Medium，UAC 关闭时它们给高完整性的资源管理器放托盘图标会被系统拦下
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class AgentHubDropLabel {',
+    '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfoW(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);',
+    '  [DllImport("advapi32.dll", SetLastError = true)] static extern bool InitializeAcl(IntPtr acl, int len, int rev);',
+    '  public static uint Run(string path) {',
+    '    IntPtr acl = Marshal.AllocHGlobal(64);',
+    '    try {',
+    '      if (!InitializeAcl(acl, 64, 2)) return (uint)Marshal.GetLastWin32Error();',
+    '      return SetNamedSecurityInfoW(path, 1, 0x10, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, acl);',
+    '    } finally { Marshal.FreeHGlobal(acl); }',
+    '  }',
+    '}',
+    '"@',
+    '$rc = [AgentHubDropLabel]::Run($p)',
+    'if ($rc -ne 0) { throw "SetNamedSecurityInfo $rc" }',
+    'foreach ($r in $sandbox) { [void]$acl.RemoveAccessRuleSpecific($r) }',
+    // 64 = DeleteSubdirectoriesAndFiles；DSH 加的是 Everyone (CI)(DENY)(DC)，只认这一种，用户自己的拒绝项不动
+    "foreach ($r in @($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and $_.AccessControlType -eq 'Deny' -and [int]$_.FileSystemRights -eq 64 })) { [void]$acl.RemoveAccessRuleSpecific($r) }",
+    'Set-Acl -LiteralPath $p -AclObject $acl',
+    "'cleared'",
+  ].join('\n');
+}
+
+/**
+ * 撕掉 DSH 沙箱留在 dir 上的标记（低完整性标签会让目录里的 exe 以低完整性启动，曾致 DSH 桌面端与 job-guard.exe 无法运行）。
+ * 返回 cleared（撕掉了）或 none（没有 DSH 标记）；失败抛错，由调用方决定是否忽略。
+ */
+export function clearDshSandboxMarks(dir: string, spawnFn: typeof spawn = spawn): Promise<'cleared' | 'none'> {
+  const target = path.win32.resolve(dir);
+  const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const encoded = Buffer.from(buildDshSandboxCleanupScript(target), 'utf16le').toString('base64');
+  return new Promise((resolve, reject) => {
+    const child = spawnFn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error('清理 DSH 沙箱标记超时'));
+    }, DSH_MARK_CLEANUP_TIMEOUT_MS);
+    child.stdout?.setEncoding('utf8').on('data', (d: string) => (out += d));
+    child.stderr?.setEncoding('utf8').on('data', (d: string) => (err += d));
+    child.once('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      const last = out.trim().split(/\r?\n/).pop()?.trim();
+      if (code === 0 && (last === 'cleared' || last === 'none')) resolve(last);
+      else reject(new Error(`清理 DSH 沙箱标记失败（退出码 ${code}）：${(err || out).trim().slice(0, 500)}`));
+    });
+  });
 }

@@ -29,7 +29,11 @@ export function detectUiSupport(caps: unknown): { supportsMcpApps: boolean; supp
 export function detectMasterHost(clientName: string | undefined): string | undefined {
   const name = clientName?.trim().toLowerCase();
   if (!name) return undefined;
-  return ['antigravity', 'claude', 'codex'].find((host) => name.includes(host)) ?? name.slice(0, 64);
+  const known = ['antigravity', 'claude', 'codex'].find((host) => name.includes(host));
+  if (known) return known;
+  // DeepSeek Harness 桌面端的 MCP 客户端名是 dsh-mcp-client（DS 实测）
+  if (name.startsWith('dsh') || name.includes('deepseek')) return 'dsh';
+  return name.slice(0, 64);
 }
 
 /** Codex 每次调工具都在 _meta.threadId 带上对话号（模型自己拿不到）；别的宿主返回 undefined。 */

@@ -476,12 +476,12 @@ test('mode: conversation 严格单对话隔离 vs mode: host_tree 按宿主过�
 
 test('主控识别与可读宿主名：按 MCP clientInfo 归类，未知宿主回退 AgentHub', () => {
   assert.deepEqual(
-    ['Antigravity', 'claude-code', 'codex-mcp-client', 'SomethingElse', undefined].map(detectMasterHost),
-    ['antigravity', 'claude', 'codex', 'somethingelse', undefined],
+    ['Antigravity', 'claude-code', 'codex-mcp-client', 'dsh-mcp-client', 'SomethingElse', undefined].map(detectMasterHost),
+    ['antigravity', 'claude', 'codex', 'dsh', 'somethingelse', undefined],
   );
   assert.deepEqual(
-    ['antigravity', 'claude', 'codex', 'somethingelse', undefined].map(formatHostName),
-    ['Antigravity', 'Claude', 'Codex', 'AgentHub', 'AgentHub'],
+    ['antigravity', 'claude', 'codex', 'dsh', 'somethingelse', undefined].map(formatHostName),
+    ['Antigravity', 'Claude', 'Codex', 'DeepSeek Harness', 'AgentHub', 'AgentHub'],
   );
 });
 

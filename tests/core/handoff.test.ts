@@ -435,3 +435,13 @@ test('可能冲突：同目录两个任务改到同一文件 → 回合事件带
   assert.deepEqual(h.registry.getTask(b.taskId)!.possibleConflicts, ['d:\\work\\proj\\src\\x.ts']);
   assert.deepEqual(h.registry.getTask(a.taskId)!.possibleConflicts, ['d:\\work\\proj\\src\\x.ts'], '另一方的卡片也被刷新');
 });
+
+test('没有终端界面的 harness（适配器不实现 buildAttachSpec，如 dsh）：[接手] 直接拒绝，任务原样不动', async (t) => {
+  const h = await setup(t);
+  const id = await idleTask(h);
+  (h.adapter as { buildAttachSpec?: unknown }).buildAttachSpec = undefined;
+  await assert.rejects(h.tm.handoff(id, false), (e: unknown) => e instanceof TaskError && e.code === 'invalid_input' && /面板/.test(e.message));
+  assert.equal(h.state(id), 'idle');
+  assert.deepEqual(h.launched, []);
+  assert.ok(!types(h, id).includes('user_takeover'));
+});

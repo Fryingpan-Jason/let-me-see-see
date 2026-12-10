@@ -26,7 +26,7 @@ export const HubConfigSchema = z
     autoOpenUiOnSpawn: z.boolean(),
     launchAtLogin: z.boolean(),
     profiles: z
-      .object({ claude: ProfileMapSchema, codex: ProfileMapSchema, agy: ProfileMapSchema })
+      .object({ claude: ProfileMapSchema, codex: ProfileMapSchema, agy: ProfileMapSchema, dsh: ProfileMapSchema })
       .strict(),
   })
   .strict();

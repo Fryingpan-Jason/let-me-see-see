@@ -21,6 +21,7 @@ export function formatHostName(host: string | undefined): string {
   if (host === 'antigravity') return 'Antigravity';
   if (host === 'claude') return 'Claude';
   if (host === 'codex') return 'Codex';
+  if (host === 'dsh') return 'DeepSeek Harness';
   return 'AgentHub';
 }
 

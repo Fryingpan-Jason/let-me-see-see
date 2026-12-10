@@ -1,9 +1,9 @@
 // 蓝图 #1 · Layer 0：全仓数据结构与消息格式字典（前后端与 CLI 共用）。
 // 允许导入：无。
 
-export type HarnessType = 'claude' | 'codex' | 'agy';
+export type HarnessType = 'claude' | 'codex' | 'agy' | 'dsh';
 
-export const HARNESS_TYPES: readonly HarnessType[] = ['claude', 'codex', 'agy'];
+export const HARNESS_TYPES: readonly HarnessType[] = ['claude', 'codex', 'agy', 'dsh'];
 
 export type TaskState =
   | 'starting'
@@ -242,6 +242,7 @@ export const DEFAULT_CONFIG: HubConfig = {
     claude: { default: {} },
     codex: { default: {} },
     agy: { default: {} },
+    dsh: { default: {} },
   },
 };
 

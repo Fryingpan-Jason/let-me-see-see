@@ -281,6 +281,13 @@
     // claude -> PATH 或 %USERPROFILE%\.local\bin\claude.exe
     // agy    -> 查 PATH 后经 unwrapScoopShim 解析出真实 antigravity-cli.exe（避免多夹一层转发壳）
     // codex  -> 直接定位 Scoop Node 全局包内的原生 codex.exe（绝不返回 .cmd/.ps1）
+    // dsh    -> DeepSeek Harness 桌面端本体 DeepSeek Harness.exe：先读 HKCU\Software\Classes\dsh\shell\open\command（桌面端安装时登记），
+    //           再看 %LOCALAPPDATA%\Programs\DeepSeek Harness；要求旁边有 resources\app.asar（2026-12-10 增补）
+  export function dshCliEntry(exe: string): string  // 桌面端自带 CLI 入口 resources/app.asar/…/dsh-desktop-host/lib/cli.js
+  export function clearDshSandboxMarks(dir: string): Promise<'cleared' | 'none'>
+    // 撕掉 DSH Windows 沙箱留在 dir 上的显式标记（decisions 2026-12-10 最后一条）：
+    // 只在见到 S-1-4-* 允许项时动手——先把完整性标签整个删掉（SetNamedSecurityInfo 写空标签表，子项自动重新继承；显式 Medium 会让目录里的 exe 在 UAC 关闭的机器上降成 Medium、托盘图标放不上去），再删 S-1-4-* 允许项与 Everyone 仅“删除子项”的拒绝项（这个顺序让中途失败下次还能认出来重试）；超时 5 分钟；
+    // 经 %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -EncodedCommand（路径只以单引号字面量嵌入）
     // （同样在 launchAttachTerminal 中若 wt.exe 为 Scoop shim，经 unwrapScoopShim 解析真身）
 
   export function resolveInstallLayout(entryJs?: string): InstallLayout
@@ -416,7 +423,7 @@
     readonly supportsMultiProfile: boolean;
     startSession(opts: StartSessionOpts, generation: number, callbacks: AdapterCallbacks): Promise<RunningSessionHandle>;
     readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]>;
-    buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec;
+    buildAttachSpec?(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec; // 没有终端界面的 harness（dsh）不实现，只能面板接手
   }
 
   export function extractLatestAssistantText(messages: TranscriptMessage[]): string | null
@@ -452,9 +459,24 @@
   - `tool_call` / `tool_call_update` 路径均经 `normalizeWinPath`，仅 `edit`/`delete`/`move` 记 `onFileTouched`；拦截 ≤400 字且命中过载/限流关键词的“假 `end_turn`”转报 `onQuotaExhausted`；
   - `buildAttachSpec` 使用 `--resume <sessionId> --dangerously-skip-permissions`（注入 `AGENTHUB_CHILD=1`；`supportsMultiProfile = false`）。
 
+### 16b. `src/adapters/dsh.ts`（2026-12-10 增补）
+- **大白话**：跟 DeepSeek Harness 桌面端自带的 CLI 讲标准 ACP（`--profile acp`），用 DSH 自己保存的登录态干活；读历史直接解析 DSH 的会话日志。
+- **允许导入**：`./adapter.js`、`../shared/*`、`../infra/job-object.js`、`../infra/win-process.js`、`node:fs`、`node:os`、`node:path`、`node:zlib`。
+- **关键约束（2026-12-10 实测，DSH 0.2.2-rc.5）**：
+  - 启动：`resolveRealExe('dsh')` 给出 `DeepSeek Harness.exe`，参数 `['--expose-internals', <安装目录>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js, '--profile', 'acp', '--patch', <数据目录>/dsh-acp.patch.yml]`，子进程环境加 `ELECTRON_RUN_AS_NODE=1`（与官方 dsh.cmd 等价，但不经 .cmd）；首次运行官方会在 `~/.dsh/profiles/acp` 生成配置骨架（§0.6 允许）；
+  - 沙箱（decisions 2026-12-10 最后一条）：叠加文件由 `ensureDshPatchFile()` 在每次启动前写到 `resolveDataDir()` 下（内容不变就不重写），只含权限预设 `agenthub-workspace`（sandbox=workspace-write、approval=never）并设为默认，不改 `~/.dsh` 任何文件；同一工作目录（按 `dshCwd` 小写计）的 dsh 进程按引用计数，最后一个退出后调 `clearDshSandboxMarks(cwd)`（`win-process.ts`）撕掉 DSH 沙箱留在该目录上的标记；
+  - 握手 `initialize`（v1）→ `session/new` / `session/resume`（`mcpServers: []`）；ACP 不支持 `session/load`；响应里的 `configOptions` 含 `model`（取值是 JSON 串 `["provider","model"]`，按 provider 分组）与 `reasoning_effort`（off / low / high / max）；
+  - 模型：没指定时读 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `agent-default-model`（只读这一段配置，不碰凭证），与当前值不同才发 `session/set_config_option`；失败只记活动不中断；每次会话把看到的选项缓存起来供 `listModels`，没跑过时用内建清单；
+  - 事件：`agent_message_chunk` 是每一步定稿的整段（不逐字），不同 `messageId` 之间补空行再推 `onTextDelta`，回合结论取最后一条消息；`agent_thought_chunk` → `onThinking`；`tool_call` / `tool_call_update` → `onActivity`（更新里没有标题，按 `toolCallId` 记住）；写文件类工具按 `rawInput.path` 记 `onFileTouched`；
+  - 授权：工作目录内由 DSH 的 workspace-write 沙箱直接放行；越界写入由沙箱直接拒绝，approval=never 下 DSH 不发授权请求（实测）；兜底：万一仍收到 `session/request_permission`（实测只带 `toolCallId`，标题从先到的 `tool_call` 找），一律选 `reject_once`（没有就 cancelled），并以工具名“授权”记一条“已拒绝越界操作”失败活动（同名会被面板合并进进行中的那一步）；
+  - 工作目录传给 DSH 前盘符转大写（`dshCwd`）：DSH 的工作区列表按 cwd 原文记，盘符大小写不同可能被当成两个工作区（磁盘上的会话目录 Windows 不分大小写，不受影响）；
+  - 回合结束看 `session/prompt` 的 `stopReason`；RPC 报错里命中额度 / 余额不足 / 限流转 `onQuotaExhausted`，登录类错误加“请在 DeepSeek Harness 里登录”提示；
+  - `readHistory`：在 `$DSH_HOME/sessions/*/` 下找 `<id>` 或 `session-<id>` 目录，取版本最高的 `session(.vN).jsonl(.zstd)`（`zlib.zstdDecompressSync`），把 `user/message`（来源 user）、`assistant/message`（reasoning / text）、`tool/call`、`tool/result` 折成统一历史；
+  - 不实现 `buildAttachSpec`（DSH 没有终端界面，`dsh://open` 只能调前台）：`handoff` 遇到没有该方法的适配器直接报“只能在面板里接手”；不实现原生归档 / 删除；`supportsMultiProfile = false`。
+
 ### 17. `src/adapters/index.ts`
-- **大白话**：按名字把 `claude`/`codex`/`agy` 分发到对应适配器（`HarnessType` 由 `HarnessAdapter['harness']` 推导，白名单无需导入 `shared/types`）。
-- **允许导入**：`./adapter.js`、`./claude.js`、`./codex.js`、`./agy.js`。
+- **大白话**：按名字把 `claude`/`codex`/`agy`/`dsh` 分发到对应适配器（`HarnessType` 由 `HarnessAdapter['harness']` 推导，白名单无需导入 `shared/types`）。
+- **允许导入**：`./adapter.js`、`./claude.js`、`./codex.js`、`./agy.js`、`./dsh.js`。
 
 ---
 
@@ -667,7 +689,7 @@
 - 允许导入：`../shared/paths.js`、`../shared/panel-snapshot.js`、`../core/task-manager.js`（仅类型）、`./http-types.js`、`./http-util.js`、`./http-views.js`、`./panel-windows.js`。
 
 #### 21g. `src/daemon/panel-page.ts`
-- 用途：面板网页入口。`GET|HEAD /` 与 `/panel`（内联首屏快照，CSP 按脚本哈希放行）；`GET /open-panel`（仅顶层导航，带节流）。主要函数：`createPanelPages(deps, windows, panelSnapshot)` 返回 `servePanelPage`、`serveOpenPanel`。
+- 用途：面板网页入口。`GET|HEAD /` 与 `/panel`（内联首屏快照，CSP 按脚本哈希放行；只允许 DSH 桌面窗口 `dsh-app://app` 嵌入：`frame-ancestors dsh-app://app`、不发 `X-Frame-Options`，decisions 2026-12-10）；`GET /open-panel`（仅顶层导航，带节流）。主要函数：`createPanelPages(deps, windows, panelSnapshot)` 返回 `servePanelPage`、`serveOpenPanel`。
 - 允许导入：`node:http`（仅类型）、`node:fs`、`node:path`、`node:crypto`、`../shared/paths.js`、`./http-types.js`、`./http-util.js`、`./panel-windows.js`、`./panel-actions.js`。
 
 #### 21h. `src/daemon/ws-hub.ts`
@@ -704,7 +726,7 @@
 - 允许导入：`zod`、`../shared/paths.js`、`./daemon-client.js`、`./descriptions.js`。
 
 #### 23d. `src/mcp/host-detect.ts`
-- 用途：主控宿主识别：`detectMasterHost`、`detectUiSupport`、`codexThreadId`、`agySidecarInstalled`；类型 `PanelMode`；常量 `UI_EXTENSION`、`AGY_UI_EXTENSION`。
+- 用途：主控宿主识别：`detectMasterHost`（clientInfo 名含 antigravity / claude / codex 归各自宿主，以 `dsh` 开头或含 deepseek 归 `dsh`）、`detectUiSupport`、`codexThreadId`、`agySidecarInstalled`；类型 `PanelMode`；常量 `UI_EXTENSION`、`AGY_UI_EXTENSION`。
 - 允许导入：`node:fs`、`node:os`、`node:path`。
 
 #### 23e. `src/mcp/scopes.ts`
@@ -770,6 +792,8 @@
 模块间互相引用（api、list、render 等）都是函数声明，拼接后会提升，调用与顺序无关；顺序只约束顶层求值时要用到的值。同一页面同时跑在 MCP Apps iframe 与 Daemon 托管的 `DIRECT` 直连页，二者只在 `api` 的 transport 与 `panel` 的启动分支上不同。
 
 **增量更新（2026-12-09）**：`api` 每次拉快照 / 详情都带上本地已持有的不变前缀（开头连续已结束的回合、最后两个除外），把后端回的尾部并回本地；`timeline` 按回合对象缓存内容签名与节点，不变回合直接复用节点，只重算重画新回合和末尾回合。独立网页（DIRECT，且不是 Antigravity sidecar）另订阅同源 `/ws/ui`：选中任务的流式文本 / 过程、任何任务的状态变化与事件都会去抖 250ms 后提前拉一次快照（数据仍走同一条 app_snapshot，推送只缩短等待）；从没连上过则连续 3 次失败后放弃，连上过则 5 秒间隔重连。MCP Apps iframe 照旧纯轮询。
+
+**正在回复提示（2026-12-10）**：`timeline` 里回合运行中，回复末尾一直挂一个“〰 三点依次起伏 + 正在回复”（还没有任何文字 / 过程时写“思考中”），代替原来只在空白时出现的“思考中…”。DeepSeek Harness 只推每一步定稿的整段，这样等待期间也看得出还在回；系统“减少动态效果”时随全局规则静止。品牌：`common` 加 DeepSeek Harness 简笔鲸鱼图标（`--brand-deepseek`）与名称。
 - `plugin/`：可选的 Antigravity 插件清单。
 
 ### 原生程序 `native/agenthub-tray.c`

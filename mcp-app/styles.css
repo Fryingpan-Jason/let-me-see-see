@@ -14,6 +14,7 @@
   --ok: var(--color-text-success, light-dark(#188038, #81c995));
   --brand-claude: #D97757;
   --brand-gemini: light-dark(#4285F4, #8AB4F8);
+  --brand-deepseek: light-dark(#4D6BFE, #8EA2FF);
   --hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --press: color-mix(in srgb, var(--fg) 8%, transparent);
   --shadow: 0 8px 28px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.3));
@@ -37,6 +38,7 @@ button:disabled { cursor: default; }
 .brand-icon.claude circle { stroke: none; }
 .brand-icon.codex { color: var(--fg); fill: currentColor; stroke: none; opacity: 0.88; }
 .brand-icon.agy { color: var(--brand-gemini); fill: currentColor; stroke: none; }
+.brand-icon.dsh { color: var(--brand-deepseek); fill: currentColor; stroke: none; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* 状态点 */
@@ -228,6 +230,12 @@ body.panel > #root { display: grid; grid-template-columns: minmax(0, 1fr) 236px;
 .reply > * + * { margin-top: 10px; }
 .reply-error { color: var(--danger); font-size: 12.5px; white-space: pre-wrap; }
 .reply-note { color: var(--fg-faint); font-size: 12px; }
+.replying { display: flex; align-items: center; gap: 8px; width: fit-content; color: var(--fg-muted); font-size: 12.5px; }
+.wave-dots { display: inline-flex; align-items: center; gap: 3px; height: 14px; }
+.wave-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.45; animation: wave 1.25s var(--ease) infinite; }
+.wave-dots i:nth-child(2) { animation-delay: 0.16s; }
+.wave-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes wave { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-4px); opacity: 1; } }
 
 .process-head { display: inline-flex; align-items: center; gap: 3px; margin-left: -6px; padding: 2px 6px; border-radius: 7px; color: var(--fg-muted); font-size: 12.5px; transition: background 0.15s, color 0.15s; }
 .process-head:hover { background: var(--hover); color: var(--fg); }

@@ -29,6 +29,9 @@ export class TaskHandoff {
   async handoff(rawTaskId: string, detach: boolean): Promise<{ taskId: string; state: TaskState; detachMode: boolean }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
+    if (!ctx.getAdapter(ctx.loadTask(id).harness).buildAttachSpec) {
+      throw new TaskError('invalid_input', `任务 #${id} 的 harness 没有终端界面，不能转到原生终端；请在面板里点「接过来聊」直接接手`);
+    }
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     return ctx.withTaskLock(id, async () => {
       const task = ctx.loadTask(id);
@@ -125,7 +128,9 @@ export class TaskHandoff {
         throw new TaskError('invalid_state', `任务 #${id} 当前不能接入接手终端（不在接手中，或已有终端连着）`);
       }
       const profileDir = ctx.profileDir(task);
-      return ctx.getAdapter(task.harness).buildAttachSpec({
+      const adapter = ctx.getAdapter(task.harness);
+      if (!adapter.buildAttachSpec) throw new TaskError('invalid_state', `任务 #${id} 的 harness 没有终端界面，只能在面板里接手`);
+      return adapter.buildAttachSpec({
         taskId: id,
         cwd: task.cwd,
         sessionId: task.sessionId!,

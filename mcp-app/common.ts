@@ -260,7 +260,7 @@ export function icon(name: string, className = ''): SVGSVGElement {
   return svg;
 }
 
-// ───────────── 品牌图标（纯内联 SVG：Claude / OpenAI Codex / Gemini Antigravity） ─────────────
+// ───────────── 品牌图标（纯内联 SVG：Claude / OpenAI Codex / Gemini Antigravity / DeepSeek Harness） ─────────────
 
 const CLAUDE_RAYS =
   'M12 12L20.9 14.9M12 12L16.7 18.5M12 12L12 21.4M12 12L7.3 18.5M12 12L3.1 14.9M12 12L3.1 9.1M12 12L7.3 5.5M12 12L12 2.6M12 12L16.7 5.5M12 12L20.9 9.1';
@@ -268,13 +268,18 @@ const CLAUDE_RAYS =
 const OPENAI_KNOT =
   'M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9 5.98 5.98 0 0 0 4.5 2.01 6.06 6.06 0 0 0 5.77-4.2 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.73-7.08zm-9.02 12.61a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.79.79 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5zm-9.66-4.13a4.47 4.47 0 0 1-.53-3.01l.14.09 4.78 2.75a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.14-1.64zM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9zm16.6 3.86-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.4-.68zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66zM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08L8.7 5.46a.79.79 0 0 0-.39.68zm1.1-2.36 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5z';
 
+/** 简笔鲸鱼（身体 + 镂空眼睛，evenodd）。 */
+const DSH_WHALE =
+  'M2.5 12.5C2.5 8.6 6.2 6 10.8 6c3.6 0 6.2 1.5 7.3 3.7.6-1.2 1.8-2.1 3.4-2.4-.6 1.3-.8 2.6-.5 3.8.4 1.4.2 2.7-.5 3.9C19 17.6 15.6 19.5 11 19.5c-5.1 0-8.5-3-8.5-7zM7.2 11.2a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0z';
+
 const GEMINI_STAR = 'M12 2C12.3 7.6 16.4 11.7 22 12C16.4 12.3 12.3 16.4 12 22C11.7 16.4 7.6 12.3 2 12C7.6 11.7 11.7 7.6 12 2Z';
 
-export function brandKey(harness: string): 'claude' | 'codex' | 'agy' | 'other' {
+export function brandKey(harness: string): 'claude' | 'codex' | 'agy' | 'dsh' | 'other' {
   const h = harness.trim().toLowerCase();
   if (h === 'claude') return 'claude';
   if (h === 'codex') return 'codex';
   if (h === 'agy' || h === 'antigravity') return 'agy';
+  if (h === 'dsh' || h === 'deepseek') return 'dsh';
   return 'other';
 }
 
@@ -286,7 +291,8 @@ export function brandIcon(harness: string, className = ''): SVGSVGElement {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', `brand-icon ${key} ${className}`.trim());
   const p = document.createElementNS(SVG_NS, 'path');
-  p.setAttribute('d', key === 'claude' ? CLAUDE_RAYS : key === 'codex' ? OPENAI_KNOT : GEMINI_STAR);
+  p.setAttribute('d', key === 'claude' ? CLAUDE_RAYS : key === 'codex' ? OPENAI_KNOT : key === 'dsh' ? DSH_WHALE : GEMINI_STAR);
+  if (key === 'dsh') p.setAttribute('fill-rule', 'evenodd');
   svg.append(p);
   if (key === 'claude') {
     const core = document.createElementNS(SVG_NS, 'circle');
@@ -314,7 +320,7 @@ export function dot(state: string, stalled = false): HTMLElement {
   return node;
 }
 
-const HARNESS_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', antigravity: 'Antigravity' };
+const HARNESS_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', antigravity: 'Antigravity', dsh: 'DeepSeek Harness' };
 export const harnessName = (h: string): string => HARNESS_NAME[h.toLowerCase()] ?? h;
 
 export function modelInfo(t: Partial<TaskView> & { harness: string }): { model: string; effort: string | null; fast: boolean; pending: boolean } {

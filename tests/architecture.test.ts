@@ -42,7 +42,9 @@ const WHITELIST: Record<string, string[]> = {
   'src/adapters/claude.ts': [...ADAPTER_COMMON, '@anthropic-ai/claude-agent-sdk', 'node:crypto', 'node:child_process'],
   'src/adapters/codex.ts': [...ADAPTER_COMMON, 'node:fs', 'node:path', 'node:os'],
   'src/adapters/agy.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os'],
-  'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts'],
+  // DeepSeek Harness（ACP + 会话日志 zstd 解压，2026-12-10）
+  'src/adapters/dsh.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os', 'node:path', 'node:zlib'],
+  'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts', 'src/adapters/dsh.ts'],
   // Layer 4
   'src/core/state-machine.ts': ['src/shared/types.ts'],
   'src/core/conflict-tracker.ts': ['src/shared/paths.ts', 'src/infra/workspace-diff.ts'],

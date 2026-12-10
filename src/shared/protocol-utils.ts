@@ -53,6 +53,7 @@ export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'DEEPSEEK_API_KEY', // dsh 先认环境变量里的密钥；去掉才走 DSH 自己保存的登录态（decisions 2026-12-10）
 ];
 
 /**
