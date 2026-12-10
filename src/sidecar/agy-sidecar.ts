@@ -1,7 +1,7 @@
 // Antigravity 侧栏 sidecar（路线 B）：Antigravity 按插件里的 sidecar.json 拉起本进程并守护，把它的网页显示在侧栏 / 辅助栏。
 // 只做薄转发、不放业务逻辑：页面 = Daemon 的唯一面板（只看 Antigravity 的任务），按钮 = 转给 Daemon 的 /api/panel/call。
 // - 只听 127.0.0.1，端口 / 访问令牌由 Antigravity 经 ANTIGRAVITY_SIDECAR_WEB_PORT / ANTIGRAVITY_SIDECAR_UI_TOKEN 给出；
-// - /api/* 只认 X-Sidecar-Token（定长比较），没配令牌一律拒绝；Host 必须是本机回环加本端口（防 DNS 重绑定）；
+// - /api/* 只认 X-Sidecar-Token（定长比较），没配令牌一律拒绝；Host 主机名必须是本机回环（防 DNS 重绑定，端口不限：Antigravity 会代理）；
 // - 页面要被 Antigravity 嵌进侧栏：转发时去掉 Daemon 的禁止嵌入头（X-Frame-Options / frame-ancestors），其余 CSP 原样保留；
 // - 主令牌只在本进程内存里用于转发，绝不回给页面。
 
@@ -43,7 +43,7 @@ export function createAgySidecar(opts: AgySidecarOptions): AgySidecar {
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const host = (req.headers.host ?? '').trim().toLowerCase();
-    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return sendJson(res, 403, { error: 'Host 不在白名单' });
+    if (!isLoopbackHost(host)) return sendJson(res, 403, { error: `Host 不在白名单：${host.slice(0, 80)}` });
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const method = req.method ?? 'GET';
 
@@ -79,6 +79,17 @@ export function createAgySidecar(opts: AgySidecarOptions): AgySidecar {
     }
     sendJson(res, 404, { error: '没有这个地址' });
   }
+}
+
+/**
+ * Antigravity 的 language_server 会代理侧栏请求，Host 里的端口不一定是本进程端口；
+ * 只要求主机名是本机回环（防 DNS 重绑定：外站域名无法伪装成这些名字），端口不限。
+ */
+export function isLoopbackHost(host: string): boolean {
+  const m = /^(\[[^\]]+\]|[^:]+)(?::\d{1,5})?$/.exec(host);
+  if (!m) return false;
+  const name = m[1]!;
+  return name === '127.0.0.1' || name === 'localhost' || name === '[::1]' || name.endsWith('.localhost');
 }
 
 /** 去掉 frame-ancestors，让 Antigravity 能把页面嵌进侧栏；其余指令（脚本哈希、connect-src 'self' 等）不动。 */

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createAgySidecar, embeddableCsp, type DaemonTarget } from '../../src/sidecar/agy-sidecar.js';
+import { createAgySidecar, embeddableCsp, isLoopbackHost, type DaemonTarget } from '../../src/sidecar/agy-sidecar.js';
 import { startTestServer } from '../server-harness.js';
 
 async function startSidecar(t: TestContext, findDaemon: () => Promise<DaemonTarget | null>, token = 'tok-123') {
@@ -86,6 +86,11 @@ test('Daemon 未运行：页面给自动刷新的等待页，按钮返回 503', 
   const r = await sc.req('POST', '/api/panel/call', { body: { name: 'app_snapshot' }, headers: { 'X-Sidecar-Token': 'tok-123' } });
   assert.equal(r.status, 503);
   assert.match(r.body.error, /agenthub start/);
+});
+
+test('isLoopbackHost：回环主机名任意端口放行（Antigravity 代理），外站域名一律拒绝', () => {
+  for (const h of ['127.0.0.1:1234', 'localhost:9', 'localhost', '[::1]:80', 'sidecar.localhost:5000']) assert.ok(isLoopbackHost(h), h);
+  for (const h of ['', 'evil.example', 'evil.example:58744', '127.0.0.1.evil.com:1', 'localhost.evil.com', '10.0.0.1:80']) assert.ok(!isLoopbackHost(h), h);
 });
 
 test('embeddableCsp 只去掉 frame-ancestors', () => {
