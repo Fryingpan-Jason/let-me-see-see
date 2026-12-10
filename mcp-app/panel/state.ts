@@ -43,7 +43,11 @@ export interface Turn {
 export interface Detail {
   task: TaskView;
   initial_prompt: string;
+  /** 从第 turns_from 个回合起的部分（增量拉取）；合并进本地后恒为完整时间线、turns_from 为 0。 */
   turns: Turn[];
+  turns_from?: number;
+  /** 时间线标识：变了说明 Daemon 重建过时间线，本地前缀作废。 */
+  timeline_key?: string;
   conflicts?: string[];
   unsynced_human_turns?: number;
   first_unsynced_turn_id?: string | null;
@@ -125,6 +129,9 @@ export interface PanelState {
   /** open_panel 的结果到了（或短等 80ms 后）即拉首屏快照。 */
   ready: boolean;
   polling: boolean;
+  /** 推送提前刷新（仅独立网页）：去抖定时器；轮询进行中收到推送则记下，本轮结束立刻再拉一次。 */
+  nudgeTimer: number | undefined;
+  nudgeAgain: boolean;
   copiedFor: string;
   copiedConvId: string;
   /** 用户刚在输入框发送过消息时，等子代理回完自动把焦点平滑还回输入框。 */
@@ -163,6 +170,8 @@ export const S: PanelState = {
   conversations: [],
   ready: false,
   polling: false,
+  nudgeTimer: undefined,
+  nudgeAgain: false,
   copiedFor: '',
   copiedConvId: '',
   wantComposerFocus: false,

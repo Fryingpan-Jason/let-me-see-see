@@ -175,6 +175,11 @@ export function registerAppSurface(
 
   const appOnly = { _meta: { ui: { visibility: ['app'] } }, description: APP_TOOL_DESCRIPTIONS.app };
   const byId = { task_id: taskIdSchema, scope_id: z.string().optional() };
+  /** 面板已持有的时间线前缀（增量拉取），原样转给 Daemon 的 panel-detail；缺任一项即拉完整时间线。 */
+  const knownTurns = { known_timeline: z.string().optional(), known_turns: z.number().int().optional(), known_turn_id: z.string().optional() };
+  type KnownArgs = { known_timeline?: string | undefined; known_turns?: number | undefined; known_turn_id?: string | undefined };
+  const detailPath = (id: string, k: KnownArgs) =>
+    `/api/tasks/${id}/panel-detail${query({ known_timeline: k.known_timeline, known_turns: k.known_turns, known_turn_id: k.known_turn_id })}`;
   type ById = { task_id: string | number; scope_id?: string | undefined };
 
   /**
@@ -196,7 +201,7 @@ export function registerAppSurface(
   items.push(
     server.registerTool(
       'app_snapshot',
-      { ...appOnly, inputSchema: { scope_id: z.string().optional(), selected_task_id: taskIdSchema.optional() } },
+      { ...appOnly, inputSchema: { scope_id: z.string().optional(), selected_task_id: taskIdSchema.optional(), ...knownTurns } },
       (a, extra) =>
         appRun(async () => {
           const reqScope = a.scope_id?.trim() || undefined;
@@ -234,7 +239,7 @@ export function registerAppSurface(
                 targetId = defaultSelectedTaskId(tasks);
               }
               const selectedDetail = targetId
-                ? await callDaemon('GET', `/api/tasks/${targetId}/panel-detail`).catch(() => null)
+                ? await callDaemon('GET', detailPath(targetId, a)).catch(() => null)
                 : null;
 
               return {
@@ -280,7 +285,7 @@ export function registerAppSurface(
               targetId = defaultSelectedTaskId(tasks);
             }
             const selectedDetail = targetId
-              ? await callDaemon('GET', `/api/tasks/${targetId}/panel-detail`).catch(() => null)
+              ? await callDaemon('GET', detailPath(targetId, a)).catch(() => null)
               : null;
 
             return {
@@ -311,8 +316,8 @@ export function registerAppSurface(
         return { task_id: id, queued: true };
       }),
     ),
-    server.registerTool('app_task_detail', { ...appOnly, inputSchema: byId }, (a) =>
-      appRun(async () => callDaemon('GET', `/api/tasks/${await authorize(a)}/panel-detail`)),
+    server.registerTool('app_task_detail', { ...appOnly, inputSchema: { ...byId, ...knownTurns } }, (a) =>
+      appRun(async () => callDaemon('GET', detailPath(await authorize(a), a))),
     ),
     server.registerTool('app_panel_takeover', { ...appOnly, inputSchema: byId }, (a) => act(a, 'panel-takeover')),
     server.registerTool('app_human_turn', { ...appOnly, inputSchema: { ...byId, message: z.string() } }, (a) =>

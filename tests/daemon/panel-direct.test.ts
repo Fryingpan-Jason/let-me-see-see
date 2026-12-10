@@ -153,3 +153,25 @@ test('POST /api/panel/call：详情 → 接手 → 插话 → 同步给主控 �
   assert.equal(typeof sync.body.sync_message, 'string');
   assert.ok(sync.body.sync_message.length > 0);
 });
+
+test('面板增量详情的线上格式：带 timeline_key 与 turns_from；已持有前缀参数不全或不合法时回完整时间线', async (t) => {
+  const s = await startTestServer(t);
+  const { taskId } = await s.working();
+  const full = await call(s, 'app_task_detail', { task_id: taskId });
+  assert.equal(full.status, 200, full.text);
+  assert.equal(full.body.turns_from, 0);
+  assert.equal(typeof full.body.timeline_key, 'string');
+  const n = full.body.turns.length;
+  for (const bad of [{ known_turns: 1 }, { known_timeline: full.body.timeline_key, known_turns: 'x', known_turn_id: 'turn-1' }, { known_timeline: full.body.timeline_key, known_turns: -1, known_turn_id: 'turn-1' }]) {
+    const r = await call(s, 'app_task_detail', { task_id: taskId, ...bad });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.turns_from, 0);
+    assert.equal(r.body.turns.length, n);
+  }
+  const rest = await s.req('GET', `/api/tasks/${taskId}/panel-detail?known_timeline=${full.body.timeline_key}&known_turns=1&known_turn_id=turn-1`);
+  assert.equal(rest.status, 200, rest.text);
+  assert.equal(rest.body.turns_from, 0, '只有一个回合：永远整份发');
+  const snap = await call(s, 'app_snapshot', { selected_task_id: taskId, known_timeline: 'tl_x', known_turns: 1, known_turn_id: 'turn-1' });
+  assert.equal(snap.status, 200, snap.text);
+  assert.equal(snap.body.selected_detail.turns_from, 0);
+});

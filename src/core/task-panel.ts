@@ -30,10 +30,21 @@ export interface HandbackResult {
   syncMessage: string;
 }
 
+/** 面板已持有的时间线前缀（增量拉取用）：同一份时间线（timelineKey）的前 count 个回合，最后一个的 id 为 lastId。 */
+export interface KnownTurns {
+  timelineKey: string;
+  count: number;
+  lastId: string;
+}
+
 export interface PanelTaskDetail {
   task: Omit<TaskRecord, 'ownerToken'>;
   initialPrompt: string;
+  /** 时间线从第 turnsFrom 个回合起的部分；turnsFrom 为 0 即完整时间线。 */
   turns: PanelTurnItem[];
+  turnsFrom: number;
+  /** 当前时间线的标识：Daemon 重启或时间线重建后会变，面板据此丢弃旧缓存。 */
+  timelineKey: string;
   firstUnsyncedTurnId: string | null;
   handbackPreview: HandbackPackage | null;
   conflicts: string[];
@@ -226,18 +237,22 @@ export class TaskPanel {
   }
 
   /** 面板单任务详情（只读、绝不含 ownerToken）。 */
-  async getPanelTaskDetail(rawTaskId: string): Promise<PanelTaskDetail> {
+  async getPanelTaskDetail(rawTaskId: string, known?: KnownTurns): Promise<PanelTaskDetail> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
     return ctx.withTaskLock(id, async () => {
       const task = ctx.loadTask(id);
-      const turns = structuredClone(this.turns.timeline(task, ctx.runtime(id)));
+      const all = this.turns.timeline(task, ctx.runtime(id));
+      const timelineKey = timelineKeyOf(all);
+      const turnsFrom = stablePrefix(all, timelineKey, known);
       const { ownerToken: _owner, ...safe } = task;
       return {
         task: safe,
         initialPrompt: task.initialPrompt ?? '',
-        turns,
-        firstUnsyncedTurnId: task.unsyncedHumanFromSeq == null ? null : firstUnsyncedTurnId(turns, task.unsyncedHumanTurns ?? 0),
+        turns: structuredClone(all.slice(turnsFrom)), // 面板已持有的不变前缀不再重复复制与传输
+        turnsFrom,
+        timelineKey,
+        firstUnsyncedTurnId: task.unsyncedHumanFromSeq == null ? null : firstUnsyncedTurnId(all, task.unsyncedHumanTurns ?? 0),
         handbackPreview: task.takeoverChannel === 'panel' ? this.turns.buildHandback(task, 'preview', undefined, []) : null,
         conflicts: task.possibleConflicts,
         latestSeq: ctx.events.getLatestSeq(),
@@ -268,4 +283,30 @@ function assertCanChat(task: TaskRecord): void {
           ? '请先点「停下来让我聊」接手'
           : `当前状态（${task.state}）不能发消息`;
   throw new TaskError('invalid_state', `任务 #${task.id}：${why}`);
+}
+
+// ───────────────────────────── 增量时间线 ─────────────────────────────
+
+/** 每份时间线数组一个随机标识（数组只在运行态首次建立时创建，之后原地追加）。 */
+const timelineKeys = new WeakMap<PanelTurnItem[], string>();
+
+function timelineKeyOf(turns: PanelTurnItem[]): string {
+  let key = timelineKeys.get(turns);
+  if (!key) {
+    key = `tl_${Math.random().toString(36).slice(2, 10)}`;
+    timelineKeys.set(turns, key);
+  }
+  return key;
+}
+
+/**
+ * 面板已持有、且之后不会再变的回合数。最后两个回合永远重发：回合收尾后的锁外差量扫描
+ * 可能晚到并给“上一个”回合补改动文件；更早且已结束的回合只读不改。任何一项对不上就整份重发。
+ */
+function stablePrefix(turns: PanelTurnItem[], timelineKey: string, known: KnownTurns | undefined): number {
+  if (!known || known.timelineKey !== timelineKey) return 0;
+  const n = Math.floor(known.count);
+  if (!(n > 0) || n > turns.length - 2 || turns[n - 1]!.id !== known.lastId) return 0;
+  for (let i = 0; i < n; i++) if (turns[i]!.completedAt == null) return 0;
+  return n;
 }

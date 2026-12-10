@@ -9,7 +9,7 @@
 
 import { normalizeTaskId } from '../shared/paths.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
-import type { TaskManager } from '../core/task-manager.js';
+import type { KnownTurns, TaskManager } from '../core/task-manager.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, optBool, optStr, str, type Body } from './http-util.js';
 import { currentModelView, handbackView, taskView, turnView } from './http-views.js';
@@ -34,14 +34,28 @@ export interface PanelActions {
   patchConfig(body: Record<string, unknown>): Promise<unknown>;
 }
 
+/**
+ * 面板已持有的时间线前缀（增量拉取）：known_timeline / known_turns / known_turn_id 三项齐全才生效，
+ * 否则返回完整时间线。REST 查询串与 app_* 参数同名。
+ */
+export function knownTurnsFrom(get: (k: string) => unknown): KnownTurns | undefined {
+  const timelineKey = get('known_timeline');
+  const count = Number(get('known_turns'));
+  const lastId = get('known_turn_id');
+  if (typeof timelineKey !== 'string' || typeof lastId !== 'string' || !Number.isSafeInteger(count) || count <= 0) return undefined;
+  return { timelineKey, count, lastId };
+}
+
 function createOps(deps: HttpServerDeps, tm: TaskManager) {
   return {
-    detail: async (id: string) => {
-      const d = await tm.getPanelTaskDetail(id);
+    detail: async (id: string, known?: KnownTurns) => {
+      const d = await tm.getPanelTaskDetail(id, known);
       return {
         task: taskView(d.task),
         initial_prompt: d.initialPrompt,
         turns: d.turns.map(turnView),
+        turns_from: d.turnsFrom,
+        timeline_key: d.timelineKey,
         first_unsynced_turn_id: d.firstUnsyncedTurnId,
         unsynced_human_turns: d.task.unsyncedHumanTurns ?? 0,
         handback_preview: d.handbackPreview ? handbackView(d.handbackPreview) : null,
@@ -181,7 +195,7 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
       next_before: page.nextBefore,
       latest_seq: events.getLatestSeq(),
       status_url: statusUrl(deps.port),
-      selected_detail: target ? await ops.detail(target).catch(() => null) : null,
+      selected_detail: target ? await ops.detail(target, knownTurnsFrom((k) => a[k])).catch(() => null) : null,
       ...(picked ? { pending_select_task_id: picked } : {}),
     };
   };
@@ -198,7 +212,7 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
         return { task_id: id, queued: true };
       },
     ],
-    ['app_task_detail', (a) => ops.detail(tid(a))],
+    ['app_task_detail', (a) => ops.detail(tid(a), knownTurnsFrom((k) => a[k]))],
     ['app_panel_takeover', (a) => ops.takeover(tid(a))],
     ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'))],
     ['app_sync_to_master', (a) => ops.handback(tid(a), a)],

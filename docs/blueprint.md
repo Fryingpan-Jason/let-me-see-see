@@ -616,6 +616,7 @@
 - **核心方法**：`startProcess`、`callbacksFor`（`onSessionReady` / `onRuntimeInfo` / `onThinking` / `onTextDelta` / `onActivity` / `onFileTouched` / `onTurnCompleted` / `onQuotaExhausted` / `onProcessExited`；handing_off 期间丢弃自然结束的回合；`onProcessExited` 当代是弹终端的唯一拉起点）、`recoverAfterRestart`、`gracefulStopAll`；类型 `StopReport`。
 
 ### 20g. `src/core/task-panel.ts`
+- **增量时间线（2026-12-09）**：`getPanelTaskDetail(taskId, known?)` 收面板已持有的前缀 `KnownTurns { timelineKey, count, lastId }`；同一份时间线、前缀全部已结束且末尾 id 对得上、并且不含最后两个回合（回合后的锁外差量扫描可能晚到改“上一个”回合）时，只回 `turnsFrom` 之后的回合；否则整份回。`timelineKey` 按时间线数组随机生成，Daemon 重启或重建即变。
 - **大白话**：面板接手与单聊（方案 A，严格单写者）——停下来让我聊、人类回合、交还给主控、面板详情。
 - **允许导入**：`../shared/types.js`、`../shared/protocol-utils.js`、`../adapters/adapter.js`、`./state-machine.js`、`./panel-timeline.js`、`./task-input.js`、`./task-context.js`、`./task-turns.js`、`./task-native.js`、`./task-process.js`。
 - **核心方法**：`panelTakeover`、`sendHumanTurn`（仅 idle 或面板接手态；等旧进程退净；不计轮数）、`handback`（纯面板按事件切片，动用过终端走官方读回；回锁后按 handoffEpoch 校验）、`getPanelTaskDetail`（不含 `ownerToken`）；常量 `MAX_HUMAN_TEXT_CHARS`、`NO_NEW_TURN_NOTE`；类型 `HandbackResult`、`PanelTaskDetail`。
@@ -661,6 +662,7 @@
 - 允许导入：`./http-types.js`。
 
 #### 21f. `src/daemon/panel-actions.ts`
+- 增量详情（2026-12-09）：`knownTurnsFrom(get)` 从 REST 查询串或 app_* 参数读 `known_timeline` / `known_turns` / `known_turn_id`（三项齐全且合法才生效）；详情输出加 `turns_from`、`timeline_key`。MCP 侧 `app_snapshot` / `app_task_detail`（23g）原样转发这三项。
 - 用途：REST 路由与 `POST /api/panel/call` 共用的面板动作。主要函数：`createPanelActions(deps, windows)` 返回 `ops`、`panelSnapshot`、`panelCalls`（app_* 分发表）、`patchConfig`。
 - 允许导入：`../shared/paths.js`、`../shared/panel-snapshot.js`、`../core/task-manager.js`（仅类型）、`./http-types.js`、`./http-util.js`、`./http-views.js`、`./panel-windows.js`。
 
@@ -766,6 +768,8 @@
 | 10 | `panel`（入口） | 装配并启动，必须最后：顶层立即 `render()` 并开始轮询 |
 
 模块间互相引用（api、list、render 等）都是函数声明，拼接后会提升，调用与顺序无关；顺序只约束顶层求值时要用到的值。同一页面同时跑在 MCP Apps iframe 与 Daemon 托管的 `DIRECT` 直连页，二者只在 `api` 的 transport 与 `panel` 的启动分支上不同。
+
+**增量更新（2026-12-09）**：`api` 每次拉快照 / 详情都带上本地已持有的不变前缀（开头连续已结束的回合、最后两个除外），把后端回的尾部并回本地；`timeline` 按回合对象缓存内容签名与节点，不变回合直接复用节点，只重算重画新回合和末尾回合。独立网页（DIRECT，且不是 Antigravity sidecar）另订阅同源 `/ws/ui`：选中任务的流式文本 / 过程、任何任务的状态变化与事件都会去抖 250ms 后提前拉一次快照（数据仍走同一条 app_snapshot，推送只缩短等待）；从没连上过则连续 3 次失败后放弃，连上过则 5 秒间隔重连。MCP Apps iframe 照旧纯轮询。
 - `plugin/`：可选的 Antigravity 插件清单。
 
 ### 原生程序 `native/agenthub-tray.c`

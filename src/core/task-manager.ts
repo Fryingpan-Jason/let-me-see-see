@@ -31,14 +31,14 @@ import { TaskTurns } from './task-turns.js';
 import { TaskNativeOps, type CurrentModel, type ModelOptions } from './task-native.js';
 import { TaskHandoff } from './task-handoff.js';
 import { TaskProcess, type StopReport } from './task-process.js';
-import { TaskPanel, type HandbackResult, type PanelTaskDetail } from './task-panel.js';
+import { TaskPanel, type HandbackResult, type KnownTurns, type PanelTaskDetail } from './task-panel.js';
 import { TaskOrchestrator, type ReplyResult, type SpawnInput, type SpawnResult } from './task-orchestrator.js';
 
 export { TaskError, type TaskErrorCode } from './task-input.js';
 export type { UnsyncedHumanChat } from './task-turns.js';
 export type { CurrentModel, ModelOptions } from './task-native.js';
 export type { StopReport } from './task-process.js';
-export { MAX_HUMAN_TEXT_CHARS, NO_NEW_TURN_NOTE, type HandbackResult, type PanelTaskDetail } from './task-panel.js';
+export { MAX_HUMAN_TEXT_CHARS, NO_NEW_TURN_NOTE, type HandbackResult, type KnownTurns, type PanelTaskDetail } from './task-panel.js';
 export type { ReplyResult, SpawnInput, SpawnResult } from './task-orchestrator.js';
 
 export interface TaskManagerDeps {
@@ -209,8 +209,8 @@ export class TaskManager {
     return this.panel.handback(rawTaskId, humanNote);
   }
 
-  public getPanelTaskDetail(rawTaskId: string): Promise<PanelTaskDetail> {
-    return this.panel.getPanelTaskDetail(rawTaskId);
+  public getPanelTaskDetail(rawTaskId: string, known?: KnownTurns): Promise<PanelTaskDetail> {
+    return this.panel.getPanelTaskDetail(rawTaskId, known);
   }
 
   // ───────────────────────────── 测试与停机辅助 ─────────────────────────────

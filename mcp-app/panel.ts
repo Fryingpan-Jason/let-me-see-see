@@ -2,7 +2,7 @@
 // 零外部依赖；同一份页面跑在 MCP Apps iframe（复用 common.ts SEP-1865 桥）或 Daemon 托管的 /panel 独立网页（直连 /api/panel/call）；所有后台调用排成一条队；DOM 分区按内容签名重画，输入框常驻不重建。
 // 本文件只负责装配与启动：骨架节点挂载、全局事件、宿主桥回调与首屏引导；业务都在 panel/ 下的模块里（拼接顺序见 scripts/build-mcp-app.mjs）。
 
-import { app, applyFollow, applySnapshot, poll } from './panel/api.js';
+import { app, applyFollow, applySnapshot, poll, subscribePush } from './panel/api.js';
 import { bindComposer } from './panel/composer.js';
 import { actionsEl, alertsEl, boxEl, composerEl, conflictEl, dialogEl, emptyEl, headerEl, inputEl, listEl, mainEl, menuEl, modelPopEl, timelineEl, toast, toastEl } from './panel/dom.js';
 import { closeModelPop } from './panel/header.js';
@@ -148,6 +148,7 @@ if (DIRECT) {
       .catch((err: Error) => toast(err.message, 'error'))
       .finally(() => (S.timer = window.setTimeout(() => void poll(), POLL_ACTIVE_MS)));
   } else void poll();
+  subscribePush();
 } else void app.connect().then(() => {
   // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉宿主对话树
   S.timer = window.setTimeout(begin, SCOPE_WAIT_MS);

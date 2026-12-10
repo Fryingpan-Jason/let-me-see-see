@@ -10,7 +10,7 @@ import { normalizeTaskId } from '../shared/paths.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, intParam, numParam, optBool, optStr, readJsonBody, sendJson, str, type Body, type Route } from './http-util.js';
 import { eventView, taskView } from './http-views.js';
-import type { PanelActions } from './panel-actions.js';
+import { knownTurnsFrom, type PanelActions } from './panel-actions.js';
 import type { PanelWindows } from './panel-windows.js';
 
 const MAX_WAIT_SEC = 600;
@@ -305,7 +305,8 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       method: 'GET',
       pattern: /^\/api\/tasks\/(\d+)\/panel-detail$/,
       auth: 'bearer',
-      handler: async ({ res, params }) => sendJson(res, 200, await ops.detail(params[0]!)),
+      handler: async ({ res, params, url }) =>
+        sendJson(res, 200, await ops.detail(params[0]!, knownTurnsFrom((k) => url.searchParams.get(k) ?? undefined))),
     },
     {
       method: 'POST',

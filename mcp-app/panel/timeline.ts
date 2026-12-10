@@ -170,10 +170,35 @@ function unsyncedDivider(): HTMLElement {
   return row;
 }
 
+/**
+ * 增量拉取后，面板已持有的不变回合在多次快照间是同一个对象：
+ * 内容签名按对象缓存只算一次，节点按（对象 + 渲染参数）缓存直接复用，只有新回合和末尾回合重算重画。
+ */
+const turnSigs = new WeakMap<Turn, string>();
+const turnNodes = new WeakMap<Turn, { sig: string; node: HTMLElement }>();
+
+function turnSig(t: Turn): string {
+  let sig = turnSigs.get(t);
+  if (sig === undefined) {
+    sig = JSON.stringify(t);
+    turnSigs.set(t, sig);
+  }
+  return sig;
+}
+
+function cachedTurnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLElement {
+  const sig = JSON.stringify([taskId, prompt, live]);
+  const hit = turnNodes.get(t);
+  if (hit && hit.sig === sig) return hit.node;
+  const node = turnNode(taskId, t, prompt, live);
+  turnNodes.set(t, { sig, node });
+  return node;
+}
+
 export function renderTimeline(d: Detail): void {
   const live = ACTIVE.includes(d.task.state);
   const firstUnsynced = d.first_unsynced_turn_id ?? null;
-  const key = JSON.stringify([d.task.task_id, d.initial_prompt, d.turns, live, firstUnsynced]);
+  const key = `${JSON.stringify([d.task.task_id, d.initial_prompt, live, firstUnsynced])}\n${d.turns.map(turnSig).join('\n')}`;
   if (signatures.get(timelineEl) === key) return;
   const switched = timelineEl.dataset.task !== d.task.task_id;
   const pinned = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight < 48;
@@ -191,7 +216,7 @@ export function renderTimeline(d: Detail): void {
       if (firstUnsynced && t.id === firstUnsynced) out.push(unsyncedDivider());
       // 首轮主控指令只在气泡里出现一次；轮次里没带就用 initial_prompt 补
       const prompt = t.prompt || (i === 0 && t.actor === 'orchestrator' ? d.initial_prompt : '');
-      out.push(turnNode(id, t, prompt, live && i === d.turns.length - 1));
+      out.push(cachedTurnNode(id, t, prompt, live && i === d.turns.length - 1));
     });
     return out;
   });

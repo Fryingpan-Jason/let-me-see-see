@@ -335,3 +335,41 @@ test('HTTP：面板接口只认 Bearer；wait 不推人类私聊；视图不泄�
   assert.equal((await s.req('GET', '/api/tasks?include_archived=0')).body.tasks.length, 0);
   assert.equal((await s.req('GET', '/api/tasks?include_archived=1')).body.tasks[0].archived, true);
 });
+
+test('面板增量详情：已持有的不变前缀不重发；最后两个回合、对不上的前缀与重启后的新时间线一律整份重发', async (t) => {
+  const h = await setup(t);
+  const owner = await h.working();
+  await h.finish('第 1 轮');
+  for (let i = 2; i <= 4; i++) {
+    await h.tm.reply('1', owner, `第 ${i} 轮指令`);
+    await h.settle();
+    await h.finish(`第 ${i} 轮`);
+  }
+  const full = await h.tm.getPanelTaskDetail('1');
+  assert.equal(full.turnsFrom, 0);
+  assert.equal(full.turns.length, 4);
+  const key = full.timelineKey;
+  const ids = full.turns.map((x) => x.id);
+
+  const inc = await h.tm.getPanelTaskDetail('1', { timelineKey: key, count: 2, lastId: ids[1]! });
+  assert.equal(inc.turnsFrom, 2);
+  assert.deepEqual(inc.turns.map((x) => x.id), ids.slice(2));
+  assert.equal(inc.timelineKey, key);
+  assert.equal(inc.firstUnsyncedTurnId, full.firstUnsyncedTurnId);
+
+  for (const known of [
+    { timelineKey: key, count: 3, lastId: ids[2]! }, // 最后两个回合永远重发
+    { timelineKey: key, count: 2, lastId: ids[0]! }, // 前缀末尾对不上
+    { timelineKey: 'tl_other', count: 2, lastId: ids[1]! }, // 别的时间线
+    { timelineKey: key, count: 0, lastId: ids[0]! },
+  ]) {
+    const r = await h.tm.getPanelTaskDetail('1', known);
+    assert.equal(r.turnsFrom, 0, JSON.stringify(known));
+    assert.equal(r.turns.length, 4);
+  }
+
+  await h.restart();
+  const after = await h.tm.getPanelTaskDetail('1', { timelineKey: key, count: 2, lastId: ids[1]! });
+  assert.notEqual(after.timelineKey, key);
+  assert.equal(after.turnsFrom, 0);
+});
