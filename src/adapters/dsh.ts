@@ -20,7 +20,7 @@ import { normalizeWinPath, resolveDataDir } from '../shared/paths.js';
 import { dshProviderTag, normalizeDshEffort } from '../shared/model-catalog.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { spawnInJob, type GuardedProcess } from '../infra/job-object.js';
-import { clearDshSandboxMarks, dshCliEntry, resolveRealExe } from '../infra/win-process.js';
+import { clearDshSandboxMarks, dshCliEntry, dshSandboxKey, markDshSandboxDir, resolveRealExe, unmarkDshSandboxDir } from '../infra/win-process.js';
 import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, RuntimeModelInfo, StartSessionOpts } from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
@@ -90,13 +90,13 @@ export function ensureDshPatchFile(dataDir: string = resolveDataDir()): string {
 
 /**
  * 同一工作目录上还活着的 dsh 进程数。DSH 沙箱会在工作目录上留下持久标记，最后一个进程退出后才撕，
- * 免得撕掉别的 dsh 子代理正在用的沙箱授权。键是规范化后的小写绝对路径（Windows 路径不分大小写，D:\tmp 与 d:/tmp/ 算同一个）。
+ * 免得撕掉别的 dsh 子代理正在用的沙箱授权。键与待清单相同（dshSandboxKey：规范化后的小写绝对路径）。
  */
 const liveDshCwds = new Map<string, number>();
 
 /** 登记一个 dsh 进程占用 cwd；返回的函数在进程退出时调用一次，返回 true 表示它是该目录最后一个。 */
 export function holdDshCwd(cwd: string, live: Map<string, number> = liveDshCwds): () => boolean {
-  const key = path.win32.resolve(cwd).toLowerCase();
+  const key = dshSandboxKey(cwd);
   live.set(key, (live.get(key) ?? 0) + 1);
   let released = false;
   return () => {
@@ -459,7 +459,14 @@ interface DshProcess {
 
 function spawnDsh(cwd: string, onNotification: (m: string, p: unknown) => void, onRequest: (m: string, p: unknown) => unknown, onExit: (code: number | null, extra?: string) => void): DshProcess {
   const exe = resolveRealExe('dsh');
-  const guarded = spawnInJob({ exe, args: buildDshArgs(exe, ensureDshPatchFile()), cwd, env: buildCleanChildEnv(process.env, { ELECTRON_RUN_AS_NODE: '1' }) });
+  const dataDir = resolveDataDir();
+  // 先登记再起进程：Daemon 来不及撕（停机时还在跑、崩溃）的，下次启动由 sweepDshSandboxMarks 补清
+  try {
+    markDshSandboxDir(cwd, dataDir);
+  } catch {
+    /* 待清单写不进去也照常干活：只是这次漏清就要等下次在这个目录退出 */
+  }
+  const guarded = spawnInJob({ exe, args: buildDshArgs(exe, ensureDshPatchFile(dataDir)), cwd, env: buildCleanChildEnv(process.env, { ELECTRON_RUN_AS_NODE: '1' }) });
   const release = holdDshCwd(cwd);
   const child = guarded.child;
   const peer = new JsonRpcPeer(
@@ -482,8 +489,20 @@ function spawnDsh(cwd: string, onNotification: (m: string, p: unknown) => void, 
     reported = true;
     peer.failAll(new Error('dsh 进程已退出'));
     onExit(code, extra);
-    // 该目录最后一个 dsh 进程退出：撕掉沙箱留下的标记；失败不影响任务（下次退出还会再试）
-    if (release()) void clearDshSandboxMarks(cwd).catch(() => undefined);
+    // 该目录最后一个 dsh 进程退出：撕掉沙箱留下的标记并注销待清单；失败不影响任务（留在待清单里，下次退出或下次启动再试）。
+    // 撕的过程中又有新 dsh 进程进了这个目录就不注销，免得它留下的标记没人管
+    if (release()) {
+      void clearDshSandboxMarks(cwd).then(
+        () => {
+          try {
+            if (!liveDshCwds.has(dshSandboxKey(cwd))) unmarkDshSandboxDir(cwd, dataDir);
+          } catch {
+            /* 注销失败无妨：下次启动补清时发现没标记（none）再注销 */
+          }
+        },
+        () => undefined,
+      );
+    }
   };
   const closed = new Promise<void>((resolve) => {
     child.once('close', (code) => {

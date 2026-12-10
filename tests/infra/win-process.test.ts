@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildDshSandboxCleanupScript, clearDshSandboxMarks, ExeNotFoundError, launchAttachTerminal, openConsoleStdio, resolveRealExe, setLaunchAtLogin, unwrapScoopShim } from '../../src/infra/win-process.js';
+import { buildDshSandboxCleanupScript, clearDshSandboxMarks, DSH_SANDBOX_PENDING_FILE, ExeNotFoundError, markDshSandboxDir, sweepDshSandboxMarks, unmarkDshSandboxDir, launchAttachTerminal, openConsoleStdio, resolveRealExe, setLaunchAtLogin, unwrapScoopShim } from '../../src/infra/win-process.js';
 import { REPO_ROOT, makeTempDir } from '../helpers.js';
 
 const skip = process.platform !== 'win32';
@@ -176,4 +176,36 @@ test('clearDshSandboxMarks：撕掉仿造的 DSH 沙箱三样标记，别的拒�
   assert.doesNotMatch(after, /Everyone:\(CI\)\(DENY\)\(DC\)/);
   assert.match(after, /Guests:\(OI\)\(CI\)\(DENY\)/, '用户自己的拒绝项（Guests 禁写）保留');
   assert.equal(await clearDshSandboxMarks(dir), 'none');
+});
+
+test('DSH 沙箱待清单：同一目录不重复登记（不分大小写、斜杠与结尾斜杠），注销后清单为空就删文件', { skip }, async (t) => {
+  const dataDir = await makeTempDir(t);
+  const file = path.join(dataDir, DSH_SANDBOX_PENDING_FILE);
+  markDshSandboxDir('D:\\Work\\Proj', dataDir);
+  markDshSandboxDir('d:/work/proj/', dataDir);
+  markDshSandboxDir('D:\\Other', dataDir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), ['D:\\Work\\Proj', 'D:\\Other']);
+  unmarkDshSandboxDir('d:\\work\\proj', dataDir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), ['D:\\Other']);
+  unmarkDshSandboxDir('D:\\Other', dataDir);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('sweepDshSandboxMarks：撕干净或目录已不在的注销，失败的留到下次', { skip }, async (t) => {
+  const dataDir = await makeTempDir(t);
+  const ok = await makeTempDir(t);
+  const clean = await makeTempDir(t);
+  const bad = await makeTempDir(t);
+  const gone = path.join(dataDir, 'gone');
+  for (const d of [ok, clean, bad, gone]) markDshSandboxDir(d, dataDir);
+  const seen: string[] = [];
+  const results = await sweepDshSandboxMarks(dataDir, async (dir) => {
+    seen.push(dir);
+    if (dir === path.win32.resolve(bad)) throw new Error('boom');
+    return dir === path.win32.resolve(ok) ? 'cleared' : 'none';
+  });
+  assert.deepEqual(results.map((r) => r.outcome), ['cleared', 'none', 'failed', 'missing']);
+  assert.equal(seen.length, 3, '不存在的目录不去清');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, DSH_SANDBOX_PENDING_FILE), 'utf8')), [path.win32.resolve(bad)]);
+  assert.deepEqual(await sweepDshSandboxMarks(path.join(dataDir, 'empty')), [], '没有待清单就什么都不做');
 });

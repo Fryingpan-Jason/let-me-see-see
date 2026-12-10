@@ -6,15 +6,16 @@
 // S5：start / stop / ui；S6：attach / watch。
 
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { agyPluginsDir, installAgyPlugin, uninstallAgyPlugin } from './install-agy.js';
-import type { RuntimeInfo } from '../shared/types.js';
+import { dshDesktopProfileDir, dshPnpmEntry, installDshPlugin, nodePnpmRunner, renderDshPlugin, uninstallDshPlugin } from './install-dsh.js';
+import { DEFAULT_CONFIG, type RuntimeInfo } from '../shared/types.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { buildCleanChildEnv } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
-import { openConsoleStdio, openPanelWindow, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
+import { openConsoleStdio, openPanelWindow, resolveDshExe, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
 
 export const CLI_VERSION = '0.1.0';
 const START_WAIT_MS = 15_000;
@@ -31,6 +32,8 @@ const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
   agenthub ui             在默认浏览器打开 AgentHub 面板
   agenthub install-agy     把面板装进 Antigravity 侧栏（写入 ~/.gemini/config/plugins/agenthub）
   agenthub uninstall-agy   从 Antigravity 移除 AgentHub 侧栏插件
+  agenthub install-dsh     给 DeepSeek Harness 桌面端装 AgentHub 插件（右侧栏面板 + 派活工具），装完重开 DSH
+  agenthub uninstall-dsh   从 DeepSeek Harness 桌面端移除 AgentHub 插件
   agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   agenthub watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
                           阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
@@ -73,6 +76,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await installAgy(io);
       case 'uninstall-agy':
         return await uninstallAgy(io);
+      case 'install-dsh':
+        return await installDsh(io);
+      case 'uninstall-dsh':
+        return await uninstallDsh(io);
       case 'attach':
         return await attach(argv.slice(1), io);
       case 'watch':
@@ -158,6 +165,54 @@ async function installAgy(io: CliIo): Promise<number> {
 async function uninstallAgy(io: CliIo): Promise<number> {
   const removed = await uninstallAgyPlugin(agyPluginsDir());
   io.out(removed ? '已移除' : '本来就没装');
+  return 0;
+}
+
+/** 面板端口：在运行就用运行中的，否则读配置文件，再不行用默认 43900。 */
+async function panelPort(): Promise<number> {
+  const rt = await readRuntimeInfo();
+  if (rt) return rt.port;
+  try {
+    const c = JSON.parse(await readFile(resolveDataFiles(resolveDataDir()).config, 'utf8')) as { port?: unknown };
+    if (typeof c.port === 'number' && Number.isInteger(c.port) && c.port > 0 && c.port < 65536) return c.port;
+  } catch {
+    /* 没有配置文件：用默认端口 */
+  }
+  return DEFAULT_CONFIG.port;
+}
+
+/** DSH 插件安装用到的本机位置：插件模板、生成目录、DSH 自带的 pnpm。 */
+function dshInstallContext(): { layout: ReturnType<typeof resolveInstallLayout>; pluginDir: string; profileDir: string; pnpm: ReturnType<typeof nodePnpmRunner> } {
+  const layout = resolveInstallLayout(process.argv[1]);
+  const pnpmEntry = dshPnpmEntry(resolveDshExe());
+  return {
+    layout,
+    pluginDir: path.join(resolveDataDir(), 'dsh-plugin'),
+    profileDir: dshDesktopProfileDir(),
+    pnpm: nodePnpmRunner(layout.nodeExe, pnpmEntry),
+  };
+}
+
+async function installDsh(io: CliIo): Promise<number> {
+  const ctx = dshInstallContext();
+  const port = await panelPort();
+  await renderDshPlugin(path.join(ctx.layout.root, 'dsh-plugin'), ctx.pluginDir, {
+    nodeExe: ctx.layout.nodeExe,
+    mcpServerJs: ctx.layout.mcpEntryJs,
+    panelUrl: `http://127.0.0.1:${port}/?host=dsh`,
+  });
+  io.out(`已生成插件：${ctx.pluginDir}`);
+  await installDshPlugin({ profileDir: ctx.profileDir, pluginDir: ctx.pluginDir, pnpm: ctx.pnpm });
+  io.out(`已装进 DeepSeek Harness 桌面端：${ctx.profileDir}`);
+  io.out('完全退出并重开 DeepSeek Harness 后生效：右侧栏「开始」页会出现 AgentHub 卡片，DS 也能用 AgentHub 派活。面板需要 AgentHub 在运行（agenthub start）。');
+  return 0;
+}
+
+async function uninstallDsh(io: CliIo): Promise<number> {
+  const ctx = dshInstallContext();
+  const removed = await uninstallDshPlugin({ profileDir: ctx.profileDir, pnpm: ctx.pnpm });
+  await rm(ctx.pluginDir, { recursive: true, force: true });
+  io.out(removed ? '已从 DeepSeek Harness 桌面端移除，重开 DSH 后生效' : '本来就没装');
   return 0;
 }
 

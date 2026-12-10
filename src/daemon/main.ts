@@ -9,7 +9,7 @@
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
-import { launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
+import { launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin, sweepDshSandboxMarks } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
@@ -75,6 +75,18 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   const tm = new TaskManager({ registry, events, config, log });
   await tm.recoverAfterRestart();
+  // 补清上次没来得及撕的 DSH 沙箱标记（停机时 dsh 子代理还在跑、崩溃等）；后台跑，不拖慢启动
+  if (process.platform === 'win32') {
+    void sweepDshSandboxMarks(dataDir).then(
+      (results) => {
+        for (const r of results) {
+          if (r.outcome === 'cleared') log(`已补清 DSH 沙箱标记：${r.dir}`);
+          else if (r.outcome === 'failed') log(`补清 DSH 沙箱标记失败（下次启动再试）：${r.dir}：${r.error ?? ''}`);
+        }
+      },
+      () => undefined,
+    );
+  }
 
   const port = parsePort(process.env.AGENTHUB_PORT) ?? config.get().port;
   const guard = new LocalAuthGuard(port);

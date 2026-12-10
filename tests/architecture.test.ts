@@ -259,6 +259,8 @@ const WHITELIST: Record<string, string[]> = {
   // 路线 B：Antigravity 侧栏 sidecar（薄转发到 Daemon 的唯一面板），2026-12-09
   'src/sidecar/agy-sidecar.ts': ['node:http', 'node:crypto', 'src/infra/runtime-file.ts'],
   'src/cli/install-agy.ts': ['node:fs/promises', 'node:path', 'node:os'],
+  // DeepSeek Harness 桌面端插件安装（用 DSH 自带的 pnpm，2026-12-10）
+  'src/cli/install-dsh.ts': ['node:child_process', 'node:fs/promises', 'node:path', 'node:os'],
   'src/cli/index.ts': [
     'src/shared/protocol-utils.ts',
     'node:child_process',
@@ -271,6 +273,7 @@ const WHITELIST: Record<string, string[]> = {
     'node:fs/promises',
     'node:path',
     'src/cli/install-agy.ts',
+    'src/cli/install-dsh.ts',
   ],
 };
 

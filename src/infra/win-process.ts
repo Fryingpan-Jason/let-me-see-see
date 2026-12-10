@@ -490,3 +490,75 @@ export function clearDshSandboxMarks(dir: string, spawnFn: typeof spawn = spawn)
     });
   });
 }
+
+// ── 待清单：可能带着 DSH 沙箱标记的目录。起 dsh 进程前登记，撕干净后注销；Daemon 启动时补清没来得及撕的（停机时子代理还在跑等）。
+
+export const DSH_SANDBOX_PENDING_FILE = 'dsh-sandbox-pending.json';
+
+/** 待清单的键：规范化后的小写绝对路径（Windows 路径不分大小写，D:\tmp 与 d:/tmp/ 算同一个）。 */
+export const dshSandboxKey = (dir: string): string => path.win32.resolve(dir).toLowerCase();
+
+function readPending(dataDir: string): string[] {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dataDir, DSH_SANDBOX_PENDING_FILE), 'utf8')) as unknown;
+    return Array.isArray(v) ? v.filter((d): d is string => typeof d === 'string' && d !== '') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePending(dataDir: string, dirs: string[]): void {
+  const file = path.join(dataDir, DSH_SANDBOX_PENDING_FILE);
+  if (dirs.length === 0) {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(dirs, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+/** 登记一个可能被 DSH 沙箱贴标记的目录（已登记就不重写）。同步写，赶在 dsh 进程起来之前落盘。 */
+export function markDshSandboxDir(dir: string, dataDir: string): void {
+  const dirs = readPending(dataDir);
+  const key = dshSandboxKey(dir);
+  if (dirs.some((d) => dshSandboxKey(d) === key)) return;
+  writePending(dataDir, [...dirs, path.win32.resolve(dir)]);
+}
+
+/** 目录已撕干净：从待清单注销。 */
+export function unmarkDshSandboxDir(dir: string, dataDir: string): void {
+  const dirs = readPending(dataDir);
+  const key = dshSandboxKey(dir);
+  const left = dirs.filter((d) => dshSandboxKey(d) !== key);
+  if (left.length !== dirs.length) writePending(dataDir, left);
+}
+
+export interface DshSandboxSweepResult {
+  dir: string;
+  outcome: 'cleared' | 'none' | 'missing' | 'failed';
+  error?: string;
+}
+
+/**
+ * Daemon 启动时补清：逐个撕掉待清单里目录上的 DSH 沙箱标记，撕干净（或目录已不在）的注销，失败的留到下次启动。
+ * 逐个串行跑，不并发起一堆 PowerShell。
+ */
+export async function sweepDshSandboxMarks(dataDir: string, clear: (dir: string) => Promise<'cleared' | 'none'> = clearDshSandboxMarks): Promise<DshSandboxSweepResult[]> {
+  const results: DshSandboxSweepResult[] = [];
+  for (const dir of readPending(dataDir)) {
+    if (!fs.existsSync(dir)) {
+      unmarkDshSandboxDir(dir, dataDir);
+      results.push({ dir, outcome: 'missing' });
+      continue;
+    }
+    try {
+      results.push({ dir, outcome: await clear(dir) });
+      unmarkDshSandboxDir(dir, dataDir);
+    } catch (e) {
+      results.push({ dir, outcome: 'failed', error: (e as Error).message });
+    }
+  }
+  return results;
+}

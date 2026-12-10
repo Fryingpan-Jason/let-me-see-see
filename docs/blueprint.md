@@ -288,6 +288,10 @@
     // 撕掉 DSH Windows 沙箱留在 dir 上的显式标记（decisions 2026-12-10 最后一条）：
     // 只在见到 S-1-4-* 允许项时动手——先把完整性标签整个删掉（SetNamedSecurityInfo 写空标签表，子项自动重新继承；显式 Medium 会让目录里的 exe 在 UAC 关闭的机器上降成 Medium、托盘图标放不上去），再删 S-1-4-* 允许项与 Everyone 仅“删除子项”的拒绝项（这个顺序让中途失败下次还能认出来重试）；超时 5 分钟；
     // 经 %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -EncodedCommand（路径只以单引号字面量嵌入）
+  export function markDshSandboxDir(dir: string, dataDir: string): void     // 待清单 <数据目录>/dsh-sandbox-pending.json：起 dsh 进程前登记（同步写，键 dshSandboxKey = 规范化小写绝对路径）
+  export function unmarkDshSandboxDir(dir: string, dataDir: string): void   // 撕干净后注销；清单空了删文件
+  export function sweepDshSandboxMarks(dataDir: string): Promise<DshSandboxSweepResult[]>
+    // Daemon 启动时补清：串行对待清单每个目录调 clearDshSandboxMarks；cleared / none / 目录已不在 → 注销，失败 → 留到下次启动
     // （同样在 launchAttachTerminal 中若 wt.exe 为 Scoop shim，经 unwrapScoopShim 解析真身）
 
   export function resolveInstallLayout(entryJs?: string): InstallLayout
@@ -464,7 +468,7 @@
 - **允许导入**：`./adapter.js`、`../shared/*`、`../infra/job-object.js`、`../infra/win-process.js`、`node:fs`、`node:os`、`node:path`、`node:zlib`。
 - **关键约束（2026-12-10 实测，DSH 0.2.2-rc.5）**：
   - 启动：`resolveRealExe('dsh')` 给出 `DeepSeek Harness.exe`，参数 `['--expose-internals', <安装目录>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js, '--profile', 'acp', '--patch', <数据目录>/dsh-acp.patch.yml]`，子进程环境加 `ELECTRON_RUN_AS_NODE=1`（与官方 dsh.cmd 等价，但不经 .cmd）；首次运行官方会在 `~/.dsh/profiles/acp` 生成配置骨架（§0.6 允许）；
-  - 沙箱（decisions 2026-12-10 最后一条）：叠加文件由 `ensureDshPatchFile()` 在每次启动前写到 `resolveDataDir()` 下（内容不变就不重写），只含权限预设 `agenthub-workspace`（sandbox=workspace-write、approval=never）并设为默认，不改 `~/.dsh` 任何文件；同一工作目录（按 `dshCwd` 小写计）的 dsh 进程按引用计数，最后一个退出后调 `clearDshSandboxMarks(cwd)`（`win-process.ts`）撕掉 DSH 沙箱留在该目录上的标记；
+  - 沙箱（decisions 2026-12-10 最后一条）：叠加文件由 `ensureDshPatchFile()` 在每次启动前写到 `resolveDataDir()` 下（内容不变就不重写），只含权限预设 `agenthub-workspace`（sandbox=workspace-write、approval=never）并设为默认，不改 `~/.dsh` 任何文件；起进程前先 `markDshSandboxDir` 登记待清单；同一工作目录（按 `dshSandboxKey` 计）的 dsh 进程按引用计数，最后一个退出后调 `clearDshSandboxMarks(cwd)`（`win-process.ts`）撕掉 DSH 沙箱留在该目录上的标记，成功且期间没有新 dsh 进程进这个目录才注销待清单；没来得及撕的由 Daemon 下次启动补清；
   - 握手 `initialize`（v1）→ `session/new` / `session/resume`（`mcpServers: []`）；ACP 不支持 `session/load`；响应里的 `configOptions` 含 `model`（取值是 JSON 串 `["provider","model"]`，按 provider 分组）与 `reasoning_effort`（off / low / high / max）；
   - 模型：没指定时读 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `agent-default-model`（只读这一段配置，不碰凭证），与当前值不同才发 `session/set_config_option`；失败只记活动不中断；每次会话把看到的选项缓存起来供 `listModels`，没跑过时用内建清单；
   - 事件：`agent_message_chunk` 是每一步定稿的整段（不逐字），不同 `messageId` 之间补空行再推 `onTextDelta`，回合结论取最后一条消息；`agent_thought_chunk` → `onThinking`；`tool_call` / `tool_call_update` → `onActivity`（更新里没有标题，按 `toolCallId` 记住）；写文件类工具按 `rawInput.path` 记 `onFileTouched`；
@@ -705,7 +709,7 @@
 - 允许导入：`node:http`（仅类型）、`../core/task-manager.js`、`./http-types.js`（仅类型）、`./http-util.js`、`./request-guard.js`（仅类型）、`./panel-page.js`（仅类型）。
 
 ### 22. `src/daemon/main.ts`
-- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、拉托盘（`DesktopIntegration` 默认关闭，只有进程入口启用）、写 `daemon.log`、听关闭信号体面收尾。
+- **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态（含后台补清上次没撕的 DSH 沙箱标记：`sweepDshSandboxMarks`，结果写 `daemon.log`，不阻塞启动）、写 `runtime.json`、拉托盘（`DesktopIntegration` 默认关闭，只有进程入口启用）、写 `daemon.log`、听关闭信号体面收尾。
 - **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../infra/job-object.js`（连接守卫：`observeJobs` + `ProcessGroupGuard`）、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
 
 ### 23. `src/mcp/server.ts`
@@ -749,6 +753,12 @@
   - `ui`：调 `openUrlInBrowser` 直接打开 `http://127.0.0.1:<port>/`；
   - `attach <id>`：先调 `GET /api/tasks/:id/attach-spec`（遇 `409` 直接报错退出防双开）→ 连 `WS /ws/attach/:id` 并**等待服务端发送接受确认帧后**，才在 `spec.cwd` 下注入 `AGENTHUB_CHILD=1` 继承 stdio 启动真实 `.exe` 原生 CLI；**Daemon 停机导致 WS 重连失败时绝不干扰原生 CLI，等用户退出 CLI 后安静退出**；
   - `watch`：长轮询 `GET /api/events/wait`，收到事件打印 JSON 并 `exit 0`。
+  - `install-dsh` / `uninstall-dsh`（2026-12-10，实现在 `src/cli/install-dsh.ts`，允许导入 `node:child_process`、`node:fs/promises`、`node:path`、`node:os`）：
+    `renderDshPlugin` 把仓库 `dsh-plugin/` 复制到 `<数据目录>/dsh-plugin`，`.js` / `.mjs` 里的字符串占位符 `"__AGENTHUB_NODE_EXE__"`、`"__AGENTHUB_MCP_SERVER_JS__"`、`"__AGENTHUB_PANEL_URL__"`
+    整段换成 `JSON.stringify(本机值)`（端口取运行中的 Daemon，否则配置文件，否则 43900），留有不认识的占位符就报错；
+    `installDshPlugin` 在 `~/.dsh/profiles/desktop`（`DSH_HOME` 可覆盖）里用 DSH 安装包自带的 `resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs`（由 AgentHub 的 Node 运行）
+    执行 `pnpm add link:<插件目录> --store-dir=<store>`，再把 `agenthub-dsh` 加进 `package.json` 的 `dsh.profile.bundles`（DSH 只加载清单里的 bundle）；store 沿用 `node_modules/.modules.yaml` 记的那个（换 store pnpm 会拒绝），没有才用 profile 里的 `.pnpm-store`；
+    任何一步失败把 `package.json` / `pnpm-lock.yaml` 恢复原样；没有 profile（没开过 DSH）直接报错。`uninstallDshPlugin` 先取消 bundle 登记再 `pnpm remove`，并删掉 pnpm 留下的 `node_modules/agenthub-dsh` 链接（只删链接）；CLI 再删生成目录。
 
 ### 25. `web/`（4 个极简文件 + `tsconfig.web.json` 零打包编译）
 - `web/index.html`、`web/styles.css`、`web/api.ts`、`web/app.ts`：由 `tsc -p tsconfig.web.json` 直接编成 `dist/web/*.js` 浏览器原生 ES Module，Daemon 直接静态托管；界面展示纯数字 `id` 为 `#${task.id}`。

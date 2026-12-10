@@ -1,0 +1,29 @@
+{
+  "name": "agenthub-dsh",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DeepSeek Harness desktop plugin: AgentHub panel tab in the right sidebar plus the local AgentHub MCP delegation server.",
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh/",
+    "docs/",
+    "locale/",
+    "icon.svg"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml",
+      "platforms": [
+        "win32"
+      ],
+      "listedByDefault": true
+    }
+  }
+}
