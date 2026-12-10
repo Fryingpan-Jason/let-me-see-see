@@ -104,3 +104,34 @@ test('listTasks：按最近活动倒序、同刻按编号倒序、owner 过滤�
   assert.deepEqual(seen, ['4', '3', '2', '1', '5']);
   assert.throws(() => store.listTasks({ limit: 2, before: 'garbage' }), RegistryError);
 });
+
+test('连续 upsert 合并写盘：每个 await 返回时磁盘都已包含该次改动，且写盘次数少于保存次数', async (t) => {
+  const { store, file } = await freshStore(t);
+  const spy = store as unknown as { serialize: () => string };
+  const orig = spy.serialize.bind(store);
+  let serializeCalls = 0;
+  spy.serialize = () => {
+    serializeCalls += 1;
+    return orig();
+  };
+  await Promise.all(
+    Array.from({ length: 20 }, async (_, i) => {
+      const id = String(i + 1);
+      await store.upsertTask(task(id, `2026-12-09T00:00:${String(i).padStart(2, '0')}.000Z`));
+      const onDisk = JSON.parse(await fs.readFile(file, 'utf8')) as { tasks: Record<string, unknown> };
+      assert.ok(onDisk.tasks[id], `await 返回时 #${id} 应已落盘`);
+    }),
+  );
+  assert.ok(serializeCalls < 20, `应合并写盘，实际序列化 ${serializeCalls} 次`);
+});
+
+test('listAllTasks 返回全部副本并按活动时间倒序；findTaskIds 只读筛选', async (t) => {
+  const { store } = await freshStore(t);
+  for (let i = 1; i <= 450; i++) await store.upsertTask(task(String(i), `2026-12-09T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`));
+  const all = store.listAllTasks();
+  assert.equal(all.length, 450);
+  assert.equal(all[0]!.id, '450');
+  all[0]!.name = 'mutated';
+  assert.notEqual(store.getTask('450')!.name, 'mutated');
+  assert.deepEqual(store.findTaskIds((x) => Number(x.id) > 448).sort(), ['449', '450']);
+});

@@ -1334,9 +1334,7 @@ export class TaskManager {
 
   private activeIn(cwd: string): string[] {
     const key = normalizeWinPath(cwd);
-    return this.allTasks()
-      .filter((t) => normalizeWinPath(t.cwd) === key && (t.state === 'working' || t.state === 'starting'))
-      .map((t) => t.id);
+    return this.deps.registry.findTaskIds((t) => (t.state === 'working' || t.state === 'starting') && normalizeWinPath(t.cwd) === key);
   }
 
   /** 网页 [继续放行]：paused_round_limit → idle，轮数清零，发 resumed_by_user。 */
@@ -1852,14 +1850,7 @@ export class TaskManager {
   }
 
   private allTasks(): TaskRecord[] {
-    const out: TaskRecord[] = [];
-    let before: string | undefined;
-    for (;;) {
-      const page = this.deps.registry.listTasks(before === undefined ? { limit: 200 } : { limit: 200, before });
-      out.push(...page.tasks);
-      if (page.nextBefore === null) return out;
-      before = page.nextBefore;
-    }
+    return this.deps.registry.listAllTasks();
   }
 
   private iso(): string {

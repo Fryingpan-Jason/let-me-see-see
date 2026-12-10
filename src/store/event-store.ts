@@ -118,22 +118,20 @@ export class EventStore {
       const ev: HubEvent = { ...input, seq, timestamp: new Date(this.now()).toISOString() };
       await appendLineUnqueued(this.opts.eventsPath, JSON.stringify(ev));
 
-      let events = [...this.events, ev];
-      let minRetainedSeq = this.minRetainedSeq;
-      const kept = this.computeRetained(events);
+      const kept = this.computeRetained(ev);
       if (kept !== null) {
         const newMin = kept[0]?.seq ?? seq + 1;
         const meta: EventsMeta = { highWaterSeq: seq, minRetainedSeq: newMin };
         await writeFileAtomicUnqueued(this.opts.metaPath, JSON.stringify(meta) + '\n'); // 先写 meta
         await writeFileAtomicUnqueued(this.opts.eventsPath, toJsonl(kept)); // 再重写 jsonl
-        events = kept;
-        minRetainedSeq = newMin;
+        this.events = kept;
+        this.minRetainedSeq = newMin;
+      } else {
+        this.events.push(ev); // 常规路径原地追加，不复制整个数组
       }
 
       // 落盘全部完成后才更新内存并唤醒
-      this.events = events;
       this.globalSeq = seq;
-      this.minRetainedSeq = minRetainedSeq;
       for (const wake of [...this.waiters]) wake();
       return ev;
     });
@@ -155,8 +153,8 @@ export class EventStore {
     const taskIds = params.taskIds ? new Set(params.taskIds) : null;
     const matched: HubEvent[] = [];
     let hasMore = false;
-    for (const ev of this.events) {
-      if (ev.seq <= afterSeq) continue;
+    for (let i = firstIndexAfter(this.events, afterSeq); i < this.events.length; i++) {
+      const ev = this.events[i]!;
       if (params.ownerToken !== undefined && ev.ownerToken !== params.ownerToken) continue;
       if (taskIds !== null && !taskIds.has(ev.taskId)) continue;
       if (params.excludeActor !== undefined && ev.actor === params.excludeActor) continue;
@@ -206,19 +204,31 @@ export class EventStore {
 
   /**
    * 超过上限才裁剪，并留出余量（滞回），避免达到上限后每追加一条就重写整个文件。
-   * 返回 null 表示本次不裁剪。
+   * 判断的是“现有事件 + 新事件 next”；返回 null 表示本次不裁剪（调用方原地追加），否则返回裁剪后的新数组。
    */
-  private computeRetained(events: HubEvent[]): HubEvent[] | null {
+  private computeRetained(next: HubEvent): HubEvent[] | null {
     const { maxTotal, days } = this.opts.retention();
     const slack = Math.max(50, Math.floor(maxTotal * 0.1));
     const cutoff = this.now() - days * DAY_MS;
-    const oldest = events[0];
-    const tooMany = events.length > maxTotal + slack;
-    const tooOld = oldest !== undefined && Date.parse(oldest.timestamp) < cutoff;
+    const oldest = this.events[0] ?? next;
+    const tooMany = this.events.length + 1 > maxTotal + slack;
+    const tooOld = Date.parse(oldest.timestamp) < cutoff;
     if (!tooMany && !tooOld) return null;
-    const fresh = events.filter((e) => Date.parse(e.timestamp) >= cutoff);
+    const fresh = [...this.events, next].filter((e) => Date.parse(e.timestamp) >= cutoff);
     return fresh.slice(Math.max(0, fresh.length - maxTotal));
   }
+}
+
+/** events 按 seq 严格递增：二分找第一条 seq > afterSeq 的下标。 */
+function firstIndexAfter(events: HubEvent[], afterSeq: number): number {
+  let lo = 0;
+  let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (events[mid]!.seq <= afterSeq) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function sanitizeMeta(raw: unknown): EventsMeta {

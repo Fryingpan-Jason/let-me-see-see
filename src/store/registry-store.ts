@@ -38,6 +38,8 @@ export class RegistryStore {
   private nextTaskNum = 1;
   private tasks = new Map<string, TaskRecord>();
   private loaded = false;
+  /** 已排队但尚未开始执行的那次写盘。 */
+  private queuedWrite: Promise<void> | null = null;
 
   constructor(private readonly filePath: string) {}
 
@@ -96,20 +98,48 @@ export class RegistryStore {
     };
   }
 
+  /** 全部任务（副本），按 lastActivityAt 倒序；内部遍历用，免去逐页重复排序。 */
+  public listAllTasks(): TaskRecord[] {
+    this.assertLoaded();
+    return [...this.tasks.values()].sort(compareByActivityDesc).map((t) => structuredClone(t));
+  }
+
+  /** 只读筛选任务编号（不复制卡片）；谓词不得修改传入的卡片。 */
+  public findTaskIds(pred: (task: Readonly<TaskRecord>) => boolean): string[] {
+    this.assertLoaded();
+    const out: string[] = [];
+    for (const t of this.tasks.values()) if (pred(t)) out.push(t.id);
+    return out;
+  }
+
   /** 新增或整条替换一张任务卡片，并落盘。 */
   public async upsertTask(task: TaskRecord): Promise<void> {
     this.assertLoaded();
     if (!isNumericId(task.id)) throw new RegistryError(`任务 id 必须是纯数字字符串：${JSON.stringify(task.id)}`);
     this.tasks.set(task.id, structuredClone(task));
     this.nextTaskNum = Math.max(this.nextTaskNum, Number(task.id) + 1);
-    await enqueueFileOp(fileQueueKey(this.filePath), () => writeFileAtomicUnqueued(this.filePath, this.serialize()));
+    await this.persist();
   }
 
   /** 移除一张卡片并落盘；编号不回收（nextTaskNum 照常持久化）。 */
   public async removeTask(id: string): Promise<void> {
     this.assertLoaded();
     if (!this.tasks.delete(id)) return;
-    await enqueueFileOp(fileQueueKey(this.filePath), () => writeFileAtomicUnqueued(this.filePath, this.serialize()));
+    await this.persist();
+  }
+
+  /**
+   * 合并写盘：队列里已有一次“还没开始”的写入时直接搭车——它开始时才序列化，必然包含本次改动。
+   * 返回的 Promise 在包含本次改动的那次写入完成后才 resolve，持久化语义不变，只是连续保存不再逐次 fsync。
+   */
+  private persist(): Promise<void> {
+    if (this.queuedWrite) return this.queuedWrite;
+    const write = enqueueFileOp(fileQueueKey(this.filePath), () => {
+      this.queuedWrite = null; // 从这一刻起的改动要排下一次写
+      return writeFileAtomicUnqueued(this.filePath, this.serialize());
+    });
+    this.queuedWrite = write;
+    return write;
   }
 
   private serialize(): string {

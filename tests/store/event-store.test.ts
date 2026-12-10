@@ -203,3 +203,15 @@ test('压测：并发 300 次追加 + 反复裁剪，编号连续唯一、零自
   assert.deepEqual(disk, Array.from({ length: disk.length }, (_, i) => disk[0]! + i), '磁盘上的事件连续');
   assert.equal((await c.reopen()).getLatestSeq(), 300);
 });
+
+test('query：二分定位游标后过滤结果与逐条扫描一致', async (t) => {
+  const { store } = await setup(t);
+  for (let i = 0; i < 120; i++) await store.append(ev(String((i % 3) + 1)));
+  for (const afterSeq of [0, 1, 59, 60, 119, 120]) {
+    const r = store.query({ afterSeq, taskIds: ['2'], limit: 1000 });
+    assert.equal(r.status, 'ok');
+    if (r.status !== 'ok') continue;
+    const expected = Array.from({ length: 120 }, (_, i) => i + 1).filter((s) => s > afterSeq && (s - 1) % 3 === 1);
+    assert.deepEqual(r.events.map((e) => e.seq), expected);
+  }
+});
