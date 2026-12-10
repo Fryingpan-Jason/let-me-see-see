@@ -327,11 +327,13 @@
 - **核心方法**：`load()`、`get()`、`patch(partial)`。
 
 ### 11. `src/store/registry-store.ts`
+- 2026-12-09 性能：连续保存合并写盘（已排队未开始的写入直接搭车，await 返回时必已落盘）；`listAllTasks()` / `findTaskIds()` 供核心层内部遍历，免逐页重复排序。
 - **大白话**：管理 `registry.json`（所有任务卡片档案），按最近活动时间倒序分页。
 - **允许导入**：`../shared/types.js`、`../infra/atomic-fs.js`。
 - **核心方法**：`load()`、`allocateNumericId(): string`（`"1"`, `"2"`, ...）、`getTask(id)`、`listTasks({ ownerToken?, limit, before? })`、`upsertTask(task)`。
 
 ### 12. `src/store/event-store.ts`
+- 2026-12-09 性能：常规追加原地 push、只在裁剪时建新数组；`query` 按 seq 二分定位起点。
 - **大白话**：给所有事件编全局递增号，先确保安全落盘再叫醒等结果的主控；按全局规则定期裁剪旧事件。
 - **允许导入**：`../shared/types.js`、`../infra/atomic-fs.js`。
 - **方法签名与伪代码**：
@@ -494,9 +496,11 @@
 - **核心方法**：`newTurn`、`appendStep`、`appendStream`、`closeTurn`、`turnEventFields`、`rebuildTimeline`、`sliceHumanTurns`、`fitHandbackBudget`。
 
 ### 20. `src/core/task-manager.ts`
-- **大白话**：大管家——把任务卡片、状态机、定时器和三家适配器串在一起；坚持“锁内不干等、旧代际回调和旧定时器直接扔、唯一触发点弹终端”。
-- **允许导入**：`../shared/*`、`../infra/security.js`、`../infra/win-process.js`、`../store/*`、`../adapters/adapter.js`、`../adapters/index.js`、`./state-machine.js`、`./conflict-tracker.js`、`./panel-timeline.js`（**绝不导入 `ws`！**）。
-- **关键结构与非阻塞锁伪代码**：
+- **大白话**：大管家的门面与组装根——唯一对外入口，组装下面 8 个协作模块（20a–20h）并逐个转发公开方法；坚持“锁内不干等、旧代际回调和旧定时器直接扔、唯一触发点弹终端”（细节落在各子模块）。2026-12-09 由单文件约 1960 行拆分而来，对外 API 不变。
+- **允许导入**：`../shared/types.js`、`../store/*`（仅类型）、`../infra/win-process.js`、`../adapters/adapter.js`（仅类型）、`../adapters/index.js`、`./conflict-tracker.js`、`./task-input.js`、`./task-context.js`、`./task-turns.js`、`./task-native.js`、`./task-handoff.js`、`./task-process.js`、`./task-panel.js`、`./task-orchestrator.js`（**绝不导入 `ws`！**）。
+- **依赖方向**：task-manager → task-orchestrator / task-panel → task-process → task-handoff → task-native / task-turns → task-context → task-input；协作模块绝不反向导入 task-manager，无循环。
+- **核心方法**：构造时解析默认依赖（`getAdapter`、`ConflictTracker`、`launchAttachTerminal`、`now`、`log`）并组装 `TaskContext` 与各协作者；`setUiBroadcast` / `setDisconnectAttachConn`（L5 注入）、`drain(taskId)`、`clearAllTimers()`；其余公开方法签名不变、原样转发。再导出 `TaskError`、`TaskErrorCode`、`SpawnInput`、`SpawnResult`、`ReplyResult`、`UnsyncedHumanChat`、`HandbackResult`、`PanelTaskDetail`、`StopReport`、`CurrentModel`、`ModelOptions`、`MAX_HUMAN_TEXT_CHARS`、`NO_NEW_TURN_NOTE`；`TaskManagerDeps` 定义在此。
+- **关键结构与非阻塞锁伪代码**（阶段 3 原稿，语义不变；方法现分布在 20b–20h）：
   ```ts
   interface TaskRuntime {
     generation: number;             // 每次 startSession 递增
@@ -579,32 +583,139 @@
   - [ ] `handing_off` 期间丢弃任何自然结束的 `onTurnCompleted`。
   - [ ] 阶段 4 实现 `getAttachSpec(taskId)`（校验 `canAcceptAttach`，不满足抛 409）。
 
+
+### 20a. `src/core/task-input.ts`
+- **大白话**：任务操作的错误类型与入参校验，纯函数、无状态。
+- **允许导入**：`../shared/types.js`、`../shared/paths.js`。
+- **核心方法**：`TaskError` / `TaskErrorCode`、`parseTaskId`、`parseHarness`、`parseCwd`、`parseNonEmpty`、`parseEffort`、`parseOwnerToken`、`newOwnerToken`（全局 Web Crypto，格式 `own_<32hex>`）、`MAX_NAME_CHARS`、`MAX_OWNER_TOKEN_CHARS`。
+
+### 20b. `src/core/task-context.ts`
+- **大白话**：各协作模块共享的唯一上下文——运行态、单任务锁、守卫定时器、进程退役、看门狗与空闲回收、卡片读写；三条铁律在这里落地。
+- **允许导入**：`../shared/types.js`、`../shared/paths.js`、`../store/*`（仅类型）、`../adapters/adapter.js`（仅类型）、`./state-machine.js`、`./conflict-tracker.js`（仅类型）、`./task-input.js`。
+- **关键结构**：`TaskRuntime`（generation / handoffEpoch / handle / attachConnId / inRestartReconnectWindow / terminalLaunched / lastReplyBeforeTakeover / lastFullReply / pendingTouched / timeline / turn / finishingTurn / 四个定时器）、`CoreDeps`；`TaskContext` 持有 runtimes、taskLocks、retiring、closingProcs（单写者：换写入方前先等旧进程退净）、nativeOps、deleting、uiBroadcast、disconnectAttachConn。
+- **核心方法**：`withTaskLock`（铁律 ①②）、`scheduleGuardedTimer`（铁律 ③：捕获 {generation, handoffEpoch}，进锁后不一致直接丢弃）、`runtime`、`loadTask`（每次进锁后重新读取卡片）、`apply`、`save`、`emit`、`flushTouched`、`retireHandle`（代际 +1，锁外关闭、超时强杀）、`armWatchdog`、`armIdleRecycle`、`clearAllTimers`、`taskEvents`、`activeIn`、`profileDir`；纯函数 `isPanelTurn`、`transitionCtx`、`clearTakeover`、常量 `SUMMARY_CHARS`。
+
+### 20c. `src/core/task-turns.ts`
+- **大白话**：回合与时间线——开 / 收回合、人类回合收尾、分层交还包、回合后锁外扫工作区差量并刷新冲突标记。
+- **允许导入**：`../shared/types.js`、`../shared/protocol-utils.js`、`./panel-timeline.js`、`./task-context.js`。
+- **核心方法**：`timeline`、`beginTurn`、`endTurn`、`interruptedTurnFields`、`buildHandback`、`unsyncedChat`、`scanPanelTurn`、`stopHumanTurn`、`endHumanTurn`、`finishHumanTurn`（锁外抓差量再进锁）、`afterTurnScan`。
+
+### 20d. `src/core/task-native.ts`
+- **大白话**：原生会话运维——归档 / 取消归档 / 永久删除、续聊前自动取消原生归档、手动回收空闲进程、查询与切换模型；原生 I/O 一律锁外。
+- **允许导入**：`../shared/types.js`、`../shared/model-catalog.js`、`../adapters/adapter.js`（仅类型）、`./task-input.js`、`./task-context.js`。
+- **核心方法**：`archiveTask`、`deleteTask`、`needsUnarchive`、`ensureNativeUnarchived`、`recycleIdleProcess`、`modelOptions`、`setModel`；类型 `CurrentModel`、`ModelOptions`。
+
+### 20e. `src/core/task-handoff.ts`
+- **大白话**：原生终端接手（S6）——handoff / 彻底接管、attach 准入与长连接、终端拉起与连接等待定时器；有后台进程时绝不直接拉起终端。
+- **允许导入**：`../shared/types.js`、`./task-input.js`、`./task-context.js`、`./task-turns.js`、`./task-native.js`。
+- **核心方法**：`handoff`、`canAcceptAttach`、`getAttachSpec`（不可准入抛 409）、`onAttachConnected`、`onAttachDisconnected`、`launchTerminalOnce`（幂等、带 handoffEpoch）、`armAttachReconnectTimeout`；内部 `armAttachWait`、`attachAcceptable`。
+
+### 20f. `src/core/task-process.ts`
+- **大白话**：后台进程生命周期——启动 / resume 进程、适配器回调全部进锁 + 代际校验、Daemon 重启恢复、agenthub stop。
+- **允许导入**：`../shared/types.js`、`../shared/protocol-utils.js`、`../shared/model-catalog.js`、`../adapters/adapter.js`（仅类型）、`./state-machine.js`、`./panel-timeline.js`、`./task-context.js`、`./task-turns.js`、`./task-handoff.js`。
+- **核心方法**：`startProcess`、`callbacksFor`（`onSessionReady` / `onRuntimeInfo` / `onThinking` / `onTextDelta` / `onActivity` / `onFileTouched` / `onTurnCompleted` / `onQuotaExhausted` / `onProcessExited`；handing_off 期间丢弃自然结束的回合；`onProcessExited` 当代是弹终端的唯一拉起点）、`recoverAfterRestart`、`gracefulStopAll`；类型 `StopReport`。
+
+### 20g. `src/core/task-panel.ts`
+- **大白话**：面板接手与单聊（方案 A，严格单写者）——停下来让我聊、人类回合、交还给主控、面板详情。
+- **允许导入**：`../shared/types.js`、`../shared/protocol-utils.js`、`../adapters/adapter.js`、`./state-machine.js`、`./panel-timeline.js`、`./task-input.js`、`./task-context.js`、`./task-turns.js`、`./task-native.js`、`./task-process.js`。
+- **核心方法**：`panelTakeover`、`sendHumanTurn`（仅 idle 或面板接手态；等旧进程退净；不计轮数）、`handback`（纯面板按事件切片，动用过终端走官方读回；回锁后按 handoffEpoch 校验）、`getPanelTaskDetail`（不含 `ownerToken`）；常量 `MAX_HUMAN_TEXT_CHARS`、`NO_NEW_TURN_NOTE`；类型 `HandbackResult`、`PanelTaskDetail`。
+
+### 20h. `src/core/task-orchestrator.ts`
+- **大白话**：主控回合（S4 / S5）与网页按钮——spawn / reply（含空闲回收后的自动 resume、带回未同步私聊）/ cancel / abort / claim / transcript、继续放行 / 重试。
+- **允许导入**：`../shared/types.js`、`../shared/paths.js`、`../shared/protocol-utils.js`、`../infra/security.js`、`../adapters/adapter.js`（仅类型）、`./panel-timeline.js`、`./task-input.js`、`./task-context.js`、`./task-turns.js`、`./task-native.js`、`./task-process.js`。
+- **核心方法**：`spawn`、`reply`、`cancel`、`abort`、`claim`、`transcript`、`taskCwd`、`resumeRoundLimit`、`retryQuota`；类型 `SpawnInput`、`SpawnResult`、`ReplyResult`。
+
 ---
 
 ## Layer 5 · 接口、Daemon、MCP、CLI 与极薄状态页（绝不导入 `adapters/`）
 
 ### 21. `src/daemon/http-server.ts`
-- **大白话**：只听 `127.0.0.1` 的本地门面，负责鉴权、静态网页、开机自启开关、REST API 和两路 WebSocket（管住全部 `WebSocket` 对象不泄漏给核心层）。
-- **允许导入**：`node:http`、`node:fs`、`node:path`、`node:crypto`、`ws`、`../shared/*`、`../infra/security.js`、`../store/*`、`../core/task-manager.js`。
-- **关键细节（含 S5 约定）**：
-  - 可选注入 `childGuard.isChildConnection(remotePort)`：HTTP 与 WS 升级先查来源，子代理进程组 `403`、无法核实 `503`；
-  - 面板路由 `panel-takeover` / `human-turn` / `panel-detail` / `archive` 只认 Bearer；`wait` 过滤 `actor=human` 事件；
-  - 对 `registry-store` **严格只读**（仅服务 `GET /api/tasks` 分页查询），任何任务状态变更一律经由 `TaskManager`；
-  - 对外 JSON 统一 `snake_case`，任务视图（`taskView`）与事件视图（`eventView`）均**不回传 `owner_token`**（网页免登录可读）；错误码映射为 `not_found -> 404`、`owner_mismatch -> 403`、`invalid_state -> 409`、`invalid_input -> 400`；
-  - 静态网页仅放行 5 个白名单路径（`/`、`/index.html`、`/styles.css`、`/app.js`、`/api.js`），响应带 `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 CSP；免登录；
-  - `PATCH /api/config` 串行执行；`launchAtLogin` 经注入的 `setLaunchAtLogin` 生效，失败退回原值并返回 500；
-  - `POST /api/daemon/stop` 先执行 `gracefulStopAll` 返回统计，响应发完后再关闭 HTTP 服务、清 `runtime.json`、落盘日志并退出；
-  - 维护 `attachWsMap = new Map<string, WebSocket>()`，WS 握手先调 `taskManager.canAcceptAttach(id)`（不通过直接 `409 Conflict` 拒绝），连接接受后发确认帧并通知 `onAttachConnected(id, connId)`，断连通知 `onAttachDisconnected(id, connId)`；
-  - Bearer 路由只检 `Host` + `Bearer`（不要求 `Origin`）；浏览器路由对非 GET/HEAD 与 WS 握手强检 `Origin`，GET 仅在带 `Origin` 时校验。
+- **大白话**：只听 `127.0.0.1` 的本地门面（组合根）——把鉴权、面板网页、REST API、两路 WebSocket 接成一个 `http.Server`；全部 `WebSocket` 对象留在 21h，不泄漏给核心层。2026-12-09 由单文件约 1170 行拆为 21a–21j，路由、状态码、响应头、CSP 与 JSON 形状不变。
+- **允许导入**：`node:http`、`./http-types.js`、`./http-util.js`、`./http-views.js`、`./request-guard.js`、`./ws-hub.js`、`./panel-windows.js`、`./panel-actions.js`、`./panel-page.js`、`./api-routes.js`、`./router.js`。
+- **主要函数**：`createHttpServer(deps)`；原样再导出 `statusUrl`、`HttpServerDeps`、`AgentHubHttpServer`、`CHILD_FORBIDDEN_MESSAGE`、`WS_CLOSE_DAEMON_STOPPING`、`taskView`、`eventView`、`handbackView`、`uiView`。
+- **约束**：
+  - 每个请求先校验 Host 白名单；注入了 `childGuard` 时 HTTP 与 WS 升级先查来源，子代理进程组 `403`、无法核实 `503`；
+  - Bearer 路由只检 Host + Bearer；浏览器路由免登录，对非 GET/HEAD 与 WS 强检同源 Origin，GET 带了 Origin 也检；绝不返回 CORS 放行头；接手类控制接口（handoff / handback / resume-limit / retry / abort）与 `POST /api/panel/call` 两种凭证任一即可；
+  - 对 `registry-store` 严格只读，任务状态变更一律经由 `TaskManager`；对外 JSON 一律 `snake_case`，任务与事件视图不含 `owner_token`；错误码映射 `not_found→404`、`owner_mismatch→403`、`invalid_state→409`、`invalid_input→400`；
+  - `PATCH /api/config` 串行执行，`launchAtLogin` 失败退回原值并返回 500；`POST /api/daemon/stop` 先 `gracefulStopAll` 回统计，响应发完再关服务；
+  - attach WS 握手先调 `canAcceptAttach(id)`（不通过 `409`），接受后发确认帧并通知 `onAttachConnected`，断连通知 `onAttachDisconnected`。
+
+#### 21a. `src/daemon/http-types.ts`
+- 用途：HTTP 门面的公共类型与地址工具，不含运行时状态。主要内容：`HttpServerDeps`、`AgentHubHttpServer`、`statusUrl(port)`。
+- 允许导入：`node:http`（仅类型）、`../infra/security.js`（仅类型）、`../store/*`（仅类型）、`../core/task-manager.js`（仅类型）。
+
+#### 21b. `src/daemon/http-util.ts`
+- 用途：无状态 HTTP 工具与错误映射。主要函数：`HttpError`、`toHttpError`、`readJsonBody`（1 MiB 上限）、`str` / `optBool` / `optStr` / `intParam` / `numParam`、`SECURITY_HEADERS`、`sendJson` / `sendHtml` / `page`；路由类型 `Route` / `RequestCtx` / `Auth` / `Body`。
+- 允许导入：`node:http`（仅类型）、`../shared/paths.js`、`../store/config-store.js`、`../store/registry-store.js`、`../core/task-manager.js`。
+
+#### 21c. `src/daemon/http-views.ts`
+- 用途：对外 snake_case 视图，统一脱敏（绝不带 owner_token）。主要函数：`taskView`、`eventView`、`handbackView`、`turnView`、`currentModelView`、`uiView`。
+- 允许导入：`../shared/types.js`、`../shared/model-catalog.js`、`../infra/security.js`、`../core/task-manager.js`（仅类型）。
+
+#### 21d. `src/daemon/request-guard.ts`
+- 用途：请求准入，子代理进程组拦截与三种路由鉴权。主要函数：`createRequestGuard(deps)` 返回 `rejectChild(req)` 与 `authorized(req, method, auth)`；常量 `CHILD_FORBIDDEN_MESSAGE`。
+- 允许导入：`node:http`（仅类型）、`./http-util.js`（仅类型）、`./http-types.js`（仅类型）。
+
+#### 21e. `src/daemon/panel-windows.ts`
+- 用途：面板小窗的存活追踪与开窗节流，只管是否弹窗，不碰任务状态。主要函数：`createPanelWindows(deps, uiClientCount)` 返回 `hostKey`、`markPanelSeen`、`touchPanelActivity`、`pendingSelect`、`openPanelWindow`（reused / opened / throttled / unavailable）、`maybeAutoOpenUi`。
+- 允许导入：`./http-types.js`。
+
+#### 21f. `src/daemon/panel-actions.ts`
+- 用途：REST 路由与 `POST /api/panel/call` 共用的面板动作。主要函数：`createPanelActions(deps, windows)` 返回 `ops`、`panelSnapshot`、`panelCalls`（app_* 分发表）、`patchConfig`。
+- 允许导入：`../shared/paths.js`、`../shared/panel-snapshot.js`、`../core/task-manager.js`（仅类型）、`./http-types.js`、`./http-util.js`、`./http-views.js`、`./panel-windows.js`。
+
+#### 21g. `src/daemon/panel-page.ts`
+- 用途：面板网页入口。`GET|HEAD /` 与 `/panel`（内联首屏快照，CSP 按脚本哈希放行）；`GET /open-panel`（仅顶层导航，带节流）。主要函数：`createPanelPages(deps, windows, panelSnapshot)` 返回 `servePanelPage`、`serveOpenPanel`。
+- 允许导入：`node:http`（仅类型）、`node:fs`、`node:path`、`node:crypto`、`../shared/paths.js`、`./http-types.js`、`./http-util.js`、`./panel-windows.js`、`./panel-actions.js`。
+
+#### 21h. `src/daemon/ws-hub.ts`
+- 用途：WebSocket 中枢，`/ws/ui`（强检 Origin）与 `/ws/attach/:id`（Bearer）；心跳；停机关闭码 1001。主要函数：`createWsHub(deps, requests)` 返回 `uiClientCount`、`onUpgrade`、`closeWebSockets`；常量 `WS_CLOSE_DAEMON_STOPPING`。
+- 允许导入：`node:http`（仅类型）、`node:crypto`、`ws`、`./http-types.js`、`./http-views.js`、`./request-guard.js`（仅类型）。
+
+#### 21i. `src/daemon/api-routes.ts`
+- 用途：REST 路由表（主控接口、面板接口、配置接口），每条路由的鉴权类别在此定死。主要函数：`createApiRoutes(deps, actions, windows)` 返回 `Route[]`。
+- 允许导入：`../shared/paths.js`、`./http-types.js`、`./http-util.js`、`./http-views.js`、`./panel-actions.js`（仅类型）、`./panel-windows.js`（仅类型）。
+
+#### 21j. `src/daemon/router.ts`
+- 用途：请求分发。依次做子代理拦截、Host 白名单、`/api/` 路由匹配（404 / 405 / 401 / 403）、错误映射、面板网页入口。主要函数：`createRequestHandler(deps, routes, requests, pages)`。
+- 允许导入：`node:http`（仅类型）、`../core/task-manager.js`、`./http-types.js`（仅类型）、`./http-util.js`、`./request-guard.js`（仅类型）、`./panel-page.js`（仅类型）。
 
 ### 22. `src/daemon/main.ts`
 - **大白话**：Daemon 启动开关——装好所有组件、恢复断电前状态、写 `runtime.json`、拉托盘（`DesktopIntegration` 默认关闭，只有进程入口启用）、写 `daemon.log`、听关闭信号体面收尾。
 - **允许导入**：`../shared/paths.js`、`../infra/atomic-fs.js`（S5 新增：后台进程 stdio 指向 NUL，须自写 `daemon.log`）、`../infra/runtime-file.js`、`../infra/security.js`、`../infra/win-process.js`、`../infra/job-object.js`（连接守卫：`observeJobs` + `ProcessGroupGuard`）、`../store/*`、`../core/task-manager.js`、`./http-server.js`。
 
 ### 23. `src/mcp/server.ts`
-- **大白话**：插在三大主控上的 7 工具插座（宿主支持界面时再加面板工具）——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。
-- **允许导入**：`node:fs/promises`（只读 `dist/mcp-app/*.html`）、`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`../shared/paths.js`、`../infra/runtime-file.js`、`../infra/security.js`（**绝不导入 `registry-store` 或 `adapters`！**）。
-- **关键细节**：完整写入 `design.md` §7.1 的 7 个工具面向模型描述文案；入参 `task_id` 经 `normalizeTaskId` 同时兼容 `"#1"` 与 `"1"`。界面工具与资源在连接前全部注册并禁用，`oninitialized` 按客户端能力打开（design §6.4）。
+- **大白话**：插在三大主控上的 7 工具插座（组合根，宿主支持界面时再加面板工具）——检测到自己是子代理就闭嘴返空，Daemon 没开就直说“请跑 `agenthub start`”。2026-12-09 由单文件约 860 行拆为 23a–23g，工具名、描述、schema 与服务说明逐字不变。
+- **允许导入**：`@modelcontextprotocol/sdk`、`../shared/panel-snapshot.js`（仅再导出 `formatHostName`）、`./descriptions.js`、`./host-detect.js`、`./scopes.js`、`./tools.js`、`./apps.js`、`./tool-util.js`（仅类型）（**绝不导入 `registry-store` 或 `adapters`！**）。
+- **主要函数**：`buildAgentHubServer()`（装配标准工具与面板界面，`oninitialized` 里按客户端能力打开 UI 工具和资源，design §6.4）、`buildChildModeServer()`（`AGENTHUB_CHILD=1`：空工具列表，拒绝一切调用）；原样再导出 `SERVER_NAME`、`SERVER_VERSION`、全部文案常量、`detectMasterHost`、`detectUiSupport`、`formatHostName`、`UI_EXTENSION`、`AGY_UI_EXTENSION`、`APP_MIME`、`CARD_URI`、`PANEL_URI`。
+- **约束**：Daemon 没开时所有工具返回「AgentHub 未运行」提示，绝不暗中拉起；每次调用现读 `runtime.json`；工具描述逐字取自 design.md §7.1；入参 `task_id` 同时兼容 `"#1"` 与 `"1"`；客户端未声明 MCP Apps 能力时只有 7 个纯文本工具。
+
+#### 23a. `src/mcp/descriptions.ts`
+- 用途：对外文案常量：`SERVER_INSTRUCTIONS`、`TOOL_DESCRIPTIONS`、`APP_TOOL_DESCRIPTIONS`、`NOT_RUNNING_MESSAGE`、`CHILD_REFUSED_MESSAGE`、`SCOPE_EXPIRED_MESSAGE`。允许导入：无。
+
+#### 23b. `src/mcp/daemon-client.ts`
+- 用途：Daemon 本地 HTTP 客户端，经 `runtime.json` 找端口和主令牌，支持取消和超时。主要函数：`callDaemon`、`DaemonNotRunning`、`query`、`panelPageUrl`、`daemonOrigin`、`FETCH_TIMEOUT_GRACE_MS`。
+- 允许导入：`../infra/runtime-file.js`。
+
+#### 23c. `src/mcp/tool-util.ts`
+- 用途：工具调用的公共外壳：`run`（未运行转提示）、`appRun` / `appResult`（剔除 owner_token）、`idOf`、`clip`、`taskIdSchema`、类型 `ToolResult` / `Json`。
+- 允许导入：`zod`、`../shared/paths.js`、`./daemon-client.js`、`./descriptions.js`。
+
+#### 23d. `src/mcp/host-detect.ts`
+- 用途：主控宿主识别：`detectMasterHost`、`detectUiSupport`、`codexThreadId`、`agySidecarInstalled`；类型 `PanelMode`；常量 `UI_EXTENSION`、`AGY_UI_EXTENSION`。
+- 允许导入：`node:fs`、`node:os`、`node:path`。
+
+#### 23e. `src/mcp/scopes.ts`
+- 用途：面板对话作用域表，scope_id ↔ owner_token 只留在本进程内存，上限 200 条：`createScopes()` 返回 `bind` / `restore` / `get` / `owner`。
+- 允许导入：`../infra/security.js`、`./tool-util.js`。
+
+#### 23f. `src/mcp/tools.ts`
+- 用途：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）与 spawn 内联卡片字段（白名单，不含归属令牌）：`registerStandardTools(server, scopes, state)`。
+- 允许导入：`@modelcontextprotocol/sdk`、`zod`、`../shared/types.js`、`./daemon-client.js`、`./descriptions.js`、`./host-detect.js`、`./scopes.js`（仅类型）、`./tool-util.js`。
+
+#### 23g. `src/mcp/apps.ts`
+- 用途：MCP Apps 面板界面：`ui://` 资源（card / panel）、`open_panel`、仅 app 可见的 `app_*` 工具、Codex 入口 `_meta`；全部默认禁用，由 server.ts 在 initialize 后按能力打开：`registerAppSurface(server, scopes, getHost)`。
+- 允许导入：`node:fs/promises`、`@modelcontextprotocol/sdk`、`zod`、`../shared/panel-snapshot.js`、`../infra/security.js`、`./daemon-client.js`、`./descriptions.js`、`./host-detect.js`、`./scopes.js`（仅类型）、`./tool-util.js`。
 
 ### 24. `src/cli/index.ts`
 - **大白话**：给人在终端敲的 `agenthub` 命令（`start`/`stop`/`ui`/`attach`/`watch`）——第一行先查 `AGENTHUB_CHILD=1`，是子代理就全部拦下。
@@ -633,8 +744,28 @@
 - `infra/win-process.ts`：`openDirectoryInExplorer`（`%SystemRoot%\explorer.exe`，不经 shell）；由 `daemon/main.ts` 注入 `http-server`。
 
 ### `mcp-app/`（MCP Apps 前端 + `tsconfig.mcp-app.json`）
-- `common.ts`（零外部依赖，含共享 SEP-1865 JSON-RPC 2.0 `postMessage` 桥与纯内联 SVG 品牌图标）、`card.ts`（极轻零依赖内联卡，< 20 KB）、`panel.ts`（右侧双列面板，单次往返快照 + 单对话隔离 / 宿主两级对话树 + 同步二次确认，< 80 KB）、`styles.css`；`scripts/build-mcp-app.mjs` 编出 `dist/mcp-app/{card,panel}.html`（均不内联 `@modelcontextprotocol/ext-apps/app-with-deps`）。
-- 只用 `createElement` / `createElementNS` + `textContent`；只经 MCP `tools/call` 访问 AgentHub。
+零依赖、零打包器：`tsc -p tsconfig.mcp-app.json`（`rootDir: mcp-app`，编到 `dist/mcp-app/js/`）后由 `scripts/build-mcp-app.mjs` 去掉 `import`/`export` 前缀、按固定顺序首尾相接，与 `styles.css` 一起内联成两个自包含 HTML：`card.html`（聊天内联卡，< 20 KB）和 `panel.html`（唯一面板，< 96 KB）。全部节点只用 `createElement` / `createElementNS` + `textContent` 构建，禁用 innerHTML / eval / 外链。
+
+- `common.ts`：零依赖 SEP-1865 桥、`el()` 等 DOM 小工具、内联 SVG 图标与品牌图标、状态与模型文案、宿主主题适配（card 与 panel 共用）。
+- `card.ts`：聊天内联卡（`common` + `card`）。
+- `panel.ts`：面板入口，只做装配与启动（骨架节点挂载、全局事件、宿主桥回调、DIRECT / MCP Apps 两种容器的首屏引导）。
+- `panel/`：面板按职责拆成 9 个模块（2026-12-09）。拼成单文件后所有模块共用一个脚本作用域，因此可变状态只存在于 `state.ts` 导出的唯一对象 `S`（顶层不再有 `let`），各文件顶层名字不得重名（构建时检查）。
+
+| 拼接顺序 | 模块 | 职责 |
+|---|---|---|
+| 0 | `common` | 公共桥与小工具（永远在最前） |
+| 1 | `panel/state` | 类型、常量、`S` 状态对象、选择器；不依赖其他面板模块 |
+| 2 | `panel/dom` | 面板图标、骨架节点、`paint`（按内容签名重画）、`toast`、剪贴板、通用按钮 |
+| 3 | `panel/api` | 传输层（MCP Apps `callServerTool` / Daemon `POST /api/panel/call`）、严格串行 `call`、快照与轮询、`act` 防连击 |
+| 4 | `panel/list` | 右列清单与对话树、三点菜单、删除确认 |
+| 5 | `panel/header` | 标题区、模型与思考强度浮层、顶部提示条 |
+| 6 | `panel/timeline` | 对话流、极简 Markdown、轮次 / 过程 / 文件 |
+| 7 | `panel/composer` | 输入框、同步给主控（含手动打开二次确认） |
+| 8 | `panel/settings` | 设置对话框 |
+| 9 | `panel/render` | 总渲染入口 |
+| 10 | `panel`（入口） | 装配并启动，必须最后：顶层立即 `render()` 并开始轮询 |
+
+模块间互相引用（api、list、render 等）都是函数声明，拼接后会提升，调用与顺序无关；顺序只约束顶层求值时要用到的值。同一页面同时跑在 MCP Apps iframe 与 Daemon 托管的 `DIRECT` 直连页，二者只在 `api` 的 transport 与 `panel` 的启动分支上不同。
 - `plugin/`：可选的 Antigravity 插件清单。
 
 ### 原生程序 `native/agenthub-tray.c`
