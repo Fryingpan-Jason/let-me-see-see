@@ -9,7 +9,7 @@
 import { normalizeTaskId } from '../shared/paths.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, intParam, numParam, optBool, optStr, readJsonBody, sendJson, str, type Body, type Route } from './http-util.js';
-import { eventView, taskView } from './http-views.js';
+import { eventView, humanChatView, taskView } from './http-views.js';
 import { knownTurnsFrom, type PanelActions } from './panel-actions.js';
 import type { PanelWindows } from './panel-windows.js';
 
@@ -173,20 +173,10 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
         const r = await tm.reply(params[0]!, str(b.owner_token, 'owner_token'), str(b.message, 'message'));
-        const chat = r.unsyncedHumanChat;
         sendJson(res, 200, {
           task_id: r.taskId,
           state: r.state,
-          ...(chat
-            ? {
-                unsynced_human_chat: {
-                  turns: chat.turns,
-                  changed_files: chat.changedFiles,
-                  interrupted_mid_turn: chat.interruptedMidTurn,
-                  ...(chat.truncated ? { truncated: true } : {}),
-                },
-              }
-            : {}),
+          ...(r.unsyncedHumanChat ? { unsynced_human_chat: humanChatView(r.unsyncedHumanChat) } : {}),
         });
       },
     },

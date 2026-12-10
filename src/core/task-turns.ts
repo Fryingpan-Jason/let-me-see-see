@@ -11,13 +11,6 @@ import { isPanelTurn, SUMMARY_CHARS, type TaskContext, type TaskRuntime } from '
 
 const HUMAN_STOPPED = '用户停下了这一轮';
 
-export interface UnsyncedHumanChat {
-  turns: Array<{ user: string; assistant: string }>;
-  changedFiles: string[];
-  interruptedMidTurn: boolean;
-  truncated?: boolean;
-}
-
 export class TaskTurns {
   constructor(private readonly ctx: TaskContext) {}
 
@@ -75,15 +68,9 @@ export class TaskTurns {
     );
   }
 
-  /** 主控还没同步到的面板私聊（reply 自动解锁时随返回带给主控）。 */
-  unsyncedChat(task: TaskRecord): UnsyncedHumanChat {
-    const pkg = this.buildHandback({ ...task, takeoverStartSeq: task.unsyncedHumanFromSeq ?? null, takeoverChannel: 'panel' }, 'unsynced', undefined, []);
-    return {
-      turns: pkg.humanTurns.map((t) => ({ user: t.text, assistant: t.childFinal })),
-      changedFiles: pkg.workspaceDiff,
-      interruptedMidTurn: pkg.interruptedMidTurn,
-      ...(pkg.truncated ? { truncated: true } : {}),
-    };
+  /** 主控还没同步到的面板私聊（reply 自动解锁时随返回带给主控）：与交还包同一份数据。 */
+  unsyncedChat(task: TaskRecord): HandbackPackage {
+    return this.buildHandback({ ...task, takeoverStartSeq: task.unsyncedHumanFromSeq ?? null, takeoverChannel: 'panel' }, 'unsynced', undefined, []);
   }
 
   // ───────────────────────────── 人类回合收尾 ─────────────────────────────

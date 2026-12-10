@@ -45,7 +45,7 @@ export const TOOL_DESCRIPTIONS = {
     'Returns immediately on `turn_completed`, `turn_failed`, `handback_completed` (includes optional human note, latest reply, and `handback_package` with the user\'s verbatim messages, the subagent\'s answers, changed files, and a `completeness` flag), `user_takeover` (you may work on other things instead of polling tightly), `user_detached`, `claimed`, `quota_exhausted`, `round_limit_reached`, `watchdog_timeout`, `interrupted_by_restart`, `interrupted_by_stop`, or `failed`. If `cursor_expired`, call `status` to resync.',
   reply:
     'Send a follow-up instruction to an `idle` subagent by `task_id` (accepts `1` or `#1`) and matching `owner_token`. Returns immediately without blocking; collect the result via `wait`. Automatically resumes the underlying official session even after idle recycling or daemon restart. ' +
-    'If the user chatted with this subagent in the side panel and has not synced it to you yet, the response carries `unsynced_human_chat` (their messages, the answers, changed files) — read it before relying on your previous understanding.',
+    'If the user chatted with this subagent in the side panel and has not synced it to you yet, the response carries `unsynced_human_chat` (same fields as `handback_package`: `human_turns` with the user\'s messages and the answers, `workspace_diff`) — read it before relying on your previous understanding.',
   status:
     'Non-blocking snapshot of recent tasks sorted by activity (`limit` / `before` pagination). Use to inspect progress, conflict warnings, or resync `latest_seq`.',
   cancel:

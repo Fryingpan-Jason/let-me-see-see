@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import {
+  dshErrorText,
   answerDshPermission,
   buildDshArgs,
   DSH_PATCH_CONTENT,
@@ -28,7 +29,7 @@ import {
 } from '../../src/adapters/dsh.js';
 import { dshCliEntry, ExeNotFoundError, resolveDshExe } from '../../src/infra/win-process.js';
 import { BUILTIN_MODELS, matchModelOption, normalizeDshEffort } from '../../src/shared/model-catalog.js';
-import { buildCleanChildEnv } from '../../src/shared/protocol-utils.js';
+import { buildCleanChildEnv, RpcError } from '../../src/shared/protocol-utils.js';
 import type { AdapterCallbacks } from '../../src/adapters/adapter.js';
 import { makeTempDir } from '../helpers.js';
 
@@ -310,4 +311,12 @@ test('resolveDshExe：先认 dsh:// 协议登记，再看 %LOCALAPPDATA%\\Progra
   const broken = make(path.join(root, 'Broken'), false);
   assert.equal(resolveDshExe({ LOCALAPPDATA: local }, reg(broken)), fallback); // 登记的那个缺 app.asar，退到默认目录
   assert.throws(() => resolveDshExe({}, noReg), ExeNotFoundError);
+});
+
+test('dshErrorText：Internal error 带上 details；会话被桌面端占着时说清楚怎么办', () => {
+  assert.equal(dshErrorText(new RpcError(-32603, 'Internal error', { details: 'disk full' })), 'Internal error：disk full');
+  assert.equal(dshErrorText(new Error('plain')), 'plain');
+  const owned = dshErrorText(new RpcError(-32603, 'Internal error', { details: 'session "abc" is already owned by an active write handle' }));
+  assert.match(owned, /桌面端/);
+  assert.match(owned, /再发一次/);
 });

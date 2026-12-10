@@ -35,7 +35,6 @@ import { TaskPanel, type HandbackResult, type KnownTurns, type PanelTaskDetail }
 import { TaskOrchestrator, type ReplyResult, type SpawnInput, type SpawnResult } from './task-orchestrator.js';
 
 export { TaskError, type TaskErrorCode } from './task-input.js';
-export type { UnsyncedHumanChat } from './task-turns.js';
 export type { CurrentModel, ModelOptions } from './task-native.js';
 export type { StopReport } from './task-process.js';
 export { MAX_HUMAN_TEXT_CHARS, NO_NEW_TURN_NOTE, type HandbackResult, type KnownTurns, type PanelTaskDetail } from './task-panel.js';

@@ -7,7 +7,7 @@
 // 改状态的操作都在 withTaskLock 里重新读取卡片后再校验；要等旧进程退净（closingProcs）或原生取消归档的，
 // 一律先在锁外等，进锁后再确认一次（单写者）。
 
-import type { TaskRecord, TaskState, TranscriptMessage } from '../shared/types.js';
+import type { HandbackPackage, TaskRecord, TaskState, TranscriptMessage } from '../shared/types.js';
 import { normalizeTaskId } from '../shared/paths.js';
 import { truncateText } from '../shared/protocol-utils.js';
 import { deriveConversationOwnerToken } from '../infra/security.js';
@@ -26,7 +26,7 @@ import {
   TaskError,
 } from './task-input.js';
 import { clearTakeover, isPanelTurn, type TaskContext } from './task-context.js';
-import type { TaskTurns, UnsyncedHumanChat } from './task-turns.js';
+import type { TaskTurns } from './task-turns.js';
 import type { TaskNativeOps } from './task-native.js';
 import type { TaskProcess } from './task-process.js';
 
@@ -53,7 +53,7 @@ export interface SpawnInput {
 export interface ReplyResult {
   taskId: string;
   state: TaskState;
-  unsyncedHumanChat?: UnsyncedHumanChat;
+  unsyncedHumanChat?: HandbackPackage;
 }
 
 export interface SpawnResult {
@@ -169,7 +169,7 @@ export class TaskOrchestrator {
     const task = ctx.loadTask(id);
     assertOwner(task, ownerToken);
     assertNotPanelTurn(task);
-    let chat: UnsyncedHumanChat | undefined;
+    let chat: HandbackPackage | undefined;
     if (task.unsyncedHumanFromSeq != null) {
       const lockedByPanel = task.state === 'takeover_done' && task.takeoverChannel === 'panel' && !task.terminalUsed;
       if (lockedByPanel || task.state === 'idle') {

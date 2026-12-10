@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type { NativeSessionResult, SessionRef } from '../../src/adapters/adapter.js';
 import { startTestServer, type TestServer } from '../server-harness.js';
+import { buildSyncMessage } from '../../src/core/panel-timeline.js';
 
 async function waitFor(cond: () => boolean): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -45,7 +46,7 @@ test('同步给主控：一条消息说清话、结论与改动；清掉未同�
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.state, 'idle');
   const message = r.body.sync_message as string;
-  for (const piece of ['不需要再调用 wait', '1. 我：换成方案 B', '子代理：已换成 B', '2. 我：再补个测试', '子代理：补好了', '改动文件：无']) {
+  for (const piece of ['无需再 wait', '我：换成方案 B\n它：已换成 B', '我：再补个测试\n它：补好了', '改动：无']) {
     assert.ok(message.includes(piece), piece);
   }
   assert.ok(!message.includes('主控首轮结论'), '只带面板里聊的那段');
@@ -70,7 +71,7 @@ test('忘记同步：主控 reply 自动解锁，响应里带上那段私聊；�
   assert.deepEqual(r.body, {
     task_id: id,
     state: 'working',
-    unsynced_human_chat: { turns: [{ user: '接口名改成 sync', assistant: '改好了' }], changed_files: [], interrupted_mid_turn: false },
+    unsynced_human_chat: { interrupted_mid_turn: false, human_turns: [{ text: '接口名改成 sync', child_final: '改好了', files: [] }], workspace_diff: [] },
   });
   assert.equal(s.adapter.last.sent.at(-1), '继续下一步');
   await finish(s, id, '好');
@@ -164,4 +165,17 @@ test('删除：原生失败照样移除并给出会话号；原生终端开着�
   assert.deepEqual([r.status, r.body.native_deleted], [200, false]);
   assert.match(r.body.note, new RegExp(`超时（会话号 sess-${id}`));
   assert.equal(s.registry.getTask(id), undefined);
+});
+
+test('buildSyncMessage：一行标题 + 我/它 成对 + 改动；提醒合成一行', () => {
+  const pkg = { handbackId: 'h', completeness: 'complete' as const, interruptedMidTurn: false, humanTurns: [{ text: '改成88', childFinal: '记住了，暗号现在是 88。', files: [] }], workspaceDiff: [], transcriptRef: { taskId: '25', fromSeq: 0 } };
+  assert.equal(
+    buildSyncMessage({ id: '25', name: 'chat-only-code-gbc' }, pkg, ''),
+    '【AgentHub 同步】#25「chat-only-code-gbc」（task_id=25，无需再 wait）\n\n我：改成88\n它：记住了，暗号现在是 88。\n\n改动：无',
+  );
+  const messy = { ...pkg, humanNote: '接着做', humanTurns: [], workspaceDiff: ['a.ts', 'b.ts'], interruptedMidTurn: true, completeness: 'best_effort' as const, truncated: true };
+  assert.equal(
+    buildSyncMessage({ id: '3', name: 'x' }, messy, '做完了'),
+    '【AgentHub 同步】#3「x」（task_id=3，无需再 wait）\n备注：接着做\n\n面板里没有新对话。它最近的结论：做完了\n\n改动：a.ts、b.ts\n注意：中途被叫停，原任务可能没做完；记录可能不完整，请核对工作区；内容过长已截断，全文用 transcript 查',
+  );
 });

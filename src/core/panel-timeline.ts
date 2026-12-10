@@ -155,22 +155,21 @@ export function firstUnsyncedTurnId(turns: PanelTurnItem[], unsyncedTurns: numbe
 }
 
 /**
- * 面板点「同步给主控」时直接发给主控的一条消息：话、结论、改动一次说清，主控不用再 wait。
- * fallbackReply：这段没有面板私聊时（停下后直接同步、或在原生终端里聊的）用它交代结论。
+ * 「同步给主控」的文字版（交还包 HandbackPackage 唯一的文字形态；JSON 形态见 daemon/http-views 的 humanChatView）：
+ * 以用户口吻写，主控据此继续、不用再 wait。fallbackReply：这段没有面板私聊时（停下后直接同步、或在原生终端里聊的）用它交代结论。
  */
 export function buildSyncMessage(task: Pick<TaskRecord, 'id' | 'name'>, pkg: HandbackPackage, fallbackReply: string): string {
-  const lines = [`【AgentHub 同步】子代理 #${task.id}「${task.name}」（task_id=${task.id}）的最新情况如下。请直接据此继续，不需要再调用 wait。`];
-  if (pkg.humanNote) lines.push('', `我的备注：${pkg.humanNote}`);
-  if (pkg.humanTurns.length > 0) {
-    lines.push('', `我在侧边面板和它单独聊了 ${pkg.humanTurns.length} 轮：`);
-    pkg.humanTurns.forEach((t, i) => lines.push('', `${i + 1}. 我：${t.text}`, `   子代理：${t.childFinal || '（没有回复）'}`));
-  } else {
-    lines.push('', '这段时间我没有在面板里给它发新消息。', `它最近的结论：${fallbackReply || '（没有）'}`);
-  }
-  lines.push('', pkg.workspaceDiff.length > 0 ? `改动文件（${pkg.workspaceDiff.length}）：\n${pkg.workspaceDiff.map((f) => `- ${f}`).join('\n')}` : '改动文件：无');
-  if (pkg.interruptedMidTurn) lines.push('', '注意：我在它干到一半时叫停过，原来的任务可能没做完。');
-  if (pkg.completeness !== 'complete') lines.push('', '注意：这份记录可能不完整，接着做之前请核对工作区。');
-  if (pkg.truncated) lines.push('', '（内容过长已截断，需要全文可调 transcript。）');
+  const lines = [`【AgentHub 同步】#${task.id}「${task.name}」（task_id=${task.id}，无需再 wait）`];
+  if (pkg.humanNote) lines.push(`备注：${pkg.humanNote}`);
+  if (pkg.humanTurns.length > 0) for (const t of pkg.humanTurns) lines.push('', `我：${t.text}`, `它：${t.childFinal || '（没有回复）'}`);
+  else lines.push('', `面板里没有新对话。它最近的结论：${fallbackReply || '（没有）'}`);
+  lines.push('', `改动：${pkg.workspaceDiff.length > 0 ? pkg.workspaceDiff.join('、') : '无'}`);
+  const notes = [
+    pkg.interruptedMidTurn ? '中途被叫停，原任务可能没做完' : '',
+    pkg.completeness !== 'complete' ? '记录可能不完整，请核对工作区' : '',
+    pkg.truncated ? '内容过长已截断，全文用 transcript 查' : '',
+  ].filter(Boolean);
+  if (notes.length > 0) lines.push(`注意：${notes.join('；')}`);
   return lines.join('\n');
 }
 

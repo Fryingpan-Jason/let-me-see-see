@@ -1,13 +1,15 @@
 // 底部唯一输入框：可对话状态判定、同步给主控（含手动打开时的二次确认）、发送与草稿。
 
 import { el, icon, taskName, type TaskView } from '../common.js';
-import { act, app, call, hostCanMessage, run } from './api.js';
+import { act, app, call, fillDshDraft, hostCanMessage, run } from './api.js';
 import { DIRECT, LOCK_TEXT, S, drafts, siblingsRunning, type Detail } from './state.js';
 import { actionsEl, boxEl, conflictEl, copyText, dialogEl, inputEl, paint, pillButton, sendEl, toast } from './dom.js';
 
 async function syncToMaster(id: string): Promise<void> {
   const r = await call<{ sync_message: string }>('app_sync_to_master', { task_id: id });
   if (DIRECT) {
+    // 嵌在 DSH 侧栏：经插件填进 DSH 当前对话的输入框，用户看过再按回车
+    if (await fillDshDraft(r.sync_message)) return toast('已填进 DeepSeek Harness 当前对话的输入框，确认后按回车发送');
     // 独立网页没有宿主的发消息能力：同步已落账，把消息放进剪贴板交给用户粘贴
     return toast((await copyText(r.sync_message)) ? '已同步并复制，回到主控对话粘贴即可' : '已同步。请回到主控对话告诉它继续');
   }

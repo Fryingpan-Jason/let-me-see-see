@@ -77,16 +77,24 @@ export function eventView(e: HubEvent): Record<string, unknown> {
   };
 }
 
-export function handbackView(p: HandbackPackage): Record<string, unknown> {
+/** 面板私聊给主控看的 JSON 形态（reply 带的 unsynced_human_chat 与交还包共用这一份字段）。 */
+export function humanChatView(p: HandbackPackage): Record<string, unknown> {
   return {
-    handback_id: p.handbackId,
-    completeness: p.completeness,
     interrupted_mid_turn: p.interruptedMidTurn,
     ...(p.humanNote !== undefined ? { human_note: p.humanNote } : {}),
     human_turns: p.humanTurns.map((t) => ({ text: t.text, child_final: t.childFinal, files: t.files })),
     workspace_diff: p.workspaceDiff,
-    transcript_ref: { task_id: p.transcriptRef.taskId, from_seq: p.transcriptRef.fromSeq },
     ...(p.truncated ? { truncated: true } : {}),
+  };
+}
+
+/** 交还包 = 面板私聊 + 交还编号、完整度与历史起点。 */
+export function handbackView(p: HandbackPackage): Record<string, unknown> {
+  return {
+    handback_id: p.handbackId,
+    completeness: p.completeness,
+    ...humanChatView(p),
+    transcript_ref: { task_id: p.transcriptRef.taskId, from_seq: p.transcriptRef.fromSeq },
   };
 }
 

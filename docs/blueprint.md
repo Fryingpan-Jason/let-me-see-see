@@ -676,7 +676,7 @@
 - 允许导入：`node:http`（仅类型）、`../shared/paths.js`、`../store/config-store.js`、`../store/registry-store.js`、`../core/task-manager.js`。
 
 #### 21c. `src/daemon/http-views.ts`
-- 用途：对外 snake_case 视图，统一脱敏（绝不带 owner_token）。主要函数：`taskView`、`eventView`、`handbackView`、`turnView`、`currentModelView`、`uiView`。
+- 用途：对外 snake_case 视图，统一脱敏（绝不带 owner_token）。主要函数：`taskView`、`eventView`、`humanChatView`（面板私聊给主控的唯一 JSON 形态，`reply` 的 `unsynced_human_chat` 直接用它）、`handbackView`（= 交还编号 + 完整度 + `humanChatView` + 历史起点）、`turnView`、`currentModelView`、`uiView`。
 - 允许导入：`../shared/types.js`、`../shared/model-catalog.js`、`../infra/security.js`、`../core/task-manager.js`（仅类型）。
 
 #### 21d. `src/daemon/request-guard.ts`
@@ -758,6 +758,8 @@
     整段换成 `JSON.stringify(本机值)`（端口取运行中的 Daemon，否则配置文件，否则 43900），留有不认识的占位符就报错；
     `installDshPlugin` 在 `~/.dsh/profiles/desktop`（`DSH_HOME` 可覆盖）里用 DSH 安装包自带的 `resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs`（由 AgentHub 的 Node 运行）
     执行 `pnpm add link:<插件目录> --store-dir=<store>`，再把 `agenthub-dsh` 加进 `package.json` 的 `dsh.profile.bundles`（DSH 只加载清单里的 bundle）；store 沿用 `node_modules/.modules.yaml` 记的那个（换 store pnpm 会拒绝），没有才用 profile 里的 `.pnpm-store`；
+    插件 `dsh/client.js` 除右侧栏标签页外，还在输入框右侧扩展位 `conversation.input.right` 挂一个不可见组件（id `agenthub-sync`）借用本会话的 `inputActions`，
+    只接受来源等于面板地址的 `agenthub:*` 消息，`fill-draft` 用 `insertText(text, captureInsertion())` 填进屏幕上那个对话的草稿、绝不调用 `submit()`；
     任何一步失败把 `package.json` / `pnpm-lock.yaml` 恢复原样；没有 profile（没开过 DSH）直接报错。`uninstallDshPlugin` 先取消 bundle 登记再 `pnpm remove`，并删掉 pnpm 留下的 `node_modules/agenthub-dsh` 链接（只删链接）；CLI 再删生成目录。
 
 ### 25. `web/`（4 个极简文件 + `tsconfig.web.json` 零打包编译）
@@ -790,11 +792,11 @@
 | 0 | `common` | 公共桥与小工具（永远在最前） |
 | 1 | `panel/state` | 类型、常量、`S` 状态对象、选择器；不依赖其他面板模块 |
 | 2 | `panel/dom` | 面板图标、骨架节点、`paint`（按内容签名重画）、`toast`、剪贴板、通用按钮 |
-| 3 | `panel/api` | 传输层（MCP Apps `callServerTool` / Daemon `POST /api/panel/call`）、严格串行 `call`、快照与轮询、`act` 防连击 |
+| 3 | `panel/api` | 传输层（MCP Apps `callServerTool` / Daemon `POST /api/panel/call`）、严格串行 `call`、快照与轮询、`act` 防连击；嵌在 DSH 侧栏（直连 + `host=dsh` + 有父页面）时与 AgentHub 插件握手（`agenthub:hello` → `agenthub:bridge-ready`），`fillDshDraft` 发 `agenthub:fill-draft` 并等 `agenthub:fill-result`（3 秒超时），只跟 `dsh-app://app` 说话 |
 | 4 | `panel/list` | 右列清单与对话树、三点菜单、删除确认 |
 | 5 | `panel/header` | 标题区、模型与思考强度浮层、顶部提示条 |
 | 6 | `panel/timeline` | 对话流、极简 Markdown、轮次 / 过程 / 文件 |
-| 7 | `panel/composer` | 输入框、同步给主控（含手动打开二次确认） |
+| 7 | `panel/composer` | 输入框、同步给主控（含手动打开二次确认）；直连模式先试 `fillDshDraft` 填进 DSH 当前对话的输入框（不发送），不成再复制到剪贴板 |
 | 8 | `panel/settings` | 设置对话框 |
 | 9 | `panel/render` | 总渲染入口 |
 | 10 | `panel`（入口） | 装配并启动，必须最后：顶层立即 `render()` 并开始轮询 |

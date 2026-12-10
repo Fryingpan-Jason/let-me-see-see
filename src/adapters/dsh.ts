@@ -330,6 +330,22 @@ function cleanError(message: string): string {
   return message.replace(/^Internal error:\s*/i, '').replace(/^turn failed:\s*/i, '').trim() || message;
 }
 
+/** DSH 同一会话只允许一个进程写（会话目录的命名信号量锁）；桌面端打开着这个会话时续聊会撞上（实测 2026-12-10）。 */
+const SESSION_OWNED_RE = /already owned by an active write handle/i;
+
+/**
+ * DSH 的 JSON-RPC 错误转成给人看的话：只写“Internal error”时把 data.details 带上；
+ * 会话被占用时直接说清楚是谁占着、怎么办。
+ */
+export function dshErrorText(err: Error): string {
+  const details = err instanceof RpcError ? (err.data as { details?: unknown } | undefined)?.details : undefined;
+  const raw = typeof details === 'string' && details.trim() && !err.message.includes(details) ? `${err.message}：${details.trim()}` : err.message;
+  if (SESSION_OWNED_RE.test(raw)) {
+    return '这个会话正被另一个 DeepSeek Harness 进程占用（多半是桌面端里正打开着它；DSH 同一会话同时只允许一处写入）。在桌面端切到别的会话或关掉它，再发一次';
+  }
+  return raw;
+}
+
 /** session/prompt 返回（或报错）后决定上报回合结束还是额度用尽。结论取最后一步的整段（前面几步多是过程说明）。 */
 export function settleDshTurn(generation: number, cb: AdapterCallbacks, state: DshTurnState, outcome: { stopReason?: string } | Error): void {
   const texts = state.messages.map((m) => m.text.trim()).filter(Boolean);
@@ -338,7 +354,7 @@ export function settleDshTurn(generation: number, cb: AdapterCallbacks, state: D
   state.tools.clear();
   const tail = text ? `\n${text}` : '';
   if (outcome instanceof Error) {
-    const msg = cleanError(outcome.message);
+    const msg = cleanError(dshErrorText(outcome));
     if (QUOTA_RE.test(msg)) cb.onQuotaExhausted(generation, `DeepSeek Harness：${msg}`);
     else if (AUTH_RE.test(msg)) cb.onTurnCompleted(generation, `[DeepSeek Harness 回合以错误结束：${msg}。请打开 DeepSeek Harness 桌面端确认已登录（DeepSeek 账号或有效的 API key）]${tail}`);
     else cb.onTurnCompleted(generation, `[DeepSeek Harness 回合以错误结束：${msg}]${tail}`);
@@ -581,7 +597,7 @@ export class DshAdapter implements HarnessAdapter {
       if (info.model || info.effort) cb.onRuntimeInfo?.(generation, info);
     })();
     ready.catch((err: Error) => {
-      handshakeError = `DeepSeek Harness 握手失败：${err.message}`;
+      handshakeError = `DeepSeek Harness 握手失败：${dshErrorText(err)}`;
       void guarded.forceKillTree();
     });
 

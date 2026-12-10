@@ -238,7 +238,7 @@ AgentHub/
 ### 6.3.1 未同步私聊与自动补齐
 - 面板第一句私聊记 `unsyncedHumanFromSeq`，每句累加 `unsyncedHumanTurns`（都在任务卡片上）；同步、交还或自动补齐后清零。
 - `sync_message`：用户原话 + 子代理最终回复（不含工具过程）+ 改动文件 + 打断 / 不完整提示，明确告诉主控不用再 `wait`。
-- `POST /reply` 遇到有未同步私聊的任务：纯面板接手（`takeover_done`、未动用原生终端、没在跑）自动解锁，响应带 `unsynced_human_chat{turns[{user, assistant}], changed_files, interrupted_mid_turn}`；运行中或终端接手仍拒绝。
+- `POST /reply` 遇到有未同步私聊的任务：纯面板接手（`takeover_done`、未动用原生终端、没在跑）自动解锁，响应带 `unsynced_human_chat`（与 `handback_package` 同一套字段：`human_turns[{text, child_final, files}]`、`workspace_diff`、`interrupted_mid_turn`，2026-12-10 合并）；运行中或终端接手仍拒绝。
 
 ### 6.3.2 真实运行参数与原生会话生命周期
 - 适配器经 `onRuntimeInfo` 上报 `model` / `effort` / `fast`（Codex 取线程响应并按 `models_cache.json` 查显示名；Claude 取 `system/init`；agy 取 `models.currentModelId` 与 `configOptions`），落到 `resolved_model`（原始 ID）/ `display_model`（可读名）/ `resolved_effort` / `resolved_fast`；agy 没单独报档位时从模型名后缀补；`onThinking` 的推理摘要只进面板时间线。

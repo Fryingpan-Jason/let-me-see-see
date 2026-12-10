@@ -331,7 +331,7 @@ test('面板全链路：spawn → open_panel → 单次往返 snapshot → 单�
 
   const synced = await app('app_sync_to_master', { task_id: '1', human_note: '请接着做' });
   assert.equal(synced.state, 'idle');
-  for (const piece of ['task_id=1', '不需要再调用 wait', '我：先把结论写下来', '子代理：写好了', '请接着做', '改动文件']) {
+  for (const piece of ['task_id=1', '无需再 wait', '我：先把结论写下来', '它：写好了', '备注：请接着做', '改动：']) {
     assert.ok(synced.sync_message.includes(piece), piece);
   }
   assert.equal(s.registry.getTask('1')!.unsyncedHumanFromSeq, null);

@@ -118,3 +118,72 @@ test('dshPnpmStoreDir：沿用已装依赖时的 store（去掉 v<主版本> 后
   await fs.writeFile(meta, "layoutVersion: 5\nstoreDir: 'E:\\store'\n");
   assert.equal(await dshPnpmStoreDir(dir), 'E:\\store');
 });
+
+test('DSH 插件消息桥：只认 AgentHub 来源；填进可见对话的草稿、不发送；没有输入框或空文本回 false', async (t) => {
+  const vm = await import('node:vm');
+  const out = path.join(await makeDataDir(t), 'dsh-plugin');
+  await renderDshPlugin(path.join(REPO_ROOT, 'dsh-plugin'), out, VALUES);
+  const source = await fs.readFile(path.join(out, 'dsh', 'client.js'), 'utf8');
+
+  // 假的 React：useEffect 立即执行并记下清理函数，useRef 交给调用方塞探针
+  const cleanups: Array<() => void> = [];
+  let nextProbe: { getClientRects: () => unknown[] } | null = null;
+  const React = {
+    createElement: (type: unknown, props: unknown) => ({ type, props }),
+    useRef: () => ({ current: nextProbe }),
+    useEffect: (fn: () => void | (() => void)) => {
+      const c = fn();
+      if (c) cleanups.push(c);
+    },
+  };
+  let mod: any;
+  const listeners = new Map<string, (e: unknown) => void>();
+  const window = {
+    __ModuleLoader__: { load: (m: unknown) => (mod = m) },
+    addEventListener: (type: string, fn: (e: unknown) => void) => listeners.set(type, fn),
+    removeEventListener: (type: string) => listeners.delete(type),
+  };
+  vm.runInNewContext(source, { window, URL });
+  const plugin = mod.factory((name: string) => (name === 'react' ? React : undefined));
+  const slots: Record<string, any> = {};
+  const ctx = {
+    effect: (fn: () => unknown) => fn(),
+    sidebarRightTabs: { register: () => () => undefined },
+    slots: { inject: (_n: string, fn: () => unknown) => fn(), register: (opts: any, comp: unknown) => ((slots[opts.name] = { opts, comp }), () => undefined) },
+  };
+  plugin.apply(ctx);
+  assert.equal(slots['conversation.input.right'].opts.id, 'agenthub-sync');
+  const onMessage = listeners.get('message')!;
+  const replies: any[] = [];
+  const send = (data: unknown, origin = 'http://127.0.0.1:43901') => onMessage({ origin, source: { postMessage: (m: unknown, o: string) => replies.push(JSON.parse(JSON.stringify({ m, o }))) }, data });
+
+  send({ type: 'agenthub:hello' }, 'https://evil.example');
+  assert.equal(replies.length, 0, '别的来源一律不理');
+  send({ type: 'agenthub:hello' });
+  assert.deepEqual(replies.pop(), { m: { type: 'agenthub:bridge-ready' }, o: 'http://127.0.0.1:43901' });
+
+  send({ type: 'agenthub:fill-draft', id: 'a', text: 'hi' });
+  assert.equal(replies.pop().m.ok, false, '还没有输入框');
+
+  const calls: string[] = [];
+  const actions = (name: string) => ({
+    captureInsertion: () => ({ name }),
+    insertText: (text: string, span: { name: string }) => (calls.push(`${span.name}:${text}`), true),
+    submit: () => calls.push(`${name}:submit`),
+  });
+  const Receiver = slots['conversation.input.right'].comp as (p: unknown) => unknown;
+  nextProbe = { getClientRects: () => [{}] };
+  Receiver({ inputActions: actions('visible') });
+  nextProbe = { getClientRects: () => [] };
+  Receiver({ inputActions: actions('hidden') });
+
+  send({ type: 'agenthub:fill-draft', id: 'b', text: '同步内容' });
+  assert.deepEqual(replies.pop().m, { type: 'agenthub:fill-result', id: 'b', ok: true });
+  assert.deepEqual(calls, ['visible:同步内容'], '填进屏幕上那个对话，且不发送');
+  send({ type: 'agenthub:fill-draft', id: 'c', text: '   ' });
+  assert.equal(replies.pop().m.ok, false, '空文本不填');
+
+  for (const c of cleanups) c();
+  send({ type: 'agenthub:fill-draft', id: 'd', text: 'x' });
+  assert.equal(replies.pop().m.ok, false, '输入框都卸载后不再填');
+});
