@@ -18,6 +18,8 @@ interface CardData {
   prompt_preview?: string;
   /** 面板小窗模式（Claude 等）：「打开面板」按钮经宿主 ui/open-link 打开的本机地址。 */
   panel_url?: string;
+  /** 面板页面本身的地址：宿主拒绝 open-link 时交给主控在内置浏览器打开。 */
+  panel_page_url?: string;
 }
 
 const root = document.getElementById('root')!;
@@ -42,22 +44,29 @@ function selectInPanel(): void {
 async function openPanel(): Promise<void> {
   const url = data.panel_url;
   if (!url) return;
-  let ok = false;
-  try {
-    ok = !(await app.openLink(url)).isError;
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    // 宿主不支持 / 拒绝 open-link：退为复制地址，让用户粘到浏览器
-    const copied = await navigator.clipboard?.writeText(url).then(
+  // 1. 宿主肯打开本机地址（ui/open-link）：Daemon 弹独立小窗
+  const opened = await app.openLink(url).then(
+    (r) => !r.isError,
+    () => false,
+  );
+  if (opened) return showFeedback('正在打开 AgentHub 面板小窗…');
+  // 2. 宿主不肯（Claude 桌面只放行 https）：不在对话里留消息，悄悄写进主控上下文，主控下一次行动时在内置浏览器打开
+  const id = data.task_id ?? '';
+  const page = data.panel_page_url ?? '';
+  const told = await app
+    .updateModelContext({
+      content: [
+        {
+          type: 'text',
+          text: `用户在 AgentHub 卡片上点了「打开面板」：请在你的内置浏览器打开 ${page}（已有 AgentHub 标签就在那个标签里导航过去），定位任务 #${id}。`,
+        },
+      ],
+    })
+    .then(
       () => true,
       () => false,
     );
-    showFeedback(copied ? '已复制面板地址，粘贴到浏览器地址栏打开' : `请在浏览器打开 ${url}`);
-    return;
-  }
-  showFeedback('正在打开 AgentHub 面板小窗…');
+  showFeedback(told ? `已告诉主控：它下一次行动时会在右侧打开 #${id}` : '对主控说「打开面板」即可在右侧打开');
 }
 
 function showFeedback(text: string): void {

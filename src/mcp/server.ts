@@ -54,6 +54,14 @@ const MODEL_CHEATSHEET =
   '`claude`: `haiku` | `sonnet` | `opus`; effort `low|medium|high|xhigh|max`. ' +
   '`agy`: `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, `gemini-4-neon-{low,medium,high,xhigh}`, `claude-sonnet-5-5-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}` (the suffix already sets the effort). ';
 
+/** 进每个主控系统提示词的服务说明：面板在哪看。 */
+export const SERVER_INSTRUCTIONS =
+  'AgentHub panel: the user watches and steers subagents in the AgentHub panel. ' +
+  'If you have a built-in browser tool (for example the Claude desktop app’s `mcp__Claude_Browser__navigate`), the panel lives there: ' +
+  'right after each `spawn`, and whenever the user asks to open / see the panel or a subagent, or the AgentHub card tells you the user clicked “打开面板”, ' +
+  'navigate the built-in browser to the `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the AgentHub tab if one is already open. ' +
+  'Do not pop an external window in that case. Without a built-in browser, call `open_panel` and it opens a standalone window.';
+
 export const TOOL_DESCRIPTIONS = {
   spawn:
     'Start a subagent using an official local CLI harness. Required: `harness` (`claude` | `codex` | `agy`), `cwd`, `prompt`. Optional: `conversation_id` (ALWAYS pass your host\'s native conversation ID, e.g. Antigravity\'s Conversation ID from `<user_information>`, so all tasks in this conversation deterministically share one `owner_token` and group together in the panel), `conversation_title` (optional short readable title of the current conversation so the panel tree labels it clearly), `owner_token` (or pass your existing `owner_token` when `conversation_id` is unavailable), `name` (name by task intent such as `fix-login-bug`, NOT by model or harness name), `model`, `effort`, `fast`, `owner_label`. ' +
@@ -242,6 +250,7 @@ async function spawnCard(spawned: Json, args: Json, panelHost: string | null): P
     if (panelHost) q.set('host', panelHost);
     if (rt) panelUrl = `http://127.0.0.1:${rt.port}/open-panel?${q.toString()}`;
   }
+  const pageUrl = panelHost !== null ? await panelPageUrl(panelHost, String(spawned.task_id ?? '')) : null;
   try {
     const list = (await callDaemon('GET', `/api/tasks${query({ task_id: String(spawned.task_id) })}`)) as { tasks?: Json[] };
     task = list.tasks?.[0] ?? {};
@@ -259,7 +268,19 @@ async function spawnCard(spawned: Json, args: Json, panelHost: string | null): P
     state: spawned.state,
     prompt_preview: clip(String(args.prompt ?? ''), PREVIEW_CHARS),
     ...(panelUrl ? { panel_url: panelUrl } : {}),
+    ...(pageUrl ? { panel_page_url: pageUrl } : {}),
   };
+}
+
+/** 面板页面本身的地址（给有内置浏览器的主控直接打开）；Daemon 没在跑返回 null。 */
+async function panelPageUrl(host: string, taskId: string | null): Promise<string | null> {
+  const rt = await readRuntimeInfo().catch(() => null);
+  if (!rt) return null;
+  const q = new URLSearchParams();
+  if (host) q.set('host', host);
+  if (taskId) q.set('task', taskId);
+  const qs = q.toString();
+  return `http://127.0.0.1:${rt.port}/${qs ? `?${qs}` : ''}`;
 }
 
 /** 面板在哪：window = Daemon 弹独立小窗（Claude 等）；agy-sidecar = Antigravity 侧栏插件；agy-legacy = Antigravity 旧辅助栏面板。 */
@@ -301,11 +322,28 @@ function registerAppSurface(
         owner_token: z.string().optional(),
         conversation_id: z.string().optional(),
         task_id: taskIdSchema.optional(),
+        window: z
+          .boolean()
+          .optional()
+          .describe('Default true. Pass false when you will show `panel_page_url` in your own built-in browser pane instead of popping a window'),
       },
     },
     async (a) => {
       if (panelMode === 'window') {
         const wanted = a.task_id === undefined ? null : idOf(a.task_id);
+        if (a.window === false) {
+          const page = await panelPageUrl(getHost() ?? '', wanted);
+          if (!page) return { content: [{ type: 'text' as const, text: NOT_RUNNING_MESSAGE }], isError: true };
+          if (wanted) await selectInDaemonPanel(wanted);
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify({ panel_page_url: page, note: '在你的内置浏览器打开（已有 AgentHub 标签就在那个标签里导航过去），不弹外部窗口。' }),
+              },
+            ],
+          };
+        }
         let result: string;
         try {
           result = ((await callDaemon('POST', '/api/panel/open', { task_id: wanted, host: getHost() })) as { result?: string }).result ?? '';
@@ -556,7 +594,7 @@ function registerAppSurface(
 }
 
 export function buildAgentHubServer(): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
   const scopes = createScopes();
   let ui = false;
   let panelMode: PanelMode = 'window';
@@ -593,7 +631,12 @@ export function buildAgentHubServer(): McpServer {
         scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: a.conversation_id?.trim() });
       }
       if (!ui) return r;
-      return { ...r, structuredContent: await spawnCard(spawned, a, panelMode === 'window' ? (getHost() ?? '') : null) };
+      const card = await spawnCard(spawned, a, panelMode === 'window' ? (getHost() ?? '') : null);
+      if (typeof card.panel_page_url === 'string') {
+        // 主控也要看到面板地址：有内置浏览器的宿主（Claude 桌面）按服务说明把它开在右侧
+        r.content[0]!.text = JSON.stringify({ ...spawned, panel_page_url: card.panel_page_url });
+      }
+      return { ...r, structuredContent: card };
     },
   );
 

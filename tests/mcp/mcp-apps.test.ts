@@ -146,14 +146,25 @@ test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，�
   assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } });
 
   const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
-  const card = sp.structuredContent as { task_id: string; panel_url?: string };
+  const card = sp.structuredContent as { task_id: string; panel_url?: string; panel_page_url?: string };
   assert.equal(card.panel_url, `http://127.0.0.1:${s.port}/open-panel?task=${card.task_id}&host=claude`);
+  const page = `http://127.0.0.1:${s.port}/?host=claude&task=${card.task_id}`;
+  assert.equal(card.panel_page_url, page);
+  assert.equal(JSON.parse(textOf(sp)).panel_page_url, page, '主控在文字结果里也看得到面板地址');
+  assert.match(client.getInstructions() ?? '', /built-in browser[\s\S]*panel_page_url/, '服务说明进主控提示词：有内置浏览器就开在里面');
+
 
   const r = await client.callTool({ name: 'open_panel', arguments: { task_id: card.task_id } });
   assert.notEqual(r.isError, true);
   assert.match(textOf(r), /独立小窗/);
   assert.equal(r.structuredContent, undefined);
   assert.deepEqual(opened, [`http://127.0.0.1:${s.port}/?host=claude&task=${card.task_id}`]);
+
+  // 有内置浏览器的主控：window: false 只要地址、不弹窗，并让已开的面板选中任务
+  const quiet = await client.callTool({ name: 'open_panel', arguments: { task_id: card.task_id, window: false } });
+  assert.equal(JSON.parse(textOf(quiet)).panel_page_url, page);
+  assert.equal(opened.length, 1, 'window: false 不弹窗');
+  assert.equal((await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: { host: 'claude' } } })).body.pending_select_task_id, card.task_id);
 });
 
 test('conversation_id 与 conversation_title：多次 spawn 与 open_panel 确定性归组并透传可读标题', async (t) => {
