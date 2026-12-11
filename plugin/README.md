@@ -9,6 +9,6 @@
 
 注意：
 
-- `mcp_config.json` 里写的是本机仓库绝对路径，仓库挪位置要跟着改。
+- `mcp_config.json` 里的 `C:/path/to/AgentHub` 是占位路径，用之前换成你的仓库绝对路径。
 - 清单字段按最小集编写，**尚未在真实的 Antigravity 插件加载器上验证**。
 - 使用前先在独立终端运行 `agenthub start`。
