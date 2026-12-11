@@ -1,7 +1,8 @@
 # AgentHub 完整架构伪代码蓝图（阶段 3 编码前防屎山闸门）
 
 状态：已审定（阶段 3 闸门已于 2026-12-06 通过；同步 S1–S7、2026-12-07 轻量化改造与 2026-12-08 面板方案 A，已由 `tests/architecture.test.ts` 自动化守卫）· 修订 2026-12-08  
-配套文档：[design.md](./design.md)、[requirements.md](./requirements.md)
+配套文档：[design.md](./design.md)、[requirements.md](./requirements.md)  
+TODO 勾选状态于 2026-12-10 对照代码与测试文件核对过。
 
 > **阅读与编码硬规则（防屎山 4 条红线）**：
 > 1. 每个文件都写死了**「允许导入白名单」**——严禁越界导入，保证 6 层架构全局无环；
@@ -18,7 +19,7 @@
 - **允许导入**：无。
 - **核心类型**：
   ```ts
-  export type HarnessType = 'claude' | 'codex' | 'agy';
+  export type HarnessType = 'claude' | 'codex' | 'agy' | 'dsh';
 
   export type TaskState =
     | 'starting' | 'working' | 'idle'
@@ -108,7 +109,7 @@
   - `HubEvent`：`actor`、`userText`、`turnStartedAt`、`steps`、`files`、`handbackId`、`handbackPackage`；
   - 新类型：`TurnStep`、`PanelTurnItem`、`HandbackPackage`（见 [design.md](./design.md) §6.3）。
 - **TODO**：
-  - [ ] 补全 `TranscriptMessage`、`UiStreamMessage` 与 `DEFAULT_CONFIG`。
+  - [x] 补全 `TranscriptMessage`、`UiStreamMessage` 与 `DEFAULT_CONFIG`。
 
 ### 2. `src/shared/paths.ts`
 - **大白话**：统一把不同 CLI 吐出的奇葩路径写成标准 Windows 路径，并按开源标准决定数据存哪。
@@ -133,7 +134,7 @@
     // 兼容 "#1" 与 "1"，去掉前导 "#" 后校验无前导零纯正整数字符串（最长 15 位），非法抛 ValidationError
   ```
 - **TODO**：
-  - [ ] 使用 `node:test` 覆盖 `normalizeWinPath`、`normalizeTaskId`、`resolveDataDir` 单测。
+  - [x] 使用 `node:test` 覆盖 `normalizeWinPath`、`normalizeTaskId`、`resolveDataDir` 单测。
 
 ### 3. `src/shared/protocol-utils.ts`
 - **大白话**：切分流式 JSON 行、扛住偶尔损坏的 JSON 碎片、截断超长回复、以及给子进程准备干净环境变量。
@@ -154,7 +155,7 @@
     // 仅作 TS 侧基准对照与测试参考；C 侧 job-guard.c 的真实转义通过 job-guard + 打印 argv 的小 exe 做端到端测试
   ```
 - **TODO**：
-  - [ ] 为 `safeParseJsonLine` 与 `escapeWinMsvcArg`（空串、空格、尾部反斜杠、嵌套双引号、JSON 串 `{"mcpServers":{}}`）编写 `node:test` 单测。
+  - [x] 为 `safeParseJsonLine` 与 `escapeWinMsvcArg`（空串、空格、尾部反斜杠、嵌套双引号、JSON 串 `{"mcpServers":{}}`）编写 `node:test` 单测。
 
 ---
 
@@ -190,7 +191,7 @@
     // 文件不存在返回 fallback；JSON 损坏抛错不静默回落（防下次写盘覆盖损坏前数据）
   ```
 - **TODO**：
-  - [ ] 用 `node:test` 压测并发写同一文件与 `"events"` 队列下 `append + prune` 交错执行零丢失、零自锁。
+  - [x] 用 `node:test` 压测并发写同一文件与 `"events"` 队列下 `append + prune` 交错执行零丢失、零自锁。
 
 ### 5. `src/infra/runtime-file.ts`
 - **大白话**：极薄独立模块，只负责读写 `runtime.json`（端口、PID、主令牌），让 MCP 和 CLI 不用牵扯任何任务登记表代码。
@@ -218,7 +219,7 @@
   }
   ```
 - **TODO**：
-  - [ ] 覆盖 `node:test`：Bearer 无 Origin 通过、跨站 Origin 拒绝、伪造 Host 拒绝。
+  - [x] 覆盖 `node:test`：Bearer 无 Origin 通过、跨站 Origin 拒绝、伪造 Host 拒绝。
 
 ### 7. `native/job-guard.c` & `src/infra/job-object.ts`
 - **大白话**：Windows 专属小看门人，干两件事：① 把每个后台子代理关进独立“进程笼子”，崩了或强杀时连带清光孙子进程；② 帮 `agenthub start` 尝试跳出主控的笼子独立运行。
@@ -267,7 +268,7 @@
   export function spawnInJob(opts: SpawnInJobOpts): GuardedProcess
   ```
 - **TODO**：
-  - [ ] 写 `scripts/build-job-guard.ps1`、强杀子孙进程测试、以及“job-guard + 打印 argv 小 exe”端到端转义测试。
+  - [x] 写 `scripts/build-job-guard.ps1`、强杀子孙进程测试、以及“job-guard + 打印 argv 小 exe”端到端转义测试。
 
 ### 8. `src/infra/win-process.ts`
 - **大白话**：帮程序在 Windows 上找到三家真正的 `.exe` 文件（绝不误启 `.cmd`/`.bat`），以及安全弹出原生终端和打开浏览器。
@@ -321,7 +322,7 @@
     // 使用 %SystemRoot%\System32\rundll32.exe url.dll,FileProtocolHandler <url>（仅放行 http://127.0.0.1:<port>/ 与 http://localhost:<port>/），绝不用 explorer.exe（管理员终端下带查询串会误弹文档文件夹）或 cmd /c start
   ```
 - **TODO**：
-  - [ ] 阶段 4 实测 Scoop Node 下 `@openai/codex@0.174.0` 原生 `.exe` 的精确路径查找逻辑。
+  - [x] 阶段 4 实测 Scoop Node 下 `@openai/codex@0.174.0` 原生 `.exe` 的精确路径查找逻辑。
 
 ### 9. `src/infra/workspace-diff.ts`
 - **大白话**：轻量跑一次 `git status`，补抓 Codex 用 PowerShell 直接写文件时没报出来的改动。
@@ -382,7 +383,7 @@
   }
   ```
 - **TODO**：
-  - [ ] `node:test` 覆盖：崩溃重启高水位不重号、先写 meta 再写 jsonl 裁剪一致性、无自锁、`cursor_expired`、先落盘后唤醒顺序、并发多 waiter 不互吞。
+  - [x] `node:test` 覆盖：崩溃重启高水位不重号、先写 meta 再写 jsonl 裁剪一致性、无自锁、`cursor_expired`、先落盘后唤醒顺序、并发多 waiter 不互吞。
 
 ---
 
@@ -509,7 +510,7 @@
     // - daemon_stop：working -> idle，starting 有会话 -> idle / 无会话 -> failed，handing_off 按重启恢复，takeover 及静态态保持不变
   ```
 - **TODO**：
-  - [ ] 用 `node:test` 遍历全部 `(TaskState × StateAction)` 组合做穷举测试。
+  - [x] 用 `node:test` 遍历全部 `(TaskState × StateAction)` 组合做穷举测试。
 
 ### 19. `src/core/conflict-tracker.ts`
 - **大白话**：盯住每个文件夹里各个子代理改了哪些文件，发现两家改了同一个就报“可能冲突”。
@@ -605,9 +606,9 @@
   - `archiveTask(taskId, archived)`、`getPanelTaskDetail(taskId)`（不含 `ownerToken`）。
   - 状态机动作新增 `panel_takeover` / `human_turn_start` / `human_turn_end`。
 - **TODO**：
-  - [ ] 所有适配器回调（`onTurnCompleted`、`onProcessExited`、`onQuotaExhausted`、`onSessionReady`）统一进 `withTaskLock` 并先校验 `generation === rt.generation`。
-  - [ ] `handing_off` 期间丢弃任何自然结束的 `onTurnCompleted`。
-  - [ ] 阶段 4 实现 `getAttachSpec(taskId)`（校验 `canAcceptAttach`，不满足抛 409）。
+  - [x] 所有适配器回调（`onTurnCompleted`、`onProcessExited`、`onQuotaExhausted`、`onSessionReady`）统一进 `withTaskLock` 并先校验 `generation === rt.generation`。
+  - [x] `handing_off` 期间丢弃任何自然结束的 `onTurnCompleted`。
+  - [x] 阶段 4 实现 `getAttachSpec(taskId)`（校验 `canAcceptAttach`，不满足抛 409）。
 
 
 ### 20a. `src/core/task-input.ts`

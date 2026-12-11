@@ -2,6 +2,13 @@
 
 状态：已审定（阶段 0 与阶段 1 闸门已于 2026-12-06 通过）· 修订 2026-12-06
 
+> 本文保留立项时的原貌，下列内容后来已改，以 [decisions.md](./decisions.md) 为准（2026-12-10 整理）：
+> - §2 观测面：本地状态网页已删除，现在只有一套 AgentHub 面板，并嵌进各家桌面端。
+> - §2 接手面：主路径改为在面板里直接和子代理聊，弹原生终端退为备用；“彻底接管”按钮已取消。
+> - §4 首批接入：之后又接入了 DeepSeek Harness（子代理与主控）。
+> - §4 本地服务安全：面板改为免登录，不再种 Cookie。
+> - §5：归档与删除任务现在支持；原生侧边面板没有留到第二版，已经做了。
+
 ## 1. 背景
 
 - 订阅与 Harness：Claude（账号 A 用桌面端，账号 B 用 Claude Code CLI）、Google AI Pro（Antigravity app 与 `agy` CLI）、ChatGPT（Codex app 与 CLI）、DeepSeek 官方 API 的 DeepSeek Harness（未来可能增减其他 Harness，如 `minimax-code`、`kimi-code` 等）。
