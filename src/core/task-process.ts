@@ -1,4 +1,4 @@
-// 蓝图 #20f · Layer 4：后台进程生命周期——启动 / resume 进程、适配器回调落位、重启恢复与 agenthub stop。
+// Layer 4：后台进程生命周期——启动 / resume 进程、适配器回调落位、重启恢复与 agenthub stop。
 // 允许导入：../shared/types.js、../shared/protocol-utils.js、../shared/model-catalog.js、../adapters/adapter.js（仅类型）、
 //           ./state-machine.js、./panel-timeline.js、./task-context.js、./task-turns.js、./task-handoff.js。
 //
@@ -239,7 +239,7 @@ export class TaskProcess {
   // ───────────────────────────── 重启恢复与停机 ─────────────────────────────
 
   /**
-   * Daemon 启动时调用（requirements §4「Daemon 重启后的状态恢复规则」）：
+   * Daemon 启动时调用：
    * working → idle + interrupted_by_restart；starting → 有会话 idle + interrupted_by_restart / 无会话 failed + failed；
    * handing_off → 按 detachMode 转 takeover_done / detached（无会话 failed）；takeover → 进入重连窗口，超时按 detachMode 落位。
    */
@@ -274,7 +274,7 @@ export class TaskProcess {
   }
 
   /**
-   * agenthub stop（decisions 第 38 行）：清定时器 → 退役全部后台进程并发优雅关闭（超时强杀）→
+   * agenthub stop：清定时器 → 退役全部后台进程并发优雅关闭（超时强杀）→
    * 逐个进锁把 working / starting 落位并写事件 → 核对后台进程零残留 → 返回统计。接手中的原生终端不受影响。
    */
   async gracefulStopAll(): Promise<StopReport> {

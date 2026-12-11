@@ -1,4 +1,4 @@
-// 蓝图 #20e · Layer 4：原生终端接手（S6）——handoff / 彻底接管、attach 准入与长连接、终端拉起与连接等待定时器。
+// Layer 4：原生终端接手（S6）——handoff / 彻底接管、attach 准入与长连接、终端拉起与连接等待定时器。
 // 允许导入：../shared/types.js、./task-input.js、./task-context.js、./task-turns.js、./task-native.js。
 //
 // 单写者：有后台进程时只标 expectedExit 并关闭它，【绝不直接拉起终端】——唯一拉起点在

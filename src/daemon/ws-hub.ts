@@ -1,4 +1,4 @@
-// 蓝图 #21h · Layer 5：WebSocket 中枢——浏览器推送通道（/ws/ui）与原生终端 attach 通道（/ws/attach/:id）。
+// Layer 5：WebSocket 中枢——浏览器推送通道（/ws/ui）与原生终端 attach 通道（/ws/attach/:id）。
 // 允许导入：node:http（仅类型）、node:crypto、ws、./http-types.js（仅类型）、./http-views.js、./request-guard.js（仅类型）。
 //
 // - WebSocket 实例只留在本层（uiClients / attachWsMap），核心层只认字符串 connId；推给浏览器的消息一律经 uiView 脱敏。

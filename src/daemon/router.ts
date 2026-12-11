@@ -1,4 +1,4 @@
-// 蓝图 #21j · Layer 5：请求分发——子代理拦截、Host 白名单、/api/ 路由匹配与鉴权、面板网页入口。
+// Layer 5：请求分发——子代理拦截、Host 白名单、/api/ 路由匹配与鉴权、面板网页入口。
 // 允许导入：node:http（仅类型）、../core/task-manager.js、./http-types.js（仅类型）、./http-util.js、./request-guard.js（仅类型）、./panel-page.js（仅类型）。
 //
 // - 每个请求先过子代理来源检查，再校验 Host 白名单；/api/ 之外只有 GET /open-panel 与 GET|HEAD / 和 /panel，其余一律 404。

@@ -1,8 +1,8 @@
-// 蓝图 #24 · Layer 5：给人在终端敲的 agenthub 命令。
-// 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../shared/protocol-utils.js（S6 新增，评审包已注明）、
+// Layer 5：给人在终端敲的 agenthub 命令。
+// 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../shared/protocol-utils.js、
 //           ../infra/runtime-file.js、../infra/win-process.js（绝不导入 registry-store 或 adapters）。
 //
-// 第一件事先查 AGENTHUB_CHILD=1：是子代理就拦下除 --version / --help 外的全部子命令（decisions 第 19 行）。
+// 第一件事先查 AGENTHUB_CHILD=1：是子代理就拦下除 --version / --help 外的全部子命令。
 // S5：start / stop / ui；S6：attach / watch。
 
 import { spawn } from 'node:child_process';

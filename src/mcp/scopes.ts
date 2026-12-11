@@ -1,4 +1,4 @@
-// 蓝图 #23e · Layer 5：面板的对话作用域表——scope_id ↔ owner_token 的进程内映射。
+// Layer 5：面板的对话作用域表——scope_id ↔ owner_token 的进程内映射。
 // 允许导入：../infra/security.js、./tool-util.js。
 //
 // - iframe 只拿到不透明的 scope_id，归属令牌只留在本进程内存里；MCP 进程重启后旧 scope_id 失效（调用方返回 expired）。

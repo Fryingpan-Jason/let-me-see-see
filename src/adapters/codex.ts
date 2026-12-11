@@ -1,4 +1,4 @@
-// 蓝图 #15 · Layer 3：跟官方原生 codex.exe 讲 app-server --stdio（JSONL，不带 "jsonrpc":"2.0"），关前先退订防漏内存。
+// Layer 3：跟官方原生 codex.exe 讲 app-server --stdio（JSONL，不带 "jsonrpc":"2.0"），关前先退订防漏内存。
 // 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:path、node:os。
 //
 // 实测（S7，codex-cli 0.174.0）：

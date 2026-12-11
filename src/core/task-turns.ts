@@ -1,4 +1,4 @@
-// 蓝图 #20c · Layer 4：回合与时间线——开 / 收回合、人类回合收尾、分层交还包、回合后的工作区差量扫描。
+// Layer 4：回合与时间线——开 / 收回合、人类回合收尾、分层交还包、回合后的工作区差量扫描。
 // 允许导入：../shared/types.js、../shared/protocol-utils.js、./panel-timeline.js、./task-context.js。
 //
 // 锁内方法（beginTurn / endTurn / endHumanTurn / stopHumanTurn 等）只能在 withTaskLock 里调用；

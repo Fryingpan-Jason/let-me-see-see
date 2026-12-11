@@ -1,6 +1,6 @@
 /*
  * 测试辅助：把自己收到的 argv[1..] 以 UTF-8 JSON 数组打印到 stdout。
- * 用于“job-guard + 打印 argv 的小 exe”端到端转义测试（蓝图 #7 TODO）。
+ * 用于“job-guard + 打印 argv 的小 exe”端到端转义测试。
  * 由 scripts/build-job-guard.ps1 编译到 .local/build/test-bin/print-argv.exe（不进 Git）。
  */
 #ifndef UNICODE

@@ -1,4 +1,4 @@
-// 蓝图 #3 · Layer 0：流式 JSON 行切分、容错解析、长文本截断、子进程干净环境、MSVC 参数转义基准。
+// Layer 0：流式 JSON 行切分、容错解析、长文本截断、子进程干净环境、MSVC 参数转义基准。
 // 允许导入：无（Buffer、TextDecoder、NodeJS.ProcessEnv 均为全局）。
 
 /**
@@ -43,7 +43,7 @@ export function truncateText(text: string, maxChars: number): { text: string; tr
 
 /**
  * 子进程不得继承的 API Key 类变量：AgentHub 只经各家订阅登录态驱动官方进程，
- * 残留的 Key 会让官方 CLI 静默改走 API 计费账号（decisions.md 第 6 行）。
+ * 残留的 Key 会让官方 CLI 静默改走 API 计费账号。
  */
 export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'ANTHROPIC_API_KEY',
@@ -53,7 +53,7 @@ export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
-  'DEEPSEEK_API_KEY', // dsh 先认环境变量里的密钥；去掉才走 DSH 自己保存的登录态（decisions 2026-12-10）
+  'DEEPSEEK_API_KEY', // dsh 先认环境变量里的密钥；去掉才走 DSH 自己保存的登录态
 ];
 
 /**

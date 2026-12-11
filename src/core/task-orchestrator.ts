@@ -1,4 +1,4 @@
-// 蓝图 #20h · Layer 4：主控回合（S4 / S5）——spawn / reply（含空闲回收后的自动 resume）/ cancel / abort / claim /
+// Layer 4：主控回合（S4 / S5）——spawn / reply（含空闲回收后的自动 resume）/ cancel / abort / claim /
 // transcript，以及网页按钮 [继续放行] / [重试]。
 // 允许导入：../shared/types.js、../shared/paths.js、../shared/protocol-utils.js、../infra/security.js、
 //           ../adapters/adapter.js（仅类型）、./panel-timeline.js、./task-input.js、./task-context.js、

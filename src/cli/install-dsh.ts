@@ -1,4 +1,4 @@
-// DeepSeek Harness 桌面端插件安装器（decisions 2026-12-10）：把仓库里的 dsh-plugin/ 填上本机路径生成到数据目录，
+// DeepSeek Harness 桌面端插件安装器：把仓库里的 dsh-plugin/ 填上本机路径生成到数据目录，
 // 再用 DSH 自带的 pnpm 装进桌面端 profile（~/.dsh/profiles/desktop），并把它登记为 profile 的 bundle——与 DSH 插件管理器装本地插件做的是同一件事。
 // 允许导入：node:child_process、node:fs/promises、node:path、node:os。
 

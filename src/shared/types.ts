@@ -1,4 +1,4 @@
-// 蓝图 #1 · Layer 0：全仓数据结构与消息格式字典（前后端与 CLI 共用）。
+// Layer 0：全仓数据结构与消息格式字典（前后端与 CLI 共用）。
 // 允许导入：无。
 
 export type HarnessType = 'claude' | 'codex' | 'agy' | 'dsh';
@@ -179,7 +179,7 @@ export interface AttachSpec {
   envExtra: Record<string, string>; // 必含 AGENTHUB_CHILD="1"
 }
 
-// ---- 以下为蓝图 #1 TODO 补全项 ----
+// ---- 会话历史、界面推送与默认配置 ----
 
 /** 统一后的会话历史块：三家官方读回接口的结果都折算成这一形状。 */
 export type TranscriptBlock =
@@ -198,7 +198,7 @@ export interface TranscriptMessage {
 
 /**
  * Daemon 经 WS /ws/ui 推给状态页的消息。
- * 暂定形状：S5/S6 实现 http-server 与 web/ 时按需细化，变更须同步评审包。
+ * 推送给界面的消息。
  */
 export type UiStreamMessage =
   | { kind: 'task_updated'; task: TaskRecord }
@@ -215,7 +215,7 @@ export type UiStreamMessage =
     }
   | { kind: 'text_delta'; taskId: string; text: string };
 
-/** 首轮注入的限定授权包装语默认值（decisions.md 2026-12-06 第 17 行）。 */
+/** 首轮注入的限定授权包装语默认值。 */
 export const DEFAULT_AUTH_WRAPPER_PROMPT = [
   '【AgentHub 授权范围】你是由主控代理派发的子代理，本轮以全自动模式运行。',
   '你只被授权：在当前工作目录内读写文件，以及执行常规本地命令（如构建、测试、查看状态），上述已授权范围内的操作无需再向用户口头请求确认。',

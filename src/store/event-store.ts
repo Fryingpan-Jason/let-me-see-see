@@ -1,7 +1,7 @@
-// 蓝图 #12 · Layer 2：给所有事件编全局递增号，先确保落盘再叫醒等结果的主控；按全局规则裁剪旧事件。
+// Layer 2：给所有事件编全局递增号，先确保落盘再叫醒等结果的主控；按全局规则裁剪旧事件。
 // 允许导入：../shared/types.js、../infra/atomic-fs.js。
 //
-// 持久化（design §3.2 / §4.3）：
+// 持久化：
 // - events.jsonl：每行一条 HubEvent；正常追加只写这一个文件。
 // - events-meta.json：{ highWaterSeq, minRetainedSeq }；只在裁剪时写，且【先写 meta、再原子重写 jsonl】。
 // - 两个文件的全部写操作都在同一逻辑队列 "events" 里，回调内只调 *Unqueued 函数（零嵌套自锁）。

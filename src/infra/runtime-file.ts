@@ -1,4 +1,4 @@
-// 蓝图 #5 · Layer 1：只读写 runtime.json（端口、PID、主令牌），让 MCP 与 CLI 不牵扯任务登记表代码。
+// Layer 1：只读写 runtime.json（端口、PID、主令牌），让 MCP 与 CLI 不牵扯任务登记表代码。
 // 允许导入：node:path、../shared/types.js、../shared/paths.js、./atomic-fs.js。
 //
 // dataDir 参数仅为测试注入；生产调用一律省略，走 resolveDataDir()。

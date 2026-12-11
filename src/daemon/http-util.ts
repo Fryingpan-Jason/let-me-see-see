@@ -1,4 +1,4 @@
-// 蓝图 #21b · Layer 5：HTTP 层的无状态小工具——响应头 / JSON 与 HTML 发送、请求体与查询参数解析、错误到状态码的映射、路由类型。
+// Layer 5：HTTP 层的无状态小工具——响应头 / JSON 与 HTML 发送、请求体与查询参数解析、错误到状态码的映射、路由类型。
 // 允许导入：node:http（仅类型）、../shared/paths.js、../store/config-store.js、../store/registry-store.js、../core/task-manager.js。
 //
 // - 不持有任何状态；所有响应都带 SECURITY_HEADERS，绝不返回 CORS 放行头。

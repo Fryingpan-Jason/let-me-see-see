@@ -1,9 +1,9 @@
-// 蓝图 #16b · Layer 3：跟 DeepSeek Harness 桌面端自带的 CLI 讲标准 ACP（--profile acp），用 DSH 自己保存的登录态干活。
+// Layer 3：跟 DeepSeek Harness 桌面端自带的 CLI 讲标准 ACP（--profile acp），用 DSH 自己保存的登录态干活。
 // 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:os、node:path、node:zlib。
 //
 // 实测（2026-12-10，DSH 0.2.2-rc.5）：
 // - headless profile 官方刻意关掉 credentials / authorization / deepseek-account，只认环境变量里的密钥；
-//   acp profile 不关，沿用桌面端登录（账号余额或导入的 API key）——所以走 ACP（decisions 2026-12-10）。
+//   acp profile 不关，沿用桌面端登录（账号余额或导入的 API key）——所以走 ACP。
 // - 启动：DeepSeek Harness.exe --expose-internals <app.asar 内 dsh-desktop-host/lib/cli.js> --profile acp，
 //   子进程环境 ELECTRON_RUN_AS_NODE=1（与官方 dsh.cmd 等价）；首次会在 ~/.dsh/profiles/acp 生成配置骨架。
 // - initialize 回 protocolVersion 1；session/new 返回 UUID 会话号与 configOptions：model 的取值是 JSON 串
@@ -51,7 +51,7 @@ export function buildDshArgs(exe: string, patchFile: string): string[] {
   return ['--expose-internals', dshCliEntry(exe), '--profile', 'acp', '--patch', patchFile];
 }
 
-// ───────────────────────────── 沙箱：工作区可写 + 不过问（decisions 2026-12-10 最后一条） ─────────────────────────────
+// ───────────────────────────── 沙箱：工作区可写 + 不过问 ─────────────────────────────
 
 export const DSH_PATCH_FILE_NAME = 'dsh-acp.patch.yml';
 

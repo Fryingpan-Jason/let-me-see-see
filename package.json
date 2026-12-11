@@ -2,6 +2,7 @@
   "name": "agenthub",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "本机底座：任意官方 Harness 当主控，调度任意官方 Harness 当子代理",
   "type": "module",
   "engines": {

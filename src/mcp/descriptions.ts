@@ -1,11 +1,11 @@
-// 蓝图 #23a · Layer 5：MCP 对外文案——服务说明、7 个标准工具与面板工具的描述、固定提示语。
+// Layer 5：MCP 对外文案——服务说明、7 个标准工具与面板工具的描述、固定提示语。
 // 允许导入：无（纯常量）。
 //
-// - 工具描述文案逐字取自 design.md §7.1；改一个字都会影响主控的行为，必须同步 design 与 tests/mcp 的断言。
+// - 工具描述会直接影响主控的行为，改动时同步 tests/mcp 的断言。
 // - SERVER_INSTRUCTIONS 进每个主控的系统提示词：只讲面板在哪看、怎么按宿主打开、怎么归组。
 
 /**
- * Daemon 未运行时的提示（Aaron 拍板 1.B）：请用户在自己的独立终端里启动。
+ * Daemon 未运行时的提示：请用户在自己的独立终端里启动。
  * 实测 Antigravity 的 run_command 会在命令结束时回收 agenthub start 拉起的 Daemon，主控别在受限命令框里自己起。
  */
 export const NOT_RUNNING_MESSAGE =

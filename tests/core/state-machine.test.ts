@@ -1,4 +1,4 @@
-// 穷举测试：requirements.md §4 的期望表在这里独立手写一遍（不从实现推导），
+// 穷举测试：状态许可表在这里独立手写一遍（不从实现推导），
 // 再遍历全部 10 状态 × 21 动作 × 4 种 ctx 组合，逐一比对。
 
 import { test } from 'node:test';
@@ -33,7 +33,7 @@ const SPEC: Partial<Record<TaskState, Partial<Record<StateAction, Expect>>>> = {
     daemon_restart: 'idle',
     daemon_stop: 'idle',
   },
-  // D1（Aaron 2026-12-06）：idle / paused / quota 点 [彻底接管] 先进 handing_off(detach=true) 再弹原生 CLI
+  // idle / paused / quota 点 [彻底接管] 先进 handing_off(detach=true) 再弹原生 CLI
   idle: {
     panel_takeover: 'takeover_done',
     human_turn_start: 'working',
@@ -105,7 +105,7 @@ const CTXS: TransitionCtx[] = [
   { hasSessionId: true, detachMode: true },
 ];
 
-test('穷举：10 状态 × 21 动作 × 4 种上下文与 requirements §4 完全一致', () => {
+test('穷举：10 状态 × 21 动作 × 4 种上下文与期望表完全一致', () => {
   let checked = 0;
   const mismatches: string[] = [];
   for (const state of TASK_STATES) {

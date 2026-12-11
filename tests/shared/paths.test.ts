@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { normalizeTaskId, normalizeWinPath, resolveDataDir, ValidationError } from '../../src/shared/paths.js';
 
 test('normalizeWinPath：agy 前导斜杠、正斜杠、盘符大小写、尾部分隔符', () => {
-  assert.equal(normalizeWinPath('/d:/Develop/Projects/AgentHub/src/a.ts'), 'd:\\Develop\\Projects\\AgentHub\\src\\a.ts');
-  assert.equal(normalizeWinPath('D:\\Develop\\x\\'), 'd:\\Develop\\x');
+  assert.equal(normalizeWinPath('/d:/code/AgentHub/src/a.ts'), 'd:\\code\\AgentHub\\src\\a.ts');
+  assert.equal(normalizeWinPath('D:\\code\\x\\'), 'd:\\code\\x');
   assert.equal(normalizeWinPath('D:/a//b/./c/../d'), 'd:\\a\\b\\d');
   assert.equal(normalizeWinPath('/D:/'), 'd:\\');
   assert.equal(normalizeWinPath('d:\\'), 'd:\\');
@@ -52,7 +52,7 @@ test('resolveDataDir：AGENTHUB_DATA_DIR 覆写优先', () => {
 test('resolveDataDir：覆写必须是绝对路径，且不得指向仓库 .local', () => {
   assert.throws(() => resolveDataDir({ AGENTHUB_DATA_DIR: 'data' }, 'win32', 'C:\\Users\\u'), ValidationError);
   assert.throws(
-    () => resolveDataDir({ AGENTHUB_DATA_DIR: 'D:\\Develop\\Projects\\AgentHub\\.local\\data' }, 'win32', 'C:\\Users\\u'),
+    () => resolveDataDir({ AGENTHUB_DATA_DIR: 'D:\\code\\AgentHub\\.local\\data' }, 'win32', 'C:\\Users\\u'),
     ValidationError,
   );
   assert.throws(

@@ -1,4 +1,4 @@
-// 蓝图 #21g · Layer 5：面板网页的两个非 API 入口——GET / 与 /panel（独立网页面板，内联首屏快照 + CSP 哈希）、GET /open-panel（聊天卡片唤起小窗）。
+// Layer 5：面板网页的两个非 API 入口——GET / 与 /panel（独立网页面板，内联首屏快照 + CSP 哈希）、GET /open-panel（聊天卡片唤起小窗）。
 // 允许导入：node:http（仅类型）、node:fs、node:path、node:crypto、../shared/paths.js、./http-types.js、./http-util.js、./panel-windows.js、./panel-actions.js（仅类型）。
 //
 // - 面板页：读构建好的单文件 panel.html，把首屏快照作为非执行的 JSON 数据块写进页面（首屏零请求），CSP 只按哈希放行页面自带的那段模块脚本；
@@ -57,7 +57,7 @@ export function createPanelPages(
     const boot = await panelSnapshot({ host: q.get('host') ?? undefined, selected_task_id: q.get('task') ?? undefined }).catch(() => null);
     const json = JSON.stringify(boot).replace(/</g, '\\u003c');
     const body = `${html.slice(0, at)}<script type="application/json" id="agenthub-boot">${json}</script>\n${html.slice(at)}`;
-    // 只允许 DSH 桌面窗口把面板嵌进右侧栏（decisions 2026-12-10）：X-Frame-Options 只有 DENY / SAMEORIGIN 两档，
+    // 只允许 DSH 桌面窗口把面板嵌进右侧栏：X-Frame-Options 只有 DENY / SAMEORIGIN 两档，
     // 放行单个来源只能靠 CSP frame-ancestors，所以这一页不发 X-Frame-Options
     const { 'X-Frame-Options': _denyAll, ...headers } = SECURITY_HEADERS;
     res.writeHead(200, {

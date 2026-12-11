@@ -1,4 +1,4 @@
-// 蓝图 #7 TODO：job-guard 端到端转义、退出码与 stdio 透传、强杀整棵子孙、父进程死亡连坐、--detach-launch。
+// job-guard 端到端转义、退出码与 stdio 透传、强杀整棵子孙、父进程死亡连坐、--detach-launch。
 // 依赖 scripts/build-job-guard.ps1 的产物：bin/job-guard.exe 与 .local/build/test-bin/print-argv.exe。
 
 import { test } from 'node:test';

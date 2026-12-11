@@ -1,8 +1,8 @@
-// 蓝图 #21 · Layer 5：只听 127.0.0.1 的本地门面——组合根，把鉴权、面板网页（/ 与 /panel）、REST API、两路 WebSocket（/ws/ui、/ws/attach/:id）接成一个 http.Server。
+// Layer 5：只听 127.0.0.1 的本地门面——组合根，把鉴权、面板网页（/ 与 /panel）、REST API、两路 WebSocket（/ws/ui、/ws/attach/:id）接成一个 http.Server。
 // 允许导入：node:http、./http-types.js、./http-util.js、./http-views.js、./request-guard.js、./ws-hub.js、./panel-windows.js、./panel-actions.js、
 //           ./panel-page.js、./api-routes.js、./router.js。
 //
-// - 本文件只做组装与对外导出（createHttpServer / statusUrl / 视图函数 / 常量均沿用原路径）；具体职责见各子模块（蓝图 #21a–#21j）：
+// - 本文件只做组装与对外导出（createHttpServer / statusUrl / 视图函数 / 常量均沿用原路径）；具体职责见各子模块：
 //   http-types（类型）、http-util（无状态工具）、http-views（snake_case 视图）、request-guard（准入）、ws-hub（WebSocket）、
 //   panel-windows（小窗存活与节流）、panel-actions（面板动作与快照）、panel-page（网页入口）、api-routes（REST 路由表）、router（分发）。
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager。

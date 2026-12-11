@@ -1,5 +1,5 @@
 /*
- * 蓝图 #7 · native/job-guard.c：Windows 专属小看门人（纯 Win32 API，零第三方依赖）。
+ * native/job-guard.c：Windows 专属小看门人（纯 Win32 API，零第三方依赖）。
  * 编译：scripts/build-job-guard.ps1（MSVC，/MT 静态链接 CRT）。
  *
  * 模式一（每任务进程笼子）：

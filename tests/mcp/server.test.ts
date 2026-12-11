@@ -49,7 +49,7 @@ test('子代理模式（AGENTHUB_CHILD=1）：工具列表为空，调用一律�
   assert.equal(text(r), CHILD_REFUSED_MESSAGE);
 });
 
-test('7 个工具与 design §7.1 文案一致；经 runtime.json + 真实 HTTP 完成 spawn / wait / status / 归属校验', async (t) => {
+test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 spawn / wait / status / 归属校验', async (t) => {
   const dataDir = await makeDataDir(t);
   const config = new ConfigStore(path.join(dataDir, 'config.json'));
   await config.load();

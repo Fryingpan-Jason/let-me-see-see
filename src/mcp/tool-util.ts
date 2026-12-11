@@ -1,4 +1,4 @@
-// 蓝图 #23c · Layer 5：工具调用的公共外壳——结果包装、任务号 / 参数小工具、归属令牌脱敏。
+// Layer 5：工具调用的公共外壳——结果包装、任务号 / 参数小工具、归属令牌脱敏。
 // 允许导入：zod、../shared/paths.js、./daemon-client.js、./descriptions.js。
 //
 // - run：把一次 Daemon 调用包成 MCP 文本结果；DaemonNotRunning 统一转成“AgentHub 未运行”提示（isError），其余错误原样带出消息。

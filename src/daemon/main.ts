@@ -1,6 +1,6 @@
-// 蓝图 #22 · Layer 5：Daemon 启动开关——装好所有组件、恢复断电前状态、写 runtime.json、听关闭信号体面收尾。
+// Layer 5：Daemon 启动开关——装好所有组件、恢复断电前状态、写 runtime.json、听关闭信号体面收尾。
 // 允许导入：../shared/paths.js、../infra/runtime-file.js、../infra/security.js、../infra/win-process.js、../store/*、
-//           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（S5 新增：写 daemon.log，评审包已注明）、
+//           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、
 //           ../infra/job-object.js（入站连接进程组守卫）。
 //
 // 由 `agenthub start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。

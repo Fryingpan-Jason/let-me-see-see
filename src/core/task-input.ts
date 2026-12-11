@@ -1,4 +1,4 @@
-// 蓝图 #20a · Layer 4：任务操作的错误类型与入参校验（纯函数，无状态）。
+// Layer 4：任务操作的错误类型与入参校验（纯函数，无状态）。
 // 允许导入：../shared/types.js、../shared/paths.js。
 
 import { HARNESS_TYPES, type HarnessType } from '../shared/types.js';

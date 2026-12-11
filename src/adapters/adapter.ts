@@ -1,4 +1,4 @@
-// 蓝图 #13 · Layer 3：三家 CLI 共同遵守的插座标准，带代际号 generation 防旧进程迟到捣乱。
+// Layer 3：三家 CLI 共同遵守的插座标准，带代际号 generation 防旧进程迟到捣乱。
 // 允许导入：../shared/types.js。
 //
 // 适配器只管跟官方 CLI 说 JSON 话，通过回调向上报事件；绝不导入 store / core。

@@ -1,4 +1,4 @@
-// 蓝图 #20g · Layer 4：面板接手与单聊（方案 A：严格单写者）——停下来让我聊、人类回合、交还给主控、面板详情。
+// Layer 4：面板接手与单聊（方案 A：严格单写者）——停下来让我聊、人类回合、交还给主控、面板详情。
 // 允许导入：../shared/types.js、../shared/protocol-utils.js、../adapters/adapter.js、./state-machine.js、
 //           ./panel-timeline.js、./task-input.js、./task-context.js、./task-turns.js、./task-native.js、./task-process.js。
 //

@@ -1,4 +1,4 @@
-// 2026-12-07 体验优化轮（Aaron 拿 Truant 试跑后拍板的 5 项）：spawn 自动打开状态页、effort 透传、
+// 体验优化：spawn 自动打开状态页、effort 透传、
 // MCP 描述速查与等待纪律、Daemon 未运行提示、rundll32 打开浏览器。全部注入假函数，绝不真弹浏览器。
 
 import { test } from 'node:test';

@@ -1,4 +1,4 @@
-// 蓝图 #17 · Layer 3：按名字把 claude / codex / agy / dsh 分发到对应适配器（每家一个实例，按需创建）。
+// Layer 3：按名字把 claude / codex / agy / dsh 分发到对应适配器（每家一个实例，按需创建）。
 // 允许导入：./adapter.js、./claude.js、./codex.js、./agy.js、./dsh.js。
 
 import type { HarnessAdapter } from './adapter.js';

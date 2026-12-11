@@ -1,4 +1,4 @@
-// 蓝图 #21d · Layer 5：请求准入——子代理进程组拦截与三种路由鉴权（bearer / browser / either）。
+// Layer 5：请求准入——子代理进程组拦截与三种路由鉴权（bearer / browser / either）。
 // 允许导入：node:http（仅类型）、./http-util.js（仅类型）、./http-types.js（仅类型）。
 //
 // - rejectChild：注入了 childGuard 时，来自活动子代理进程组的请求一律拒绝（持有主令牌也不例外）；查不清来源同样拒绝（503）。

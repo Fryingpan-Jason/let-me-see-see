@@ -1,4 +1,4 @@
-// 蓝图 #23g · Layer 5：MCP Apps 面板界面——ui:// 资源、open_panel、以及只给面板 UI 调用的 app_* 隐藏工具。
+// Layer 5：MCP Apps 面板界面——ui:// 资源、open_panel、以及只给面板 UI 调用的 app_* 隐藏工具。
 // 允许导入：node:fs/promises、@modelcontextprotocol/sdk、zod、../shared/panel-snapshot.js、../infra/security.js、
 //           ./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
 //

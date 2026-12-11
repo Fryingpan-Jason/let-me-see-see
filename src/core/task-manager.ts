@@ -1,9 +1,9 @@
-// 蓝图 #20 · Layer 4：大管家——把任务卡片、状态机、定时器和适配器串在一起的唯一对外入口（薄门面 + 组装根）。
+// Layer 4：大管家——把任务卡片、状态机、定时器和适配器串在一起的唯一对外入口（薄门面 + 组装根）。
 // 允许导入：../shared/types.js、../infra/win-process.js、../store/*（仅类型）、../adapters/adapter.js（仅类型）、
 //           ../adapters/index.js、./conflict-tracker.js、./task-input.js、./task-context.js、./task-turns.js、
 //           ./task-native.js、./task-handoff.js、./task-process.js、./task-panel.js、./task-orchestrator.js（绝不导入 ws / HTTP）。
 //
-// 三条铁律（design §4.1 / §4.2，落地在 task-context.ts）：
+// 三条铁律（落地在 task-context.ts）：
 // ① 所有改任务状态的入口——MCP 操作、适配器回调、全部定时器——都进同一把单任务锁 withTaskLock；
 // ② 锁内只做「重读最新状态 → 查表校验 → 改状态 → 落盘 → 写事件 → 发起异步动作/设定时器」，绝不 await 外部等待；
 // ③ 回调与定时器都带 generation（及 handoffEpoch），进锁后与当前运行态比对，不一致直接丢弃。

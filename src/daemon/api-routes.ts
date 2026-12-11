@@ -1,4 +1,4 @@
-// 蓝图 #21i · Layer 5：REST 路由表——主控接口（spawn / wait / reply / cancel / claim / status / transcript）、面板接口、配置接口。
+// Layer 5：REST 路由表——主控接口（spawn / wait / reply / cancel / claim / status / transcript）、面板接口、配置接口。
 // 允许导入：../shared/paths.js、./http-types.js、./http-util.js、./http-views.js、./panel-actions.js（仅类型）、./panel-windows.js（仅类型）。
 //
 // - 只描述“哪个路径、哪种方法、要哪种凭证、调谁”：每条路由的鉴权类别在这里定死，真正的校验由 router 经 request-guard 完成。

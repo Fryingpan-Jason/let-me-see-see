@@ -7,7 +7,7 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 
-const MAX_PANEL_BYTES = 96_000; // 2026-12-09 设置并入面板后从 80KB 放宽；主约束是加载时间（见 docs/decisions.md）
+const MAX_PANEL_BYTES = 96_000; // 2026-12-09 设置并入面板后从 80KB 放宽；主约束是加载时间
 const MAX_CARD_BYTES = 20_000;
 const CARD_CSS_MARKER = '/* ───────────── 内联聊天卡 ───────────── */';
 const PANEL_CSS_MARKER = '/* ───────────── 双列面板 ───────────── */';

@@ -1,5 +1,5 @@
-// 蓝图 #7 · Layer 1：经 job-guard.exe 把每个后台子代理关进独立 Job Object（进程笼子）。
-// 允许导入：node:child_process、node:path、node:fs、node:url（node:url 为 S2 新增，评审包已注明）。
+// Layer 1：经 job-guard.exe 把每个后台子代理关进独立 Job Object（进程笼子）。
+// 允许导入：node:child_process、node:path、node:fs、node:url。
 //
 // 子代理崩溃、被强杀或 Daemon 自身退出时，Job 关闭，整棵子孙进程树随之销毁。
 // prompt 永不进命令行参数：一律经 stdin / JSON 协议发送。

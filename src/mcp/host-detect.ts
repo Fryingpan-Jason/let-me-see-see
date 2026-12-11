@@ -1,4 +1,4 @@
-// 蓝图 #23d · Layer 5：主控宿主识别——clientInfo 归类、MCP Apps / Antigravity 界面能力、Codex 对话号、Antigravity 侧栏插件探测。
+// Layer 5：主控宿主识别——clientInfo 归类、MCP Apps / Antigravity 界面能力、Codex 对话号、Antigravity 侧栏插件探测。
 // 允许导入：node:fs、node:os、node:path。
 //
 // - 宿主只靠 initialize 里的 clientInfo.name 与 capabilities.extensions 判断；认不出的宿主名原样记下（截 64 字符）。

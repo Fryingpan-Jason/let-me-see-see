@@ -1,4 +1,4 @@
-// 蓝图 #2 · Layer 0：路径规范化、数据目录决策、任务 ID 规范化。
+// Layer 0：路径规范化、数据目录决策、任务 ID 规范化。
 // 允许导入：node:path、node:os。
 
 import path from 'node:path';
@@ -6,7 +6,7 @@ import os from 'node:os';
 
 /**
  * 入参校验失败（HTTP 层映射为 400）。
- * 蓝图未指定放在哪个文件；因 paths.ts 的白名单不含 types.ts，只能在此定义，评审包已注明。
+ * 因 paths.ts 的导入白名单不含 types.ts，在此定义。
  */
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -38,7 +38,7 @@ export interface DataDirEnv {
 }
 
 /**
- * 决定持久数据目录（decisions.md 第 28 行）。
+ * 决定持久数据目录。
  * 三个参数仅为测试注入；生产调用一律 resolveDataDir()，只读 process.env，绝不修改。
  */
 export function resolveDataDir(
@@ -90,7 +90,7 @@ function assertNotRepoLocalDir(
   }
 }
 
-/** 数据目录内各持久文件的完整路径（design §3.2）。Store 层白名单不含 node:path，统一由此给出。 */
+/** 数据目录内各持久文件的完整路径。Store 层白名单不含 node:path，统一由此给出。 */
 export interface DataFiles {
   config: string;
   registry: string;

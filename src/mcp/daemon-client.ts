@@ -1,8 +1,8 @@
-// 蓝图 #23b · Layer 5：MCP 侧的 Daemon 本地 HTTP 客户端——runtime.json 寻址、带主令牌调用、查询串与面板地址。
+// Layer 5：MCP 侧的 Daemon 本地 HTTP 客户端——runtime.json 寻址、带主令牌调用、查询串与面板地址。
 // 允许导入：../infra/runtime-file.js。
 //
 // - 每次调用现读 runtime.json，Daemon 重启换了端口 / 令牌也能自动跟上。
-// - 没有 runtime.json 或连接被拒一律抛 DaemonNotRunning（由 tool-util 转成“AgentHub 未运行”提示）；绝不暗中拉起 Daemon（decisions 第 35 行）。
+// - 没有 runtime.json 或连接被拒一律抛 DaemonNotRunning（由 tool-util 转成“AgentHub 未运行”提示）；绝不暗中拉起 Daemon。
 // - 主控取消（MCP notifications/cancelled）与超时任一触发即断开本地 HTTP，Daemon 随即注销等待者。
 
 import { readRuntimeInfo } from '../infra/runtime-file.js';

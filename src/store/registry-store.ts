@@ -1,4 +1,4 @@
-// 蓝图 #11 · Layer 2：管理 registry.json（所有任务卡片档案），按最近活动时间倒序分页。
+// Layer 2：管理 registry.json（所有任务卡片档案），按最近活动时间倒序分页。
 // 允许导入：../shared/types.js、../infra/atomic-fs.js。
 //
 // 写入策略：内存先更新，再在本文件写队列里落盘“执行时刻的最新快照”，

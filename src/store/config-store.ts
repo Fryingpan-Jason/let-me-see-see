@@ -1,4 +1,4 @@
-// 蓝图 #10 · Layer 2：管理 config.json（授权包装语、超时、轮数上限等），网页改了立即生效。
+// Layer 2：管理 config.json（授权包装语、超时、轮数上限等），网页改了立即生效。
 // 允许导入：../shared/types.js、../infra/atomic-fs.js、zod。
 
 import { z } from 'zod';

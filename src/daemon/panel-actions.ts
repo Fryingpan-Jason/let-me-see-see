@@ -1,4 +1,4 @@
-// 蓝图 #21f · Layer 5：面板动作——REST 路由与 POST /api/panel/call 共用的同一份实现（返回对外 snake_case JSON）。
+// Layer 5：面板动作——REST 路由与 POST /api/panel/call 共用的同一份实现（返回对外 snake_case JSON）。
 // 允许导入：../shared/paths.js、../shared/panel-snapshot.js、./http-types.js、./http-util.js、./http-views.js、./panel-windows.js、
 //           ../core/task-manager.js（仅类型）。
 //

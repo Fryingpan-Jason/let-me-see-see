@@ -1,0 +1,118 @@
+# AgentHub 架构
+
+给改这个仓库的代理看。细节以代码为准，这里只写看单个文件看不出来的东西。取舍见 [decisions.md](./decisions.md)。
+
+## 整体
+
+一个本机常驻的 Daemon 托管所有子代理进程；主控经 MCP（`src/mcp/`）走本地 HTTP 调它；用户在面板（Daemon 托管的网页，也可嵌进宿主侧栏）里看和接手。只支持 Windows。
+
+TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、前端框架和数据库。`native/` 下两个纯 C 小程序用 MSVC 编译。依赖精确锁版本，用 `npm ci --omit=optional --ignore-scripts` 安装（所以不能引入靠 optionalDependencies 下载二进制的包，TypeScript 锁在 6.x）。
+
+## 分层
+
+上层调下层，不反向，无环。每个文件允许导入什么，写在 `tests/architecture.test.ts` 的白名单里；新增文件要在那里登记。
+
+| 层 | 目录 | 职责 |
+| --- | --- | --- |
+| L0 | `src/shared/` | 类型、路径、协议工具、模型清单、面板快照纯函数 |
+| L1 | `src/infra/` | 原子写盘、runtime.json、鉴权、Job Object、Windows 进程与桌面操作、git 差量 |
+| L2 | `src/store/` | 配置、任务登记表、事件日志 |
+| L3 | `src/adapters/` | 每家一个文件，只跟官方 CLI 对话，经回调上报；不碰 store 和 core |
+| L4 | `src/core/` | 状态机与任务编排；不碰 HTTP 和 WebSocket，只认字符串连接号 |
+| L5 | `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口。不直接导入 adapters；mcp 和 cli 只经 HTTP 调 Daemon |
+
+`core/` 内部：`task-manager`（唯一对外门面）→ `task-orchestrator` / `task-panel` → `task-process` → `task-handoff` → `task-native` / `task-turns` → `task-context` → `task-input`。
+
+前端在 `mcp-app/`：`scripts/build-mcp-app.mjs` 把编译结果按固定顺序拼成两个自包含 HTML（聊天卡片 `card.html` < 20 KB，面板 `panel.html` < 96 KB）。拼接后共用一个脚本作用域，所以顶层名字不能重复，可变状态只放在 `panel/state.ts` 的对象 `S` 里。节点只用 `createElement` + `textContent`，禁用 `innerHTML` / `eval` / 外链。
+
+## 硬规则
+
+1. 不修改 `process.env`（有测试守卫）；子进程环境一律构造副本（`buildCleanChildEnv`），并去掉各家 API Key 变量，让官方 CLI 用自己的登录态。
+2. 用户的 prompt 只走 stdin / 协议消息，绝不进命令行参数。
+3. 只启动真实 `.exe`，不启动 `.cmd` / `.bat` / `.ps1`（Scoop 转发壳先解析真身）。
+4. 不读写、不转发任何凭证；不手改各家官方的会话文件。
+5. 任务 ID 内部和 URL 里是纯数字字符串，`#1` 只用于显示，入参两种都收。
+
+## 并发（`core/task-context.ts`）
+
+- 所有改任务状态的入口（请求、适配器回调、定时器、attach 连接事件）都进同一把单任务锁。
+- 锁内不等任何外部耗时操作；要等就设定时器，回调里重新进锁。
+- 进锁后重新读任务卡片。
+- 每次起进程 `generation` 加一，每次接手 `handoffEpoch` 加一；迟到的回调和定时器比对不上就丢弃。
+- 单写者：旧进程没退干净，不启动新的写入方（包括弹原生终端）。有后台进程时，弹终端的唯一触发点是当代 `onProcessExited`。
+
+## 状态机（`core/state-machine.ts`，表驱动）
+
+任务没有终点，任何有会话的任务都能凭编号继续。
+
+| 状态 | 含义 | 主控能否 `reply` |
+| --- | --- | --- |
+| `starting` | 启动中 | 否（可 `cancel`） |
+| `working` | 回合运行中 | 否（可 `cancel`；用户在面板发起的回合不可） |
+| `idle` | 待命，后台进程满 10 分钟会回收 | 是 |
+| `paused_round_limit` | 无人值守轮数到上限 | 否，等用户放行 |
+| `quota_exhausted` | 额度用尽 | 否，等用户重试 |
+| `handing_off` / `takeover` | 正在打开 / 正在使用原生终端 | 否 |
+| `takeover_done` | 用户接手后暂停 | 否，等用户交还（纯面板聊完且没在跑时会自动解锁） |
+| `detached` | 旧数据兼容 | 否 |
+| `failed` | 没拿到会话号就启动失败 | 否 |
+
+已有会话后进程崩溃回 `idle` 并发 `turn_failed`。Daemon 重启后：运行中的转 `idle` 并发 `interrupted_by_restart`；终端接手中的等终端重连。
+
+## 数据
+
+默认 `%LOCALAPPDATA%\AgentHub\`，`AGENTHUB_DATA_DIR` 可覆写。
+
+- `config.json`：用户配置。
+- `registry.json`：任务卡片。
+- `events.jsonl` + `events-meta.json`：全局递增 `seq` 的事件日志。先落盘再唤醒等待者；裁剪时先写 meta 再重写 jsonl；读取不删除，游标过旧返回 `cursor_expired`。
+- `runtime.json`：运行中 Daemon 的 pid、端口、主令牌。
+
+写盘统一走 `infra/atomic-fs.ts`（串行队列 + 临时文件改名）。队列回调里不能再调同一队列的公开写函数，否则自锁。
+
+## 进程与安全
+
+`native/job-guard.c` 一个程序几种模式：
+
+- 默认：把子代理关进命名 Job Object，父进程一死整棵树销毁。
+- `--detach-launch`：脱离调用者启动 Daemon。
+- `--conn-guard`：查一条回环连接是不是来自子代理进程组（查完即关句柄，长期持有会让强杀失效）。
+
+访问控制：
+
+- 只监听 `127.0.0.1`，所有请求校验 `Host`。
+- 程序通道用 Bearer 主令牌；浏览器通道免登录，但非 GET 和 WebSocket 要求同源 `Origin`。每条路由的类别在 `daemon/api-routes.ts`。
+- 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
+- 子代理另带 `AGENTHUB_CHILD=1`：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
+- 对外视图不含 `owner_token`。
+- 面板页只允许 `dsh-app://app` 嵌入。
+
+挡不住：同一 Windows 用户的恶意进程（能读主令牌），以及经 WMI / 计划任务启动、逃出进程组的进程。
+
+## 适配器
+
+| | `claude` | `codex` | `agy` | `dsh` |
+| --- | --- | --- | --- | --- |
+| 协议 | `stream-json` | `app-server --stdio`（无 `jsonrpc` 字段） | `acp --stdio` | 桌面端自带 CLI 的 `--profile acp` |
+| 读历史 | 官方 Agent SDK | `thread/read` | `session/load` | 解析会话日志 |
+| 不让子代理调 AgentHub | `--strict-mcp-config` + 空配置 | 配置里有 `agenthub` 才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 | `mcpServers: []` |
+| 原生终端接手 | 有 | 有 | 有 | 无，只能面板接手 |
+
+踩过的坑：
+
+- Claude 的流里偶尔混入坏行，解析要容忍。打断后退出码 1 是正常的。
+- Codex 关闭前要发 `thread/unsubscribe`；默认显式传 `serviceTier: "default"`。
+- agy 过载时可能返回看似正常的 `end_turn`，要识别成额度用尽；模型在会话建好后用 `session/set_config_option` 设。
+- DSH 的 Windows 沙箱会在工作目录上留下持久标记（低完整性标签会让目录里的 exe 跑不起来），所以进程退出后要清掉；起进程前先记入 `dsh-sandbox-pending.json`，没清成的下次启动补清。
+
+## 面板与交给主控
+
+- 面板是唯一界面，同一份页面跑在两种容器里：MCP Apps iframe，和 Daemon 的 `GET /`（经同源 `POST /api/panel/call` 调用）。
+- 面板按主控对话归组：宿主传 `conversation_id` 时由它确定性推导 `owner_token`，对外只露不可逆摘要。
+- 运行中不能插话，先停下再聊。人类回合不计无人值守轮数，过程不推给主控的 `wait`。
+- 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。
+- 详情支持增量拉取：面板报上已持有的回合前缀，后端只回尾部。
+
+## MCP
+
+标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`。`wait` 单次不超过 50 秒，避开各宿主的工具超时。Daemon 没开时工具只返回提示，绝不自动拉起。

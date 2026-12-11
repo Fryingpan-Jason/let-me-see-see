@@ -1,8 +1,8 @@
-// 蓝图 #20b · Layer 4：任务运行态与并发原语——各协作模块共享的唯一上下文。
+// Layer 4：任务运行态与并发原语——各协作模块共享的唯一上下文。
 // 允许导入：../shared/types.js、../shared/paths.js、../store/*（仅类型）、../adapters/adapter.js（仅类型）、
 //           ./state-machine.js、./conflict-tracker.js（仅类型）、./task-input.js。
 //
-// 三条铁律（design §4.1 / §4.2）在这里落地：
+// 三条铁律在这里落地：
 // ① 所有改任务状态的入口——MCP 操作、适配器回调、全部定时器——都进同一把单任务锁 withTaskLock；
 // ② 锁内只做「重读最新状态 → 查表校验 → 改状态 → 落盘 → 写事件 → 发起异步动作/设定时器」，绝不 await 外部等待；
 // ③ 回调与定时器都带 generation（及 handoffEpoch），进锁后与当前运行态比对，不一致直接丢弃（scheduleGuardedTimer）。
@@ -20,7 +20,7 @@ import { TaskError } from './task-input.js';
 
 export const SUMMARY_CHARS = 200;
 
-/** 无回合运行、无人接手、可空闲回收后台进程的状态（requirements §4 矩阵“空闲 10 分钟回收”列）。 */
+/** 无回合运行、无人接手、可空闲回收后台进程的状态。 */
 const RECYCLABLE: ReadonlySet<TaskState> = new Set(['idle', 'paused_round_limit', 'quota_exhausted']);
 
 export interface TaskRuntime {

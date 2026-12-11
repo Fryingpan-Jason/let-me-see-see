@@ -107,4 +107,6 @@ env_vars = ["AGENTHUB_CHILD"]
 npm test
 ```
 
-测试前需要先编译过上面的辅助程序。设计文档在 [`docs/`](docs/)：先看 [design.md](docs/design.md) 和 [blueprint.md](docs/blueprint.md)，各项取舍记在 [decisions.md](docs/decisions.md)。
+测试前需要先编译过上面的辅助程序。改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。
+
+

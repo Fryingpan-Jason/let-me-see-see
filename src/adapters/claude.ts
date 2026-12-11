@@ -1,4 +1,4 @@
-// 蓝图 #14 · Layer 3：跟官方 claude.exe 讲 stream-json，并用官方 Agent SDK 读回原生终端里聊出来的结论。
+// Layer 3：跟官方 claude.exe 讲 stream-json，并用官方 Agent SDK 读回原生终端里聊出来的结论。
 // 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、
 //           @anthropic-ai/claude-agent-sdk、node:crypto、node:child_process。
 //

@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "agenthub": {
-      "command": "node",
-      "args": ["C:/path/to/AgentHub/dist/mcp/server.js"]
-    }
-  }
-}

@@ -1,16 +1,16 @@
-// 蓝图 #23 · Layer 5：插在主控上的 MCP 插座（stdio，服务名固定 agenthub）——组合根，把标准工具、面板界面与宿主识别接成一个 MCP Server。
+// Layer 5：插在主控上的 MCP 插座（stdio，服务名固定 agenthub）——组合根，把标准工具、面板界面与宿主识别接成一个 MCP Server。
 // 允许导入：@modelcontextprotocol/sdk、./descriptions.js、./host-detect.js、./scopes.js、./tools.js、./apps.js、./tool-util.js（仅类型）、
 //           ../shared/panel-snapshot.js（仅再导出 formatHostName）。
-// （绝不导入 registry-store 或 adapters；与 Daemon 只经 HTTP 对话，见蓝图 #23b daemon-client。）
+// （绝不导入 registry-store 或 adapters；与 Daemon 只经 HTTP 对话，见 daemon-client.ts。）
 //
-// - 本文件只做组装、initialize 后的能力协商与入口启动；原有对外导出（常量 / 文案 / detectMasterHost 等）沿用原路径，具体实现见蓝图 #23a–#23g：
+// - 本文件只做组装、initialize 后的能力协商与入口启动；原有对外导出（常量 / 文案 / detectMasterHost 等）沿用原路径，具体实现见各子模块：
 //   descriptions（文案）、daemon-client（Daemon 客户端）、tool-util（结果外壳）、host-detect（宿主识别）、scopes（对话作用域）、tools（7 个标准工具）、apps（面板界面）。
-// - AGENTHUB_CHILD=1（自己是子代理）：返回空工具列表，拒绝一切调用（decisions 第 19 行）。
-// - Daemon 没开：所有工具直接返回“AgentHub 未运行，请执行 agenthub start”，绝不暗中拉起（decisions 第 35 行）。
+// - AGENTHUB_CHILD=1（自己是子代理）：返回空工具列表，拒绝一切调用。
+// - Daemon 没开：所有工具直接返回“AgentHub 未运行，请执行 agenthub start”，绝不暗中拉起。
 // - 每次调用现读 runtime.json，Daemon 重启换了端口 / 令牌也能自动跟上。
-// - 工具描述文案逐字取自 design.md §7.1。
+// - 工具描述见 descriptions.ts。
 // - 客户端没声明 MCP Apps 能力时只有 7 个纯文本工具：UI 工具与资源默认禁用、spawn 不带 _meta，
-//   initialize 声明了能力才打开（design §6.4）。
+//   initialize 声明了能力才打开。
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';

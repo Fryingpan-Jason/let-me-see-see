@@ -1,4 +1,4 @@
-// 蓝图 #9 · Layer 1：轻量跑一次 git status，补抓工具事件没报出来的改动（如 Codex 用 PowerShell 直接写文件）。
+// Layer 1：轻量跑一次 git status，补抓工具事件没报出来的改动（如 Codex 用 PowerShell 直接写文件）。
 // 允许导入：node:child_process、node:fs/promises、../shared/paths.js。
 //
 // 3 秒超时；非 git 仓库、没装 git、超时一律安静返回 []（这只是“可能冲突”的辅助信号，绝不影响主流程）。

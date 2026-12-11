@@ -1,6 +1,6 @@
-// 蓝图 #18 · Layer 4：表驱动“交通规则”——每种状态下哪个动作合法、该变到哪个状态。
+// Layer 4：表驱动“交通规则”——每种状态下哪个动作合法、该变到哪个状态。
 // 允许导入：../shared/types.js。
-// 与 docs/requirements.md §4（状态图 + 状态 × 操作许可矩阵 + 重启恢复规则）1:1 对应；穷举测试见 tests/core/state-machine.test.ts。
+// 状态说明见 docs/architecture.md；穷举测试见 tests/core/state-machine.test.ts。
 
 import type { TaskState } from '../shared/types.js';
 
@@ -81,7 +81,7 @@ const no = (reason: string): TransitionResult => ({ ok: false, reason });
 /** 接手相关的退出目标：普通接手回 takeover_done，彻底接管回 detached。 */
 const exitTakeover = (ctx: TransitionCtx): TransitionResult => ok(ctx.detachMode ? 'detached' : 'takeover_done');
 
-/** 有会话才能落回可继续的状态，否则只能 failed（requirements §4 语义约定①）。 */
+/** 有会话才能落回可继续的状态，否则只能 failed。 */
 const sessionOr = (withSession: Rule) => (ctx: TransitionCtx): TransitionResult =>
   ctx.hasSessionId ? (typeof withSession === 'function' ? withSession(ctx) : ok(withSession)) : ok('failed');
 
@@ -89,7 +89,7 @@ const sessionOr = (withSession: Rule) => (ctx: TransitionCtx): TransitionResult 
 const upgradeToDetach = (state: TaskState) => (ctx: TransitionCtx): TransitionResult =>
   ctx.detachMode ? no('已是彻底接管') : ok(state);
 
-/** 每个状态下 reply / cancel 被拒时给主控看的原因（requirements §4 矩阵原文）。 */
+/** 每个状态下 reply / cancel 被拒时给主控看的原因。 */
 const REPLY_REJECT: Record<TaskState, string> = {
   starting: '启动中',
   working: '运行中',
@@ -135,7 +135,7 @@ const TABLE: Record<TaskState, Partial<Record<StateAction, Rule>>> = {
     daemon_restart: afterInterrupt,
     daemon_stop: afterInterrupt,
   },
-  // D1（Aaron 2026-12-06 拍板）：idle / paused_round_limit / quota_exhausted 点 [彻底接管] 统一先进 handing_off(detach=true)
+  // idle / paused_round_limit / quota_exhausted 点 [彻底接管] 统一先进 handing_off(detach=true)
   // 再弹原生 CLI；只有 takeover_done 点 [彻底接管] 直接进 detached、不再弹窗。
   idle: {
     panel_takeover: 'takeover_done',

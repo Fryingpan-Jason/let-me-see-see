@@ -1,4 +1,4 @@
-// 蓝图 #8 · Layer 1：在 Windows 上找到三家真正的 .exe（绝不误启 .cmd/.bat/.ps1，也不经 Scoop 转发壳），
+// Layer 1：在 Windows 上找到三家真正的 .exe（绝不误启 .cmd/.bat/.ps1，也不经 Scoop 转发壳），
 // 以及（S5/S6）安全弹出原生终端与打开浏览器；撕掉 DSH 沙箱留在工作目录上的标记。
 // 允许导入：node:child_process、node:fs、node:path、../shared/types.js。
 //
@@ -413,7 +413,7 @@ export function openDirectoryInExplorer(dirPath: string, spawnFn: typeof spawn =
   child.unref();
 }
 
-// ───────────────────────────── DSH 沙箱残留标记（decisions 2026-12-10 最后一条） ─────────────────────────────
+// ───────────────────────────── DSH 沙箱残留标记 ─────────────────────────────
 
 /** 清理脚本最长运行时间（改权限要逐个传到子项，目录大时慢）；超时视为没清掉，不阻塞任何流程。 */
 const DSH_MARK_CLEANUP_TIMEOUT_MS = 5 * 60_000;

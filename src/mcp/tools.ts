@@ -1,4 +1,4 @@
-// 蓝图 #23f · Layer 5：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）及 spawn 的内联卡片字段。
+// Layer 5：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）及 spawn 的内联卡片字段。
 // 允许导入：@modelcontextprotocol/sdk、zod、../shared/types.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
 //
 // - 工具名、入参 schema、描述文案（取自 descriptions.ts）一字不改；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。

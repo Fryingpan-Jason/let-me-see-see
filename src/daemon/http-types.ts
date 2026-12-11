@@ -1,4 +1,4 @@
-// 蓝图 #21a · Layer 5：Daemon HTTP 门面的公共类型与地址工具（依赖注入入参、服务器返回类型、状态页地址）。
+// Layer 5：Daemon HTTP 门面的公共类型与地址工具（依赖注入入参、服务器返回类型、状态页地址）。
 // 允许导入：node:http（仅类型）、../infra/security.js（仅类型）、../store/*（仅类型）、../core/task-manager.js（仅类型）。
 //
 // - 只放类型与 statusUrl：不含任何运行时状态，所有 daemon 内部模块都可以放心导入，不会形成环。

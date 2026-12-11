@@ -24,7 +24,7 @@ function recorder() {
 test('hasAgenthubMcpSection：只认 [mcp_servers.agenthub] 小节（含引号与子表），不误命中项目信任节或同名前缀', () => {
   const yes = ['[mcp_servers.agenthub]', '  [ mcp_servers . "agenthub" ]  # 注释', "[mcp_servers.'agenthub']", '[mcp_servers.agenthub.env]', 'x = 1\n[mcp_servers.agenthub]\ncommand = "node"'];
   const no = [
-    "[projects.'d:\\develop\\projects\\agenthub']\ntrust_level = \"trusted\"",
+    "[projects.'d:\\code\\agenthub']\ntrust_level = \"trusted\"",
     '[mcp_servers.agenthub2]',
     '[mcp_servers.other]\nname = "agenthub"',
     '# [mcp_servers.agenthub]',

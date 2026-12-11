@@ -1,4 +1,4 @@
-// 蓝图 #16 · Layer 3：跟官方 antigravity-cli.exe 讲标准 ACP（JSON-RPC 2.0），固定入口 acp --stdio，并统一路径格式。
+// Layer 3：跟官方 antigravity-cli.exe 讲标准 ACP（JSON-RPC 2.0），固定入口 acp --stdio，并统一路径格式。
 // 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:os。
 //
 // 实测（S7，agy 1.5.25）：
@@ -258,7 +258,7 @@ async function closeProc(proc: AgyProcess): Promise<void> {
 
 export class AgyAdapter implements HarnessAdapter {
   public readonly harness = 'agy' as const;
-  public readonly supportsMultiProfile = false; // agy 为单登录态（decisions 第 22 行）
+  public readonly supportsMultiProfile = false; // agy 为单登录态
 
   public async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks): Promise<RunningSessionHandle> {
     const state: AgyTurnState = { sessionId: null, turnText: '' };

@@ -1,4 +1,4 @@
-// 蓝图 #20d · Layer 4：原生会话运维——归档 / 取消归档 / 永久删除、续聊前自动取消原生归档、
+// Layer 4：原生会话运维——归档 / 取消归档 / 永久删除、续聊前自动取消原生归档、
 // 手动回收空闲进程、查询与切换模型。
 // 允许导入：../shared/types.js、../shared/model-catalog.js、../adapters/adapter.js（仅类型）、
 //           ./task-input.js、./task-context.js。

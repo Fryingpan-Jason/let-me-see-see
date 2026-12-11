@@ -1,4 +1,4 @@
-// 架构守卫：把 docs/blueprint.md 的逐文件“允许导入白名单”写成机器检查。
+// 架构守卫：每个源文件的“允许导入白名单”（分层说明见 docs/architecture.md）。
 // 新增 src 文件或改白名单时，必须同步这里（未登记的文件直接判失败），防止越层导入与循环依赖悄悄混入。
 
 import { test } from 'node:test';
@@ -29,7 +29,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/security.ts': ['node:crypto'],
-  // node:url 为 S2 新增（fileURLToPath 定位 bin/job-guard.exe），待 agy 同步进 blueprint #7
+  // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
@@ -128,7 +128,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/core/task-panel.ts',
     'src/core/task-orchestrator.ts',
   ],
-  // Layer 5：daemon（蓝图 #21 http-server 组合根 + #21a–#21j 子模块；各文件只列实际用到的导入，子模块绝不反向导入 http-server）
+  // Layer 5：daemon（http-server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 http-server）
   'src/daemon/http-types.ts': [
     'node:http',
     'src/infra/security.ts',
@@ -204,7 +204,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/api-routes.ts',
     'src/daemon/router.ts',
   ],
-  // src/infra/atomic-fs.ts 为 S5 新增（写 daemon.log），待 agy 同步进 blueprint #22
+  // src/infra/atomic-fs.ts 用于写 daemon.log
   'src/daemon/main.ts': [
     'src/infra/atomic-fs.ts',
     'src/infra/job-object.ts',
@@ -216,7 +216,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/core/task-manager.ts',
     'src/daemon/http-server.ts',
   ],
-  // Layer 5：mcp（蓝图 #23 server 组合根 + #23a–#23g 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
+  // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
   'src/mcp/descriptions.ts': [],
   'src/mcp/daemon-client.ts': ['src/infra/runtime-file.ts'],
   'src/mcp/tool-util.ts': ['zod', 'src/shared/paths.ts', 'src/mcp/daemon-client.ts', 'src/mcp/descriptions.ts'],
@@ -255,7 +255,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/mcp/apps.ts',
     'src/mcp/tool-util.ts',
   ],
-  // src/shared/protocol-utils.ts 为 S6 新增（attach 用 buildCleanChildEnv 构造原生 CLI 环境），待 agy 同步进 blueprint #24
+  // src/shared/protocol-utils.ts 供 attach（用 buildCleanChildEnv 构造原生 CLI 环境）
   // 路线 B：Antigravity 侧栏 sidecar（薄转发到 Daemon 的唯一面板），2026-12-09
   'src/sidecar/agy-sidecar.ts': ['node:http', 'node:crypto', 'src/infra/runtime-file.ts'],
   'src/cli/install-agy.ts': ['node:fs/promises', 'node:path', 'node:os'],
@@ -318,14 +318,14 @@ function canonical(spec: string, fromFile: string): string {
   return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
 }
 
-test('src 下每个文件都登记在蓝图白名单里，且只导入白名单内的模块', async () => {
+test('src 下每个文件都登记在白名单里，且只导入白名单内的模块', async () => {
   const files = (await listTsFiles(path.join(REPO_ROOT, 'src'))).map(toRepoRel);
   assert.ok(files.length > 0);
   const violations: string[] = [];
   for (const file of files) {
     const allowed = WHITELIST[file];
     if (!allowed) {
-      violations.push(`${file}：未登记在蓝图白名单（新文件须先改 blueprint.md 再改本测试）`);
+      violations.push(`${file}：未登记在白名单（新文件须在本测试里登记）`);
       continue;
     }
     const source = await fs.readFile(path.join(REPO_ROOT, file), 'utf8');

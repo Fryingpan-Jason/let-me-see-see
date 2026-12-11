@@ -1,4 +1,4 @@
-// 蓝图 #21c · Layer 5：对外 JSON 视图——把内部记录转成 snake_case 契约，并脱敏（绝不带 owner_token）。
+// Layer 5：对外 JSON 视图——把内部记录转成 snake_case 契约，并脱敏（绝不带 owner_token）。
 // 允许导入：../shared/types.js、../shared/model-catalog.js、../infra/security.js、../core/task-manager.js（仅类型）。
 //
 // - 纯函数，无状态；REST 路由、面板动作与 WebSocket 推送共用同一份视图，字段形状只在这里定义。

@@ -51,7 +51,7 @@ const transport: PanelTransport = DIRECT
 
 export const hostCanMessage = (): boolean => transport.canSync();
 
-// ── 嵌在 DeepSeek Harness 右侧栏时（decisions 2026-12-10）：「同步给主控」经 AgentHub 插件填进 DSH 当前对话的输入框，不自动发送。
+// ── 嵌在 DeepSeek Harness 右侧栏时：「同步给主控」经 AgentHub 插件填进 DSH 当前对话的输入框，不自动发送。
 // 只跟 DSH 桌面窗口（dsh-app://app）这一个父页面说话；插件那头也只认 AgentHub 自己的来源。
 
 const DSH_PARENT_ORIGIN = 'dsh-app://app';

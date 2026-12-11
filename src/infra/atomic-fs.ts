@@ -1,4 +1,4 @@
-// 蓝图 #4 · Layer 1：原子写盘与按逻辑键串行的写队列。
+// Layer 1：原子写盘与按逻辑键串行的写队列。
 // 允许导入：node:fs/promises、node:path、node:crypto。
 //
 // 硬规则：enqueueFileOp(queueKey, op) 的 op 内禁止调用同一 queueKey 的公开排队函数（会嵌套自锁、永久挂起）。
@@ -91,12 +91,12 @@ export function appendJsonLineSerialized(filePath: string, obj: unknown): Promis
   return enqueueFileOp(fileQueueKey(filePath), () => appendLineUnqueued(filePath, JSON.stringify(obj)));
 }
 
-/** 公开排队：删除文件（不存在不报错）。蓝图未列，为 runtime-file.clearRuntimeInfo 补充，评审包已注明。 */
+/** 公开排队：删除文件（不存在不报错）。供 runtime-file.clearRuntimeInfo 使用。 */
 export function removeFile(filePath: string): Promise<void> {
   return enqueueFileOp(fileQueueKey(filePath), () => fs.rm(filePath, { force: true }));
 }
 
-/** 读整个文本文件（UTF-8，去 BOM）；不存在返回 null。蓝图未列，为 EventStore 读 events.jsonl 补充，评审包已注明。 */
+/** 读整个文本文件（UTF-8，去 BOM）；不存在返回 null。供 EventStore 读 events.jsonl。 */
 export async function readTextOrNull(filePath: string): Promise<string | null> {
   try {
     const text = await fs.readFile(filePath, 'utf8');
