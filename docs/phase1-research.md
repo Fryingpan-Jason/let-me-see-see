@@ -76,21 +76,21 @@
 
 ### 4.2 带入第 3 阶段的待定项
 - **持久数据落点**（**已定**，以 `decisions.md` 为准：默认用各系统标准用户数据目录，Windows 为 `%LOCALAPPDATA%\AgentHub\`，本机按规则豁免登记）：登记表、`owner_token` 等持久化数据的存放位置。
-- **`agy` 防递归取舍**：`--include-default-customizations=false` 会连带去掉用户的其他全局自定义；待补测确认 `agy` 是否把环境变量（`AGENTHUB_CHILD`）透传给其拉起的 MCP 进程后，由 Aaron 拍板是否仅靠环境变量锁还是同时关闭默认自定义。
+- **`agy` 防递归取舍**（**已定**，2026-12-10：不关默认自定义，见 `decisions.md`；以下为当时的问题描述）：`--include-default-customizations=false` 会连带去掉用户的其他全局自定义；待补测确认 `agy` 是否把环境变量（`AGENTHUB_CHILD`）透传给其拉起的 MCP 进程后，由 Aaron 拍板是否仅靠环境变量锁还是同时关闭默认自定义。
 - **`agy` 多账号线索（可选复核）**：竞品 `acpx` 指出 Antigravity 账号随 `GEMINI_HOME`（而非 `HOME` / `USERPROFILE`）隔离；第一版仍维持 `agy` 单账号定位，如后续有多号需求可优先实测 `GEMINI_HOME`。
 
 ### 4.3 文档/推断级线索与第 4 阶段最小原型必测项
 以下条目在阶段 1 结束时尚未端到端实测，统一列为**第 4 阶段最小原型必测项**。
 
 > **进展（2026-12-10 对照仓库记录整理）**
-> - 第 1 条：Codex、`agy` 的亲手接手闭环，仓库记录里**没有看到完成记录**。
+> - 第 1 条：**已完成**。Codex、`agy` 的亲手接手闭环 Aaron 已测过（2026-12-10 确认）。
 > - 第 2 条：已完成。
 > - 第 3 条：**未定值**，`wait` 默认超时在 `decisions.md` 里仍是“暂定 45 秒”；已知 Antigravity 实测硬超时 180 秒（见 `design.md`）。
 > - 第 4 条：仓库记录里没有三家主控逐一跑通的完整记录。
-> - 第 5 条：`agy` 环境变量透传**仍未测**（需要改用户全局 `mcp_config.json`），对应的取舍在 `decisions.md` 里仍是“暂定”。
+> - 第 5 条：后台子代理的递归已由代码挡住（`AGENTHUB_CHILD=1` 加进程组连接守卫，后者不依赖环境变量透传）；`agy` 是否把环境变量透传给 MCP 进程**仍未测**，只影响原生接手终端。取舍已于 2026-12-10 定案（见 `decisions.md`）。
 > - 另：三家子代理被强杀后可立即 `resume`、`agy` 的 `.lock` 不残留，已在阶段 4 实测通过（提交 `89466af`）。
 
-1. **交互式原生界面接手闭环（由 Aaron 亲手操作验证）**：**Claude 已完成**（2026-12-06 实测通过，见 `.local/sdk-probe-report.md`）；**Codex 和 `agy` 仍留在第 4 阶段**，须分别跑通「交互式原生 TUI 界面 `resume` → 亲手聊几轮 → 关闭终端 → 结构化接口重新接回 → 准确读到刚聊的这几轮」。
+1. **交互式原生界面接手闭环（由 Aaron 亲手操作验证）**：**三家均已完成**（Claude 2026-12-06 实测，见 `.local/sdk-probe-report.md`；Codex 和 `agy` 由 Aaron 实测，2026-12-10 确认）。验证内容：「交互式原生 TUI 界面 `resume` → 亲手聊几轮 → 关闭终端 → 结构化接口重新接回 → 准确读到刚聊的这几轮」。
 2. **Claude 官方 Agent SDK `getSessionMessages` 实测**：**已完成**（2026-12-06 实测通过，SDK `0.3.337` + `--omit=optional` 在 `/compact` 与 `stream-json` 接回后均读回最新回复，且遵守 `CLAUDE_CONFIG_DIR`）。
 3. **三家桌面 App 的 MCP 超时与进程复用模型**：
    - Claude Desktop（Chat 标签）：文档/代码显示硬编码 60s（`DEFAULT_REQUEST_TIMEOUT_MSEC`）、全 App 共用 1 个 stdio MCP 进程；无本地 shell。

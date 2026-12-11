@@ -30,7 +30,7 @@
 2026-12-06 | 已定 | 本地状态页采用零重型框架的极薄原生 TypeScript / HTML / CSS（由 tsc 编译为原生浏览器 ES Module，Daemon 直接托管静态资源），保证可读性 | Aaron
 2026-12-06 | 已定 | 编码安全硬约束：全仓禁止修改 process.env；任务内部 ID 与 URL 一律用纯数字（#1 仅作展示，MCP/CLI 兼容 "#1" 与 "1"）；严禁通过命令行参数传递用户 prompt，严禁直接启动 .cmd/.bat 目标（须解析真实 .exe 防命令注入） | Aaron
 2026-12-06 | 已定 | 阶段 3 产出拆分为 docs/design.md（架构与契约）与 docs/blueprint.md（逐文件伪代码骨架、单向依赖白名单与 TODO 清单），由 Antigravity 执笔、Claude 评审 | Aaron
-2026-12-06 | 暂定 | agy 防递归取舍待定（--include-default-customizations=false 会连带去掉用户其他全局自定义；先补测 agy 是否把环境变量透传给 MCP 进程，再由 Aaron 拍板） | Aaron
+2026-12-10 | 已定 | agy 防递归靠 AGENTHUB_CHILD=1 加子代理进程组连接守卫，不关闭 agy 的默认自定义（agyDisableDefaultCustomizations 保持默认 false，不传 --include-default-customizations=false）。已知缺口：原生接手终端不在进程组内、只靠环境变量，而 agy 是否把它透传给 MCP 进程未实测 | Aaron
 2026-12-06 | 已定 | 阶段 1 须先由 Grok 调研社区高赞、高认可、高使用度的同类开源项目（如 acpx、Vibe Kanban 等）并完成竞品拆解，再进入第 2 阶段 | Aaron
 2026-12-07 | 已定 | agenthub start 后台静默启动（不弹浏览器，只进右下角托盘）；原生托盘 agenthub-tray.exe：双击打开状态页，右键仅“打开状态页 / 退出 AgentHub”，退出前原生确认框写清影响，托盘不接触主令牌；两个网页开关默认都关：autoOpenUiOnSpawn（派任务且没开状态页时弹出）、launchAtLogin（写 HKCU Run 的 AgentHub 项经 job-guard 静默启动）；主控沙箱里启动的 Daemon 可能随命令结束被杀（2026-12-07 实测 Antigravity run_command），仍应由用户自己启动 | Aaron
 2026-12-06 | 已定 | 任务无终点，任何状态可凭短编号继续使用；归档只是面板分组折叠用的标记（2026-12-08 起），不删除、不结束任务，再次使用自动取消；cancel/[停下] 等于打断当前回合（会话保留）；列表按最近活动时间排序并分页加载 | Aaron
