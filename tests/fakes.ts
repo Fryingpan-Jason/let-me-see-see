@@ -15,7 +15,7 @@ export class FakeHandle implements RunningSessionHandle {
     public readonly opts: StartSessionOpts,
   ) {}
   get pid() {
-    return 1000 + this.generation;
+    return 2_000_000_000 + this.generation; // 取不可能存在的进程号：小号会撞上本机真实进程，停机核对误报残留
   }
   markExpectedExit() {
     this.expected = true;

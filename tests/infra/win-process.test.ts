@@ -148,7 +148,8 @@ test('buildDshSandboxCleanupScript：路径里的单引号翻倍；只认 S-1-4-
 
 function runPs(script: string): string {
   const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PSMODULEPATH'));
+  return execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', env });
 }
 
 test('clearDshSandboxMarks：撕掉仿造的 DSH 沙箱三样标记，别的拒绝项不动；再跑一次报 none', { skip }, async (t) => {

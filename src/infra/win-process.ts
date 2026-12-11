@@ -468,8 +468,10 @@ export function clearDshSandboxMarks(dir: string, spawnFn: typeof spawn = spawn)
   const target = path.win32.resolve(dir);
   const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const encoded = Buffer.from(buildDshSandboxCleanupScript(target), 'utf16le').toString('base64');
+  // Daemon 若从 PowerShell 7 里启动，继承来的 PSModulePath 会让 5.1 加载不了 Get-Acl；去掉后它用自己的默认值。
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PSMODULEPATH'));
   return new Promise((resolve, reject) => {
-    const child = spawnFn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+    const child = spawnFn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
