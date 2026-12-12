@@ -438,6 +438,127 @@ static __inline int lmss_lzms_decompress_buffer(const void *comp, size_t compSiz
     return 1;
 }
 
+/* ---------------- 升级时清掉旧版遗留文件 ---------------- */
+
+/* 读入 targetDir 现有安装清单；没有或读不了返回 NULL（按全新安装处理）。 */
+static __inline char *lmss_read_installed_manifest(const wchar_t *targetDir, size_t *outLen)
+{
+    *outLen = 0;
+    wchar_t path[LMSS_MAX_PATH_BUF];
+    if (!lmss_join_path(path, ARRAYSIZE(path), targetDir, LMSS_INSTALLED_FILES_NAME)) return NULL;
+    wchar_t longBuf[LMSS_MAX_PATH_BUF];
+    HANDLE hFile = CreateFileW(lmss_to_long_path(path, longBuf, ARRAYSIZE(longBuf)), GENERIC_READ,
+                               FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return NULL;
+
+    char *buf = NULL;
+    LARGE_INTEGER li;
+    if (GetFileSizeEx(hFile, &li) && li.QuadPart > 0 && li.QuadPart <= 32LL * 1024LL * 1024LL) {
+        DWORD want = (DWORD)li.QuadPart;
+        DWORD got = 0;
+        buf = (char *)malloc((size_t)want);
+        if (buf != NULL && (!ReadFile(hFile, buf, want, &got, NULL) || got != want)) {
+            free(buf);
+            buf = NULL;
+        }
+        if (buf != NULL) *outLen = (size_t)want;
+    }
+    CloseHandle(hFile);
+    return buf;
+}
+
+/* 从 *cursor 起取清单下一条合法相对路径；无更多返回 0。非法行直接跳过，绝不越出安装目录。 */
+static __inline int lmss_next_manifest_entry(const char *buf, size_t len, size_t *cursor,
+                                             wchar_t *outW, size_t outCap,
+                                             size_t *lineStart, size_t *lineLen)
+{
+    while (*cursor < len) {
+        size_t start = *cursor;
+        size_t end = start;
+        while (end < len && buf[end] != '\n' && buf[end] != '\r') end++;
+        *cursor = end + 1u;
+        if (end > start && lmss_validate_rel_path_utf8(buf + start, end - start, outW, outCap, NULL, 0)) {
+            *lineStart = start;
+            *lineLen = end - start;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static __inline int __cdecl lmss_cmp_wstr_ci(const void *a, const void *b)
+{
+    return _wcsicmp(*(const wchar_t *const *)a, *(const wchar_t *const *)b);
+}
+
+/*
+ * 删除“旧清单里有、新清单里没有”的文件，并顺手移除因此变空的子目录（非空目录天然保留）。
+ * 只动旧清单登记过的文件，用户自己放进来的一概不碰。删不掉的补记进新清单，留给下次升级或卸载。
+ * keepBuf 容量须不小于 keepLen + oldLen + 1。
+ */
+static __inline void lmss_prune_stale_files(const wchar_t *targetDir, const char *oldBuf, size_t oldLen,
+                                            char *keepBuf, size_t *keepLen)
+{
+    const size_t slot = LMSS_ARCHIVE_MAX_REL_CHARS + 4u;
+    size_t lines = 0;
+    for (size_t i = 0; i < *keepLen; i++) {
+        if (keepBuf[i] == '\n') lines++;
+    }
+    if (lines == 0) return;
+
+    wchar_t *pool = (wchar_t *)calloc(lines, slot * sizeof(wchar_t));
+    wchar_t **sorted = (wchar_t **)calloc(lines, sizeof(wchar_t *));
+    if (pool == NULL || sorted == NULL) {
+        free(pool);
+        free(sorted);
+        return;
+    }
+
+    size_t count = 0;
+    size_t cursor = 0;
+    size_t ls = 0;
+    size_t ll = 0;
+    while (count < lines &&
+           lmss_next_manifest_entry(keepBuf, *keepLen, &cursor, pool + count * slot, slot, &ls, &ll)) {
+        sorted[count] = pool + count * slot;
+        count++;
+    }
+    qsort(sorted, count, sizeof(wchar_t *), lmss_cmp_wstr_ci);
+
+    wchar_t rel[LMSS_ARCHIVE_MAX_REL_CHARS + 4];
+    cursor = 0;
+    while (lmss_next_manifest_entry(oldBuf, oldLen, &cursor, rel, ARRAYSIZE(rel), &ls, &ll)) {
+        const wchar_t *key = rel;
+        if (bsearch(&key, sorted, count, sizeof(wchar_t *), lmss_cmp_wstr_ci) != NULL) continue;
+
+        wchar_t absPath[LMSS_MAX_PATH_BUF];
+        wchar_t longBuf[LMSS_MAX_PATH_BUF];
+        if (!lmss_join_path(absPath, ARRAYSIZE(absPath), targetDir, rel)) continue;
+        const wchar_t *lp = lmss_to_long_path(absPath, longBuf, ARRAYSIZE(longBuf));
+        DWORD attrs = GetFileAttributesW(lp);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (attrs & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(lp, attrs & ~FILE_ATTRIBUTE_READONLY);
+            if (!DeleteFileW(lp)) {
+                memcpy(keepBuf + *keepLen, oldBuf + ls, ll);
+                *keepLen += ll;
+                keepBuf[(*keepLen)++] = '\n';
+                continue;
+            }
+        }
+
+        for (wchar_t *sep = wcsrchr(rel, L'\\'); sep != NULL; sep = wcsrchr(rel, L'\\')) {
+            *sep = L'\0';
+            if (!lmss_join_path(absPath, ARRAYSIZE(absPath), targetDir, rel) ||
+                !RemoveDirectoryW(lmss_to_long_path(absPath, longBuf, ARRAYSIZE(longBuf)))) {
+                break;
+            }
+        }
+    }
+
+    free(pool);
+    free(sorted);
+}
+
 /* ---------------- 解压 LMSSAR01 并写出精确安装清单 ---------------- */
 
 static __inline int lmss_extract_lzms_archive(const void *compData, size_t compSize,
@@ -596,6 +717,17 @@ static __inline int lmss_extract_lzms_archive(const void *compData, size_t compS
         if (progressFn != NULL) {
             progressFn(i + 1u, entryCount, progressCtx);
         }
+    }
+
+    size_t oldLen = 0;
+    char *oldManifest = lmss_read_installed_manifest(targetDir, &oldLen);
+    if (oldManifest != NULL) {
+        char *grown = (char *)realloc(manifestBuf, manifestLen + oldLen + 1u);
+        if (grown != NULL) {
+            manifestBuf = grown;
+            lmss_prune_stale_files(targetDir, oldManifest, oldLen, manifestBuf, &manifestLen);
+        }
+        free(oldManifest);
     }
 
     wchar_t manifestPath[LMSS_MAX_PATH_BUF];

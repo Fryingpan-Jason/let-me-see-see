@@ -432,7 +432,7 @@ export class AgyAdapter implements HarnessAdapter {
   public async fetchModels(): Promise<ModelOption[]> {
     try {
       const exe = resolveRealExe('agy');
-      const r = await runInJob({ exe, args: ['models'], cwd: os.homedir(), env: buildCleanChildEnv(process.env) }, FETCH_MODELS_TIMEOUT_MS);
+      const r = await runInJob({ exe, args: ['models'], cwd: os.homedir(), env: buildCleanChildEnv(process.env) }, FETCH_MODELS_TIMEOUT_MS, 64 * 1024);
       return r.code === 0 ? parseAgyModelsOutput(r.output) : [];
     } catch {
       return [];

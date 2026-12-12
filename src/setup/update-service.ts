@@ -24,6 +24,9 @@ const AUTO_CHECK_THROTTLE_MS = 24 * 3_600_000;
 const STALE_PENDING_WHATS_NEW_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 15_000;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+/** 安装器接手后本进程最多再活这么久；超时仍在即视为升级没成功。 */
+const RESTART_TIMEOUT_MS = 3 * 60_000;
+const UPGRADE_FAILED_MESSAGE = '上次自动更新没有完成，仍是旧版本。可以重试，或到 GitHub 发布页下载安装包手动安装。';
 const MAX_REDIRECT_HOPS = 5;
 const MAX_RELEASE_NOTES_CHARS = 16_000;
 const MAX_INSTALLER_BYTES = 150 * 1024 * 1024; // 150 MB
@@ -89,6 +92,7 @@ export interface UpdateServiceOptions {
   allowLoopbackHttp?: boolean;
   requestTimeoutMs?: number;
   downloadTimeoutMs?: number;
+  restartTimeoutMs?: number;
   getAutoCheck: () => boolean;
   countActiveTasks?: () => number;
   fetchFn?: typeof fetch;
@@ -318,6 +322,7 @@ export class UpdateService {
   private readonly allowLoopbackHttp: boolean;
   private readonly requestTimeoutMs: number;
   private readonly downloadTimeoutMs: number;
+  private readonly restartTimeoutMs: number;
   private readonly getAutoCheck: () => boolean;
   private readonly countActiveTasks?: () => number;
   private readonly fetchFn: typeof fetch;
@@ -339,6 +344,7 @@ export class UpdateService {
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
   private inFlightCheck: Promise<void> | null = null;
   private startUpdateInFlight = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: UpdateServiceOptions) {
     this.dataDir = opts.dataDir;
@@ -363,6 +369,7 @@ export class UpdateService {
     this.allowLoopbackHttp = Boolean(opts.allowLoopbackHttp);
     this.requestTimeoutMs = opts.requestTimeoutMs ?? CHECK_TIMEOUT_MS;
     this.downloadTimeoutMs = opts.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+    this.restartTimeoutMs = opts.restartTimeoutMs ?? RESTART_TIMEOUT_MS;
     this.getAutoCheck = opts.getAutoCheck;
     this.countActiveTasks = opts.countActiveTasks;
     this.fetchFn = opts.fetchFn ?? fetch;
@@ -396,6 +403,14 @@ export class UpdateService {
     if (cmpFrom !== null && cmpFrom > 0) {
       // 已成功升级到新版本：保留 pendingWhatsNew 供前端展示「更新了什么」，后台异步释放安装包磁盘空间
       void this.cleanupUpdatesDir();
+      return;
+    }
+
+    if (cmpFrom === 0) {
+      // 安装器跑过、起来的还是旧版本：这次升级没成功（过期太久的就不再提示）
+      const preparedAt = Date.parse(pw.preparedAt);
+      if (Number.isFinite(preparedAt) && Date.now() - preparedAt <= STALE_PENDING_WHATS_NEW_MS) this.markUpgradeFailed();
+      this.state = await writeUpdateState(this.dataDir, { pendingWhatsNew: null });
       return;
     }
 
@@ -487,6 +502,10 @@ export class UpdateService {
   }
 
   public stopScheduler(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.initialTimer) {
       clearTimeout(this.initialTimer);
       this.initialTimer = null;
@@ -644,10 +663,33 @@ export class UpdateService {
         throw new Error(msg, { cause: err });
       }
 
+      this.armRestartTimeout();
       return { status: 'restarting', target_version: release.version };
     } finally {
       this.startUpdateInFlight = false;
     }
+  }
+
+  /** 安装器正常会很快停掉本进程；过了时限还活着，说明它中途失败了：退出“重启中”，让用户能重试。 */
+  private armRestartTimeout(): void {
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (this.phase !== 'restarting') return;
+      this.markUpgradeFailed();
+      void writeUpdateState(this.dataDir, { pendingWhatsNew: null }).then(
+        (s) => (this.state = s),
+        () => undefined,
+      );
+    }, this.restartTimeoutMs);
+    this.restartTimer.unref();
+  }
+
+  private markUpgradeFailed(): void {
+    this.phase = 'error';
+    this.progressPercent = null;
+    this.error = UPGRADE_FAILED_MESSAGE;
+    this.log?.(`[update] ${UPGRADE_FAILED_MESSAGE}`);
   }
 
   /** 用户在「已更新到 vX.Y.Z」弹窗点「知道了」后清除待展示标记并清理安装包缓存。 */

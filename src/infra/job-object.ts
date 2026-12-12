@@ -72,8 +72,8 @@ export function observeJobs(observer: JobObserver): () => void {
   return () => void observers.delete(observer);
 }
 
-/** 在笼子里跑一条短命令并收集输出；超时整树强杀。绝不抛错。 */
-export async function runInJob(opts: SpawnInJobOpts, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+/** 在笼子里跑一条短命令并收集输出（只留末尾 maxOutputChars 字，默认够看报错）；超时整树强杀。绝不抛错。 */
+export async function runInJob(opts: SpawnInJobOpts, timeoutMs: number, maxOutputChars = 2000): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   let guarded: GuardedProcess;
   try {
     guarded = spawnInJob(opts);
@@ -83,7 +83,7 @@ export async function runInJob(opts: SpawnInJobOpts, timeoutMs: number): Promise
   const { child } = guarded;
   let output = '';
   const collect = (d: Buffer): void => {
-    output = (output + d.toString('utf8')).slice(-2000);
+    output = (output + d.toString('utf8')).slice(-maxOutputChars);
   };
   child.stdout!.on('data', collect);
   child.stderr!.on('data', collect);

@@ -711,3 +711,55 @@ test('spawnDetachedViaGuard：真实 job-guard.exe --detach-launch 透传热升�
   const actualArgs = JSON.parse(await fs.readFile(markerFile, 'utf8')) as string[];
   assert.deepEqual(actualArgs, expectedUpgradeArgs);
 });
+
+test('升级没成功：重启回来仍是旧版本时 init() 报错提示；安装器中途失败、旧进程还活着时超时退出“重启中”', async (t) => {
+  const installDir = await makeTempDir(t, 'inst-failed-');
+  await fs.writeFile(path.join(installDir, '.lmss-installed-files.txt'), 'lmss.exe\n', 'utf8');
+  const base = { layout: makeFakeLayout(installDir), currentVersion: '0.1.0', getAutoCheck: () => true };
+
+  const dirA = await makeDataDir(t);
+  await writeUpdateState(dirA, {
+    pendingWhatsNew: { fromVersion: '0.1.0', toVersion: '0.2.0', notes: 'n', publishedAt: null, preparedAt: new Date().toISOString() },
+  });
+  const back = new UpdateService({ ...base, dataDir: dirA });
+  await back.init();
+  assert.equal(back.getSnapshot().phase, 'error');
+  assert.match(back.getSnapshot().error ?? '', /没有完成/);
+  assert.equal((await readUpdateState(dirA)).pendingWhatsNew, null);
+
+  const dirB = await makeDataDir(t);
+  const { buf, sha256 } = makeFakeMzPayload();
+  const name = 'lmss-setup-0.2.0-win-x64.exe';
+  const srv = await startLocalHttpServer(t, (req, res) => {
+    if (req.url?.endsWith('/releases/latest')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v0.2.0',
+          body: 'n',
+          published_at: '2026-12-12T14:00:00Z',
+          html_url: `${srv.baseUrl}/releases/tag/v0.2.0`,
+          assets: [{ name, browser_download_url: `${srv.baseUrl}/d/${name}`, size: buf.byteLength, digest: `sha256:${sha256}` }],
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': String(buf.byteLength) });
+    res.end(buf);
+  });
+  const alive = new UpdateService({
+    ...base,
+    dataDir: dirB,
+    apiBaseUrl: srv.baseUrl,
+    allowLoopbackHttp: true,
+    launchInstaller: async () => undefined,
+    restartTimeoutMs: 50,
+  });
+  await alive.init();
+  assert.equal((await alive.startUpdate()).status, 'restarting');
+  assert.equal(alive.getSnapshot().phase, 'restarting');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(alive.getSnapshot().phase, 'error');
+  assert.equal(alive.getSnapshot().available?.version, '0.2.0', '仍可重试');
+  assert.equal((await readUpdateState(dirB)).pendingWhatsNew, null);
+});

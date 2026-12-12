@@ -68,6 +68,21 @@ export function resolveWaitSeconds(requested: number | undefined, profile: WaitP
   return Math.min(requested ?? profile.defaultSec, profile.maxSec);
 }
 
+/** 单次本地长轮询的最长秒数：Node 内置 fetch 等响应头超过 300 秒会自行断开，会被误当成 Daemon 没在跑。 */
+export const WAIT_SEGMENT_SEC = 240;
+
+/** 把一次长 wait 拆成若干段本地长轮询：中途没有事件就接着等，有结果 / 报错 / 等满总时长才返回，主控只看到一次调用。 */
+export async function waitInSegments(totalSec: number, poll: (seconds: number) => Promise<unknown>, now: () => number = Date.now): Promise<unknown> {
+  const deadline = now() + totalSec * 1000;
+  let seconds = Math.min(totalSec, WAIT_SEGMENT_SEC);
+  for (;;) {
+    const result = await poll(seconds);
+    const left = Math.floor((deadline - now()) / 1000);
+    if ((result as { status?: unknown } | null)?.status !== 'still_running' || left < 1) return result;
+    seconds = Math.min(left, WAIT_SEGMENT_SEC);
+  }
+}
+
 /** 标准工具需要从连接状态里读的几样东西（initialize 之后才确定，所以都是取值函数）。 */
 export interface ToolHostState {
   getHost(): string | undefined;
@@ -176,17 +191,19 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       const seconds = resolveWaitSeconds(a.timeout_seconds, state.waitProfile?.() ?? FALLBACK_WAIT_PROFILE);
       return withWaitHeartbeat(extra, () =>
         run(() =>
-          callDaemon(
-            'GET',
-            `/api/events/wait${query({
-              owner_token: a.owner_token,
-              task_ids: a.task_ids?.map(idOf).join(','),
-              after_seq: a.after_seq ?? 0,
-              timeout_seconds: seconds,
-            })}`,
-            undefined,
-            seconds * 1000 + FETCH_TIMEOUT_GRACE_MS,
-            extra.signal,
+          waitInSegments(seconds, (part) =>
+            callDaemon(
+              'GET',
+              `/api/events/wait${query({
+                owner_token: a.owner_token,
+                task_ids: a.task_ids?.map(idOf).join(','),
+                after_seq: a.after_seq ?? 0,
+                timeout_seconds: part,
+              })}`,
+              undefined,
+              part * 1000 + FETCH_TIMEOUT_GRACE_MS,
+              extra.signal,
+            ),
           ),
         ),
       );

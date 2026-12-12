@@ -12,6 +12,9 @@ import { readRuntimeInfo } from '../infra/runtime-file.js';
 const MAX_BODY_BYTES = 1024 * 1024;
 const NOT_RUNNING = '「让我看看」未运行。请双击打开「让我看看」(lmss.exe)，侧栏会自动连上。';
 const SIDECAR_HOST = 'antigravity';
+const FORWARD_TIMEOUT_MS = 30_000;
+/** 一键更新要等安装包下载完才返回，不能按普通按钮的时限掐断（Daemon 自己的下载上限是 5 分钟）。 */
+const UPDATE_FORWARD_TIMEOUT_MS = 330_000;
 
 export interface DaemonTarget {
   port: number;
@@ -120,7 +123,8 @@ function forward(
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = String(body.length);
     }
-    const req = http.request({ host: '127.0.0.1', port: daemon.port, method, path, headers, timeout: 30_000 }, (res) => {
+    const timeout = body?.includes('"app_start_update"') ? UPDATE_FORWARD_TIMEOUT_MS : FORWARD_TIMEOUT_MS;
+    const req = http.request({ host: '127.0.0.1', port: daemon.port, method, path, headers, timeout }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => {

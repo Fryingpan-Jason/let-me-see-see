@@ -167,6 +167,24 @@ test('烟雾安装 / COM 快捷方式 / 安全卸载保护用户文件 / 缺清�
   assert.ok(sameWinPath(receipt.STARTMENU_LNK ?? '', startMenuLnk), `回执 STARTMENU_LNK 不符：${receipt.STARTMENU_LNK}`);
   assert.equal(receipt.LAUNCHED, '0');
 
+  // 2b) 覆盖升级：旧清单登记、新版已没有的文件与空目录要清掉；没登记的用户文件、目录外路径绝不动
+  const staleFile = path.join(installDir, 'old-mod', 'deep', 'gone.js');
+  const mixedStale = path.join(installDir, 'mixed', 'gone.js');
+  const mixedUser = path.join(installDir, 'mixed', 'user.txt');
+  const outside = path.join(workDir, 'outside.txt');
+  await fsp.mkdir(path.dirname(staleFile), { recursive: true });
+  await fsp.mkdir(path.dirname(mixedStale), { recursive: true });
+  for (const f of [staleFile, mixedStale, mixedUser, outside]) await fsp.writeFile(f, 'x', 'utf8');
+  await fsp.appendFile(manifestFile, 'old-mod\\deep\\gone.js\nmixed\\gone.js\n..\\outside.txt\n', 'utf8');
+  const upgradeRes = runCmd(SMOKE_SETUP_EXE, ['--silent', '--dir', installDir, '--no-launch'], { env: iso.env });
+  assert.equal(upgradeRes.status, 0, `覆盖升级失败：${upgradeRes.stderr}`);
+  assert.equal(fs.existsSync(path.join(installDir, 'old-mod')), false, '旧版遗留文件与空目录应清掉');
+  assert.equal(fs.existsSync(mixedStale), false);
+  assert.ok(fs.existsSync(mixedUser) && fs.existsSync(outside), '未登记的用户文件与安装目录外的文件绝不能删');
+  assert.equal(await fsp.readFile(smokeFile, 'utf8'), 'lmss-installer-smoke\n');
+  assert.deepEqual((await fsp.readFile(manifestFile, 'utf8')).split('\n').filter(Boolean), manifestLines);
+  await fsp.rm(path.join(installDir, 'mixed'), { recursive: true });
+
   // 3) 放入模拟用户私人文件与中文已登记文件，再执行 uninstall.exe --silent --no-self-delete
   await fsp.mkdir(path.join(installDir, '已安装子目录', '深层'), { recursive: true });
   const managedZhFile = path.join(installDir, '已安装子目录', '深层', '受管中文.txt');

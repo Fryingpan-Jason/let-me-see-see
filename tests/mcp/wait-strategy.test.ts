@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { TOOL_DESCRIPTIONS, serverInstructions, waitDescription, watchCommand } from '../../src/mcp/server.js';
 import { FALLBACK_WAIT_PROFILE, hostConversationId, waitProfileFor } from '../../src/mcp/host-detect.js';
-import { WAIT_HEARTBEAT_MS, resolveWaitSeconds, startWaitHeartbeat, withWaitHeartbeat, type HeartbeatExtra } from '../../src/mcp/tools.js';
+import { WAIT_HEARTBEAT_MS, WAIT_SEGMENT_SEC, resolveWaitSeconds, startWaitHeartbeat, waitInSegments, withWaitHeartbeat, type HeartbeatExtra } from '../../src/mcp/tools.js';
 import { deriveConversationOwnerToken } from '../../src/infra/security.js';
 import { REPO_ROOT, makeDataDir } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
@@ -223,4 +223,40 @@ test('Antigravity：模型不传 conversation_id，lmss 从 _meta 取对话号�
   assert.equal(body.status, 'ok');
   assert.ok(body.events.some((e) => e.type === 'turn_completed'));
   assert.deepEqual(progress, [], '秒回时来不及发心跳');
+});
+
+test('长 wait 分段轮询：单段不超过 240 秒（避开 fetch 的 300 秒响应头上限），有结果立刻返回，等满总时长才报 still_running', async () => {
+  assert.ok(WAIT_SEGMENT_SEC < 300);
+  const script = async (total: number, results: unknown[]): Promise<{ parts: number[]; result: unknown }> => {
+    let clock = 0;
+    const parts: number[] = [];
+    const result = await waitInSegments(
+      total,
+      async (sec) => {
+        parts.push(sec);
+        const r = results.shift() ?? { status: 'still_running' };
+        if ((r as { status: string }).status === 'still_running') clock += sec * 1000;
+        return r;
+      },
+      () => clock,
+    );
+    return { parts, result };
+  };
+
+  assert.deepEqual(await script(540, []), { parts: [240, 240, 60], result: { status: 'still_running' } });
+  assert.deepEqual(await script(45, []), { parts: [45], result: { status: 'still_running' } });
+  assert.deepEqual(await script(0, []), { parts: [0], result: { status: 'still_running' } });
+  assert.deepEqual(await script(600, [{ status: 'still_running' }, { status: 'ok' }]), { parts: [240, 240], result: { status: 'ok' } });
+  assert.deepEqual(await script(600, [{ status: 'cursor_expired' }]), { parts: [240], result: { status: 'cursor_expired' } });
+
+  // 中途断连（Daemon 停了 / 主控取消）原样抛出，不再重试
+  let calls = 0;
+  await assert.rejects(
+    waitInSegments(600, async () => {
+      calls += 1;
+      throw new Error('down');
+    }),
+    /down/,
+  );
+  assert.equal(calls, 1);
 });

@@ -18,7 +18,7 @@ import { buildOnboardingSnapshot } from '../../src/shared/onboarding.js';
 
 const EXPECTED: McpExpectedTarget = {
   nodeExe: 'C:\\Program Files\\nodejs\\node.exe',
-  mcpEntryJs: 'D:\\Develop\\Projects\\let-me-see-see\\dist\\mcp\\server.js',
+  mcpEntryJs: 'D:\\Apps\\let-me-see-see\\dist\\mcp\\server.js',
 };
 
 test('JSON 分类：覆盖 not_connected / connected（正反斜杠与盘符大小写等价）/ stale / conflict_manual / unreadable', () => {
@@ -54,7 +54,7 @@ test('JSON 分类：覆盖 not_connected / connected（正反斜杠与盘符大�
     mcpServers: {
       lmss: {
         command: 'c:/Program Files/nodejs/node.exe',
-        args: ['d:/Develop/Projects/let-me-see-see/dist/mcp/server.js'],
+        args: ['d:/Apps/let-me-see-see/dist/mcp/server.js'],
       },
     },
   });
@@ -65,7 +65,7 @@ test('JSON 分类：覆盖 not_connected / connected（正反斜杠与盘符大�
     mcpServers: {
       lmss: {
         command: 'C:\\Program Files\\nodejs\\node.exe',
-        args: ['D:\\Develop\\Projects\\let-me-see-see\\dist\\mcp\\server.js'],
+        args: ['D:\\Apps\\let-me-see-see\\dist\\mcp\\server.js'],
       },
     },
   });
@@ -76,7 +76,7 @@ test('JSON 分类：覆盖 not_connected / connected（正反斜杠与盘符大�
     mcpServers: {
       lmss: {
         command: 'node',
-        args: ['D:/Develop/Projects/let-me-see-see/dist/mcp/server.js'],
+        args: ['D:/Apps/let-me-see-see/dist/mcp/server.js'],
       },
     },
   });
@@ -116,7 +116,7 @@ test('JSON 保格式增改删：保留 BOM、缩进（4 空格 / Tab）、CRLF�
   assert.deepEqual(Object.keys(parsed), ['$schema', 'mcpServers', 'theme'], '顶层键顺序保持不变');
   assert.deepEqual((parsed.mcpServers as Record<string, unknown>).lmss, {
     command: 'C:/Program Files/nodejs/node.exe',
-    args: ['D:/Develop/Projects/let-me-see-see/dist/mcp/server.js'],
+    args: ['D:/Apps/let-me-see-see/dist/mcp/server.js'],
   });
 
   // 移除后恢复原有其他服务与格式

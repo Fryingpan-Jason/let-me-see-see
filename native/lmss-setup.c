@@ -1368,6 +1368,10 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
 
     if (!perform_installation(&task)) {
         write_stderr_error(task.errMsg);
+        /* 热升级失败时旧服务可能已被停掉：尽力拉回来，面板才能告诉用户升级没成功（已在运行则是空操作） */
+        if (task.upgradeRestart && task.launchAfter) {
+            launch_installed_app(task.targetDir, 1);
+        }
         return EXIT_INSTALL_ERROR;
     }
     return 0;

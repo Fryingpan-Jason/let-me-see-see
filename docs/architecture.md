@@ -126,7 +126,7 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - `src/setup/host-connect.ts` 与 `src/setup/mcp-config-edit.ts` 负责三家主控 MCP 配置的无损探测与可选接入/更新/移除（仅在用户显式勾选并确认后执行，CLI 不传主控参数时保持只读）：Claude Code 只走官方 `claude mcp` CLI（不改 `~/.claude.json`）；Antigravity 优先调 `agy mcp` CLI，不可用时对 `~/.gemini/config/mcp_config.json` 保格式原子写；Codex 在 `~/.codex/config.toml` 只维护 `# >>> lmss managed` / `# <<< lmss managed` 标记段（段外字节零改动）。修改主控配置前先备份至 `backups/host-config/`，写回前校验原文件 SHA256 防并发覆盖。
 - 探测环境时，Daemon 与向导可通过 `readFreshLookupEnv`（`src/infra/win-host.ts`）现读注册表 `HKLM` / `HKCU` 的 `Path` 与当前环境去重合并（不修改 `process.env`），使新装 CLI 点击「重新检测」后立即生效。
 - 子代理开关（`enabledHarnesses`）与侧栏配套插件（`agy-panel`）分开管理；已停用 Harness 的历史任务保留在面板中供只读查看与本地删除，不可续聊或起原生进程。
-- `src/setup/update-service.ts` 负责每日静默检查更新与脱离式热升级：`init()` 预加载 `update-state.json` 使面板快照 `getSnapshot()` 保持 0ms 纯内存读取；24 小时节流检查 GitHub Releases 最新稳定版（跳过 draft / prerelease，严格校验官方 HTTPS 域名白名单与逐跳重定向）；一键更新仅放行含 `.lmss-installed-files.txt` 且无 `.git` 的安装器部署目录，流式下载至 `updates/*.part` 并强制校验 SHA-256（`asset.digest` 或同名 `.sha256`）与 PE `MZ` 头，通过后原子改名并经 `job-guard.exe --detach-launch` 独立启动新版安装器 `--silent --dir <installDir> --no-shortcuts --upgrade-restart`（等待并清理旧进程文件锁 → 覆盖安装 → `lmss.exe --background` 静默重启新版服务与托盘）。
+- `src/setup/update-service.ts` 负责每日静默检查更新与脱离式热升级：`init()` 预加载 `update-state.json` 使面板快照 `getSnapshot()` 保持 0ms 纯内存读取；24 小时节流检查 GitHub Releases 最新稳定版（跳过 draft / prerelease，严格校验官方 HTTPS 域名白名单与逐跳重定向）；一键更新仅放行含 `.lmss-installed-files.txt` 且无 `.git` 的安装器部署目录，流式下载至 `updates/*.part` 并强制校验 SHA-256（`asset.digest` 或同名 `.sha256`）与 PE `MZ` 头，通过后原子改名并经 `job-guard.exe --detach-launch` 独立启动新版安装器 `--silent --dir <installDir> --no-shortcuts --upgrade-restart`（等待并清理旧进程文件锁 → 覆盖安装 → `lmss.exe --background` 静默重启新版服务与托盘）。覆盖安装时按“旧清单减新清单”删掉旧版遗留文件，未登记的用户文件不碰；安装失败时安装器尽力把服务拉回来，回来的仍是旧版本、或旧进程 3 分钟后还活着，面板都会退出“重启中”并提示升级没完成。
 
 ## 面板与交给主控
 
@@ -150,5 +150,6 @@ Daemon 启动防双开竞态（`startDaemon`）：
 | 其余（含 Claude app 普通聊天 `claude-ai`） | 45 / 50 秒 | 未测 | 未测 | 否 |
 
 - `wait` 一有事件立刻返回，超时只决定空等时多久醒一次；没传 `timeout_seconds` 用默认，传了也收紧到上限。描述在 `initialize` 之后按宿主改写（`tools/list` 在其后才来）。
+- 长 `wait` 在 MCP 进程里拆成每段最多 240 秒的本地长轮询（`waitInSegments`）：Node 内置 `fetch` 等响应头超过 300 秒会自行断开，不拆就会误报“未运行”。主控只看到一次调用。
 - 宿主带 `progressToken` 时，`wait` 挂起期间每 15 秒发 `notifications/progress`（只在宿主与 MCP 进程间传，不进模型上下文）。实测三家的进度通知都不重置超时，所以只是保底；发送失败吞掉，结束（返回 / 抛错 / 取消）一律清定时器。
 - 长任务在能唤醒的宿主上走 `lmss watch`：描述里给出 `"<node 绝对路径>" "<dist\cli\index.js 绝对路径>" watch --owner … --after-seq … --timeout 3600`。不用根目录 `lmss.exe`（无控制台 GUI 启动器，拿不到 stdout）也不用 `bin\lmss.cmd`（依赖 PATH 上有 node）。`watch` 每条退出路径都在 stdout 打一行 JSON（事件 0、游标过期 3、未运行 / 出错 1、超时 124 带 `last_seq`），连上过之后 Daemon 短暂失联在 30 秒宽限期内自动重连。描述让主控以 JSON 的 `status` 为准而非退出码（实测 Antigravity 把 124 转述成 1）；Claude Code 在 Windows 上 Bash / PowerShell 工具都会用，所以给 Bash 写法并提示 PowerShell 加 `& `。两家的后台 `watch` → 退出唤醒 → 读 JSON 已在本机端到端跑通。

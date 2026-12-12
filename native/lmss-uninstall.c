@@ -740,8 +740,8 @@ static int perform_uninstallation(UninstallTask *task)
         return 0;
     }
 
-    /* 7) 启动后台延迟自删除 */
-    if (!task->noSelfDelete) {
+    /* 7) 启动后台延迟自删除；图形模式留到用户关掉“已卸载”提示后再做（提示框开着时本程序还占用着文件） */
+    if (!task->noSelfDelete && task->notifyHwnd == NULL) {
         schedule_self_delete(selfExePath, installDir);
     }
 
@@ -954,6 +954,13 @@ static LRESULT CALLBACK uninstall_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             MessageBoxW(hwnd, L"「让我看看」已成功卸载。", UNINSTALL_WIN_TITLE,
                         MB_OK | MB_ICONINFORMATION);
             g_guiExitCode = 0;
+            if (!doneTask->noSelfDelete) {
+                wchar_t selfExe[LMSS_MAX_PATH_BUF];
+                wchar_t installDir[LMSS_MAX_PATH_BUF];
+                if (resolve_self_paths(selfExe, ARRAYSIZE(selfExe), installDir, ARRAYSIZE(installDir))) {
+                    schedule_self_delete(selfExe, installDir);
+                }
+            }
             free(doneTask);
             DestroyWindow(hwnd);
         } else {
