@@ -7,7 +7,7 @@ fs.writeFileSync(
   JSON.stringify({
     cwd: process.cwd(),
     args: rest,
-    child: process.env.AGENTHUB_CHILD ?? null,
+    child: process.env.LMSS_CHILD ?? null,
     apiKey: process.env.ANTHROPIC_API_KEY ?? null,
   }),
 );

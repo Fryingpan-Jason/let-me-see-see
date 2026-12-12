@@ -1,11 +1,11 @@
-// Layer 4：后台进程生命周期——启动 / resume 进程、适配器回调落位、重启恢复与 agenthub stop。
+// Layer 4：后台进程生命周期——启动 / resume 进程、适配器回调落位、重启恢复与 lmss stop。
 // 允许导入：../shared/types.js、../shared/protocol-utils.js、../shared/model-catalog.js、../adapters/adapter.js（仅类型）、
 //           ./state-machine.js、./panel-timeline.js、./task-context.js、./task-turns.js、./task-handoff.js。
 //
 // 适配器回调全部进锁 + 代际校验：gen !== rt.generation 的迟到回调直接丢弃；进锁后重新读取卡片。
 // handing_off 期间自然结束的回合一律丢弃；onProcessExited（当代）是弹原生终端的【唯一拉起点】。
 
-import type { TaskRecord } from '../shared/types.js';
+import type { HarnessType, TaskRecord } from '../shared/types.js';
 import { truncateText } from '../shared/protocol-utils.js';
 import { formatDisplayModel, splitAgyModel } from '../shared/model-catalog.js';
 import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle } from '../adapters/adapter.js';
@@ -15,7 +15,7 @@ import { isPanelTurn, SUMMARY_CHARS, transitionCtx, type TaskContext, type TaskR
 import type { TaskTurns } from './task-turns.js';
 import type { TaskHandoff } from './task-handoff.js';
 
-/** agenthub stop 时每个后台进程的优雅关闭时限，超时即经 Job Object 强杀。 */
+/** lmss stop 时每个后台进程的优雅关闭时限，超时即经 Job Object 强杀。 */
 const STOP_GRACE_MS = 3000;
 
 export interface StopReport {
@@ -29,6 +29,7 @@ export class TaskProcess {
     private readonly ctx: TaskContext,
     private readonly turns: TaskTurns,
     private readonly handoff: TaskHandoff,
+    private readonly onSessionModelsReady?: (harness: HarnessType) => void,
   ) {}
 
   /** 锁内调用：代际 +1 后启动（或 resume）一个后台进程。返回 null 表示成功，否则为错误描述。 */
@@ -90,6 +91,7 @@ export class TaskProcess {
           if (task.state === 'starting') ctx.apply(task, 'session_started');
           else if (!changed) return;
           await ctx.save(task);
+          this.onSessionModelsReady?.(task.harness);
         }),
 
       onRuntimeInfo: (gen, info) =>
@@ -263,7 +265,7 @@ export class TaskProcess {
         task.state = r.nextState;
         task.stalledWarning = false; // 离开 working 后不残留看门狗告警
         task.lastActivityAt = ctx.iso();
-        if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = 'AgentHub 重启打断了打开终端，需要的话再点一次「点开亲自聊」';
+        if (prev === 'handing_off' && r.nextState !== 'failed') task.lastError = '「让我看看」重启打断了打开终端，需要的话再点一次「点开亲自聊」';
         if (panelTurn) task.interruptedMidTurn = true;
         const turnFields = prev === 'working' ? this.turns.interruptedTurnFields(task, rt) : {};
         await ctx.save(task);
@@ -274,7 +276,7 @@ export class TaskProcess {
   }
 
   /**
-   * agenthub stop：清定时器 → 退役全部后台进程并发优雅关闭（超时强杀）→
+   * lmss stop：清定时器 → 退役全部后台进程并发优雅关闭（超时强杀）→
    * 逐个进锁把 working / starting 落位并写事件 → 核对后台进程零残留 → 返回统计。接手中的原生终端不受影响。
    */
   async gracefulStopAll(): Promise<StopReport> {
@@ -324,8 +326,8 @@ export class TaskProcess {
         task.stalledWarning = false; // 离开 working 后不残留看门狗告警
         task.lastActivityAt = ctx.iso();
         await ctx.save(task);
-        if (r.nextState === 'idle' || panelTurn) await ctx.emit(task, 'interrupted_by_stop', { error: '当前回合因 agenthub stop 被中止', ...turnFields });
-        else if (r.nextState === 'failed') await ctx.emit(task, 'failed', { error: 'agenthub stop 时任务尚未建立会话' });
+        if (r.nextState === 'idle' || panelTurn) await ctx.emit(task, 'interrupted_by_stop', { error: '当前回合因 lmss stop 被中止', ...turnFields });
+        else if (r.nextState === 'failed') await ctx.emit(task, 'failed', { error: 'lmss stop 时任务尚未建立会话' });
       });
     }
     ctx.clearAllTimers();

@@ -1,4 +1,4 @@
-// 聊天里的内联卡：复用零依赖 SEP-1865 桥（< 20 KB），交代派给谁、用什么模型、干什么。
+// 聊天里的内联卡：复用零依赖 SEP-1865 桥，交代派给谁、用什么模型、干什么。
 // Antigravity：点击通知侧栏面板定位该任务；Claude 等：只看，带「打开面板」按钮弹独立小窗。
 
 import { brandIcon, createMcpAppBridge, dot, el, icon, modelInfo, taskName } from './common.js';
@@ -23,7 +23,7 @@ interface CardData {
 }
 
 const root = document.getElementById('root')!;
-const app = createMcpAppBridge({ name: 'agenthub-card', version: '0.1.0', autoResize: true });
+const app = createMcpAppBridge({ name: 'lmss-card', version: '0.1.0', autoResize: true });
 let data: CardData = {};
 let error = '';
 let feedback = '';
@@ -31,7 +31,7 @@ let feedbackTimer: number | undefined;
 
 function selectInPanel(): void {
   if (error || !data.task_id) return;
-  feedback = '右侧 AgentHub 面板已切到它 · 面板没开的话先从右侧打开';
+  feedback = '右侧「让我看看」面板已切到它 · 面板没开的话先从右侧打开';
   render();
   window.clearTimeout(feedbackTimer);
   feedbackTimer = window.setTimeout(() => {
@@ -49,7 +49,7 @@ async function openPanel(): Promise<void> {
     (r) => !r.isError,
     () => false,
   );
-  if (opened) return showFeedback('正在打开 AgentHub 面板小窗…');
+  if (opened) return showFeedback('正在打开「让我看看」面板小窗…');
   // 2. 宿主不肯（Claude 桌面只放行 https）：不在对话里留消息，悄悄写进主控上下文，主控下一次行动时在内置浏览器打开
   const id = data.task_id ?? '';
   const page = data.panel_page_url ?? '';
@@ -58,7 +58,7 @@ async function openPanel(): Promise<void> {
       content: [
         {
           type: 'text',
-          text: `用户在 AgentHub 卡片上点了「打开面板」：请在你的内置浏览器打开 ${page}（已有 AgentHub 标签就在那个标签里导航过去），定位任务 #${id}。`,
+          text: `用户在「让我看看」卡片上点了「打开面板」：请在你的内置浏览器打开 ${page}（已有「让我看看」标签就在那个标签里导航过去），定位任务 #${id}。`,
         },
       ],
     })
@@ -85,7 +85,7 @@ function render(): void {
   if (clickable) {
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
-    card.title = '通知右侧 AgentHub 面板定位此子代理';
+    card.title = '通知右侧「让我看看」面板定位此子代理';
     card.onclick = selectInPanel;
     card.onkeydown = (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -117,13 +117,13 @@ function render(): void {
   if (!error && data.panel_url) {
     const btn = el('button', 'card-open', '打开面板');
     btn.type = 'button';
-    btn.title = '在独立小窗打开 AgentHub 面板并定位此子代理';
+    btn.title = '在独立小窗打开「让我看看」面板并定位此子代理';
     btn.append(icon('external'));
     btn.onclick = () => void openPanel();
     card.append(btn);
   } else if (!error) {
     const hint = el('div', 'card-hint');
-    hint.append(el('span', '', clickable ? '点击定位到右侧面板' : '右侧 AgentHub 面板查看'));
+    hint.append(el('span', '', clickable ? '点击定位到右侧面板' : '右侧「让我看看」面板查看'));
     card.append(hint);
   }
   root.replaceChildren(card);

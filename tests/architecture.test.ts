@@ -28,6 +28,7 @@ const WHITELIST: Record<string, string[]> = {
   // Layer 1
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
+  'src/infra/model-cache-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/security.ts': ['node:crypto'],
   // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
@@ -65,6 +66,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/core/task-native.ts': [
     'src/shared/types.ts',
     'src/shared/model-catalog.ts',
+    'src/infra/model-cache-file.ts',
     'src/adapters/adapter.ts',
     'src/core/task-input.ts',
     'src/core/task-context.ts',
@@ -217,8 +219,8 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/http-server.ts',
   ],
   // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
-  'src/mcp/descriptions.ts': [],
-  'src/mcp/daemon-client.ts': ['src/infra/runtime-file.ts'],
+  'src/mcp/descriptions.ts': ['src/shared/types.ts', 'src/shared/model-catalog.ts'],
+  'src/mcp/daemon-client.ts': ['src/shared/types.ts', 'src/infra/runtime-file.ts', 'src/infra/model-cache-file.ts'],
   'src/mcp/tool-util.ts': ['zod', 'src/shared/paths.ts', 'src/mcp/daemon-client.ts', 'src/mcp/descriptions.ts'],
   // 检测 Antigravity 侧栏 sidecar 插件是否已装（2026-12-09）
   'src/mcp/host-detect.ts': ['node:fs', 'node:os', 'node:path'],
@@ -246,8 +248,12 @@ const WHITELIST: Record<string, string[]> = {
     'src/mcp/tool-util.ts',
   ],
   'src/mcp/server.ts': [
+    'node:fs',
     '@modelcontextprotocol/sdk',
+    'src/shared/types.ts',
     'src/shared/panel-snapshot.ts',
+    'src/shared/protocol-utils.ts',
+    'src/mcp/daemon-client.ts',
     'src/mcp/descriptions.ts',
     'src/mcp/host-detect.ts',
     'src/mcp/scopes.ts',

@@ -26,7 +26,7 @@ test('非 git 目录、不存在的目录：安静返回 []', async (t) => {
   const dir = await makeTempDir(t);
   const plain = path.join(dir, 'plain');
   fs.mkdirSync(plain);
-  // 注意：.local/test-tmp 位于本仓库内，会被识别成 AgentHub 仓库的子目录，所以用不存在的目录与系统根下的探测代替
+  // 注意：.local/test-tmp 位于本仓库内，会被识别成 let-me-see-see 仓库的子目录，所以用不存在的目录与系统根下的探测代替
   assert.deepEqual(await snapshotModifiedFiles(path.join(dir, 'does-not-exist')), []);
 });
 

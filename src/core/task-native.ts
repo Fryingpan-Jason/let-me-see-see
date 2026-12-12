@@ -1,13 +1,14 @@
 // Layer 4：原生会话运维——归档 / 取消归档 / 永久删除、续聊前自动取消原生归档、
-// 手动回收空闲进程、查询与切换模型。
-// 允许导入：../shared/types.js、../shared/model-catalog.js、../adapters/adapter.js（仅类型）、
-//           ./task-input.js、./task-context.js。
+// 手动回收空闲进程、查询与切换模型、跨会话模型清单缓存。
+// 允许导入：../shared/types.js、../shared/model-catalog.js、../infra/model-cache-file.js、
+//           ../adapters/adapter.js（仅类型）、./task-input.js、./task-context.js。
 //
 // 原生会话操作（archiveSession / deleteSession）要等外部 I/O，一律在锁外进行，结果再进锁并重新读取卡片落盘；
 // 进行中的原生操作登记在 ctx.nativeOps，续聊 / 删除前先等它落定。
 
-import type { HarnessType, ModelOption, TaskRecord, TaskState } from '../shared/types.js';
+import { HARNESS_TYPES, type HarnessType, type ModelCatalogSnapshot, type ModelOption, type TaskRecord, type TaskState } from '../shared/types.js';
 import { BUILTIN_MODELS, formatDisplayModel, matchModelOption, splitAgyModel } from '../shared/model-catalog.js';
+import { emptyModelCache, readModelCache, writeModelCache, type ModelCacheFile } from '../infra/model-cache-file.js';
 import type { NativeSessionResult, SessionRef } from '../adapters/adapter.js';
 import { parseEffort, parseTaskId, TaskError } from './task-input.js';
 import type { TaskContext } from './task-context.js';
@@ -32,7 +33,14 @@ const BUSY: ReadonlySet<TaskState> = new Set(['starting', 'working', 'handing_of
 /** 这些状态下不能换模型。 */
 const NO_MODEL_SWITCH: ReadonlySet<TaskState> = new Set([...BUSY, 'takeover']);
 
+/** 后台慢刷新（如 agy models）的缓存有效期：12 小时。 */
+const DEFAULT_MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
 export class TaskNativeOps {
+  private modelCache: ModelCacheFile | null = null;
+  private modelCacheLoading: Promise<ModelCacheFile> | null = null;
+  private inflightFetch = new Map<HarnessType, Promise<ModelOption[]>>();
+
   constructor(private readonly ctx: TaskContext) {}
 
   // ───────────────────────────── 归档与删除 ─────────────────────────────
@@ -55,9 +63,9 @@ export class TaskNativeOps {
       return t;
     });
     const done = (nativeSynced: boolean, note?: string) => ({ taskId: id, archived, nativeSynced, ...(note ? { note } : {}) });
-    if (!task.sessionId) return done(false, '任务没有建立会话，只在 AgentHub 里归档');
+    if (!task.sessionId) return done(false, '任务没有建立会话，只在「让我看看」里归档');
     const adapter = ctx.getAdapter(task.harness);
-    if (!adapter.archiveSession) return done(false, `${task.harness} CLI 没有原生归档，只在 AgentHub 里折叠`);
+    if (!adapter.archiveSession) return done(false, `${task.harness} CLI 没有原生归档，只在「让我看看」里折叠`);
 
     const op = (async () => {
       await ctx.closingProcs.get(id);
@@ -77,7 +85,7 @@ export class TaskNativeOps {
       const r = await op;
       if (r.ok) return done(true);
       ctx.log(`任务 #${id} 原生${archived ? '归档' : '取消归档'}失败：${r.note ?? '未知原因'}`);
-      return done(false, `${r.note ?? '原生归档失败'}（AgentHub 里的状态已更新）`);
+      return done(false, `${r.note ?? '原生归档失败'}（「让我看看」里的状态已更新）`);
     } finally {
       if (ctx.nativeOps.get(id) === op) ctx.nativeOps.delete(id);
     }
@@ -111,10 +119,10 @@ export class TaskNativeOps {
         const adapter = ctx.getAdapter(task.harness);
         if (adapter.deleteSession) {
           native = await settleNative(adapter.deleteSession(this.sessionRef(task)));
-          if (!native.ok) native.note = `${native.note ?? '原生删除失败'}（会话号 ${task.sessionId}，可稍后手动删除）；已从 AgentHub 移除`;
+          if (!native.ok) native.note = `${native.note ?? '原生删除失败'}（会话号 ${task.sessionId}，可稍后手动删除）；已从「让我看看」移除`;
         } else {
           const label = task.harness === 'claude' ? 'Claude' : task.harness;
-          native = { ok: false, note: `${label} CLI 不支持单会话删除，已从 AgentHub 移除` };
+          native = { ok: false, note: `${label} CLI 不支持单会话删除，已从「让我看看」移除` };
         }
       }
       await ctx.withTaskLock(id, async () => {
@@ -260,14 +268,110 @@ export class TaskNativeOps {
     });
   }
 
-  private async listModels(task: TaskRecord): Promise<ModelOption[]> {
-    const profileDir = this.ctx.profileDir(task);
+  /**
+   * 汇总四家当前可用模型（毫秒级，只走快速本地读取与缓存，绝不阻塞在联网发现上）。
+   * 供 Daemon `GET /api/models`、MCP 动态拼接 `spawn` 描述与面板换模型共用。
+   */
+  async modelCatalog(): Promise<ModelCatalogSnapshot> {
+    const entries = await Promise.all(HARNESS_TYPES.map(async (h) => [h, await this.listModelsForHarness(h)] as const));
+    return Object.fromEntries(entries) as ModelCatalogSnapshot;
+  }
+
+  /**
+   * 后台刷新本地模型缓存（`models-cache.json`）：快速适配器直接同步，慢适配器（如 `agy models`）仅在缺失或过期时异步拉取。
+   * 绝不向外抛错。
+   */
+  async refreshModelCatalog(opts: { force?: boolean; ttlMs?: number } = {}): Promise<void> {
+    const ttlMs = opts.ttlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
+    const cache = await this.loadModelCache();
+    await Promise.all(
+      HARNESS_TYPES.map(async (h) => {
+        const adapter = this.ctx.getAdapter(h);
+        const fast = await adapter.listModels?.({}).catch(() => []);
+        if (fast && fast.length > 0) await this.rememberCachedModels(h, fast, true);
+        if (!adapter.fetchModels) return;
+        const prev = cache.harnesses[h];
+        const fresh = !opts.force && prev !== undefined && prev.models.length > 0 && this.ctx.now() - Date.parse(prev.updatedAt) < ttlMs;
+        if (fresh) return;
+        const fetched = await this.runFetchModels(h, adapter.fetchModels.bind(adapter));
+        if (fetched.length > 0) await this.rememberCachedModels(h, fetched, false);
+      }),
+    );
+  }
+
+  /** 会话握手拿到实时模型列表后（如 DSH ACP configOptions）顺手持久化进缓存，重启不丢。 */
+  async syncDiscoveredModels(harness: HarnessType): Promise<void> {
     const live = await this.ctx
-      .getAdapter(task.harness)
+      .getAdapter(harness)
+      .listModels?.({})
+      .catch(() => []);
+    if (live && live.length > 0) await this.rememberCachedModels(harness, live, true);
+  }
+
+  private async listModels(task: TaskRecord): Promise<ModelOption[]> {
+    return this.listModelsForHarness(task.harness, this.ctx.profileDir(task));
+  }
+
+  private async listModelsForHarness(harness: HarnessType, profileDir?: string): Promise<ModelOption[]> {
+    const live = await this.ctx
+      .getAdapter(harness)
       .listModels?.(profileDir ? { profileDir } : {})
       .catch(() => []);
-    return live && live.length > 0 ? live : [...BUILTIN_MODELS[task.harness]];
+    if (live && live.length > 0) {
+      if (!profileDir) void this.rememberCachedModels(harness, live, true);
+      return cloneModels(live);
+    }
+    if (!profileDir) {
+      const cached = (await this.loadModelCache()).harnesses[harness]?.models;
+      if (cached && cached.length > 0) return cloneModels(cached);
+    }
+    return cloneModels(BUILTIN_MODELS[harness]);
   }
+
+  private loadModelCache(): Promise<ModelCacheFile> {
+    if (this.modelCache) return Promise.resolve(this.modelCache);
+    if (!this.ctx.modelsCachePath) {
+      this.modelCache = emptyModelCache();
+      return Promise.resolve(this.modelCache);
+    }
+    this.modelCacheLoading ??= readModelCache(this.ctx.modelsCachePath).then((loaded) => {
+      this.modelCache = loaded;
+      return loaded;
+    });
+    return this.modelCacheLoading;
+  }
+
+  private runFetchModels(harness: HarnessType, fetcher: (opts: { profileDir?: string }) => Promise<ModelOption[]>): Promise<ModelOption[]> {
+    const running = this.inflightFetch.get(harness);
+    if (running) return running;
+    const p = fetcher({})
+      .catch((err: Error) => {
+        this.ctx.log(`后台刷新 ${harness} 模型清单失败（继续沿用缓存/内建）：${err.message}`);
+        return [] as ModelOption[];
+      })
+      .finally(() => {
+        if (this.inflightFetch.get(harness) === p) this.inflightFetch.delete(harness);
+      });
+    this.inflightFetch.set(harness, p);
+    return p;
+  }
+
+  private async rememberCachedModels(harness: HarnessType, models: readonly ModelOption[], onlyIfChanged: boolean): Promise<void> {
+    if (models.length === 0) return;
+    const cache = await this.loadModelCache();
+    const prev = cache.harnesses[harness];
+    const unchanged = prev !== undefined && JSON.stringify(prev.models) === JSON.stringify(models);
+    if (onlyIfChanged && unchanged) return;
+    cache.harnesses[harness] = { models: cloneModels(models), updatedAt: this.ctx.iso() };
+    if (!this.ctx.modelsCachePath) return;
+    await writeModelCache(cache, this.ctx.modelsCachePath).catch((err: Error) =>
+      this.ctx.log(`写入模型缓存失败（忽略）：${err.message}`),
+    );
+  }
+}
+
+function cloneModels(models: readonly ModelOption[]): ModelOption[] {
+  return models.map((m) => ({ ...m, efforts: [...m.efforts] }));
 }
 
 /** 当前模型：model 尽量归一到清单里的 id，方便界面比对高亮。 */

@@ -20,7 +20,7 @@ const SETTING_FIELDS: Array<[keyof Settings, string, 'text' | 'num' | 'bool', nu
   ['autoRoundLimit', '主控与子代理自动来回几轮后先暂停', 'num', 100],
   ['idleRecycleMinutes', '待命多久后关掉后台进程（分钟）', 'num', 1440],
   ['autoOpenUiOnSpawn', '派任务时若面板没开着，自动在浏览器打开', 'bool'],
-  ['launchAtLogin', '开机自动静默启动 AgentHub', 'bool'],
+  ['launchAtLogin', '开机自动静默启动「让我看看」', 'bool'],
 ];
 
 export async function openSettings(): Promise<void> {

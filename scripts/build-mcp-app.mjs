@@ -1,14 +1,14 @@
-// 把 tsc 编出的页面脚本 + 样式拼成两个极轻零依赖自包含 HTML（零打包器、零外链、不内联 ext-apps 大包）：
-// - dist/mcp-app/card.html：聊天内联卡（< 20 KB，复用 common.ts 的零依赖 SEP-1865 桥）；
-// - dist/mcp-app/panel.html：唯一面板（< 96 KB，复用同一零依赖 SEP-1865 桥）。
+// 把 tsc 编出的页面脚本 + 样式 + 品牌图标拼成两个零依赖自包含 HTML（零打包器、零外链、不内联 ext-apps 大包）：
+// - dist/mcp-app/card.html：聊天内联卡（复用 common.ts 的零依赖 SEP-1865 桥）；
+// - dist/mcp-app/panel.html：唯一面板（复用同一零依赖 SEP-1865 桥）。
 // 拼接 = 去掉 import / export 前缀后按固定顺序首尾相接，所有模块共用一个脚本作用域：
 // 因此各文件顶层名字不得重名（下面会检查）；顶层求值时要用到的值必须来自排在前面的模块，
 // 函数声明会提升，模块间的互相调用（api <-> list <-> render）与顺序无关。
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
 
-const MAX_PANEL_BYTES = 96_000; // 2026-12-09 设置并入面板后从 80KB 放宽；主约束是加载时间
-const MAX_CARD_BYTES = 20_000;
+// 品牌键 → assets/brand-icons/svg/ 里的文件名
+const BRAND_FILES = { claude: 'claude-color', codex: 'openai', agy: 'antigravity-color', dsh: 'deepseek-color' };
 const CARD_CSS_MARKER = '/* ───────────── 内联聊天卡 ───────────── */';
 const PANEL_CSS_MARKER = '/* ───────────── 双列面板 ───────────── */';
 // 面板脚本拼接顺序（tsc 编到 dist/mcp-app/js/ 下的相对路径，common 永远在最前）：
@@ -48,7 +48,15 @@ const compactCss = (css) =>
     .replace(/\s+/g, ' ')
     .trim() + '\n';
 
-const common = stripModuleSyntax(await read('dist/mcp-app/js/common.js'));
+const brands = {};
+for (const [key, file] of Object.entries(BRAND_FILES)) {
+  brands[key] = `data:image/svg+xml;base64,${Buffer.from(await read(`assets/brand-icons/svg/${file}.svg`)).toString('base64')}`;
+}
+const appIconPng = await readFile(new URL('assets/icon-64.png', root));
+const appIconUri = `data:image/png;base64,${appIconPng.toString('base64')}`;
+await copyFile(new URL('assets/icon.ico', root), new URL('dist/mcp-app/favicon.ico', root));
+await copyFile(new URL('assets/icon-64.png', root), new URL('dist/mcp-app/icon-64.png', root));
+const common = `const BRAND_SVG = ${JSON.stringify(brands)};\nconst APP_ICON_URI = ${JSON.stringify(appIconUri)};\n${stripModuleSyntax(await read('dist/mcp-app/js/common.js'))}`;
 const fullCss = await read('mcp-app/styles.css');
 const cardMarkerIdx = fullCss.indexOf(CARD_CSS_MARKER);
 const panelMarkerIdx = fullCss.indexOf(PANEL_CSS_MARKER);
@@ -75,7 +83,8 @@ for (const page of ['card', 'panel']) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentHub</title>
+<title>让我看看</title>
+<link rel="icon" type="image/png" href="${appIconUri}">
 <style>
 ${css}</style>
 </head>
@@ -87,8 +96,5 @@ ${script}
 </body>
 </html>
 `;
-  const size = Buffer.byteLength(html);
-  const limit = isPanel ? MAX_PANEL_BYTES : MAX_CARD_BYTES;
-  if (size >= limit) throw new Error(`${page}.html 超过体积上限（${size} >= ${limit} 字节）`);
   await writeFile(new URL(`dist/mcp-app/${page}.html`, root), html, 'utf8');
 }

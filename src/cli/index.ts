@@ -1,8 +1,8 @@
-// Layer 5：给人在终端敲的 agenthub 命令。
+// Layer 5：给人在终端敲的 lmss 命令。
 // 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../shared/protocol-utils.js、
 //           ../infra/runtime-file.js、../infra/win-process.js（绝不导入 registry-store 或 adapters）。
 //
-// 第一件事先查 AGENTHUB_CHILD=1：是子代理就拦下除 --version / --help 外的全部子命令。
+// 第一件事先查 LMSS_CHILD=1（兼容旧 AGENTHUB_CHILD=1）：是子代理就拦下除 --version / --help 外的全部子命令。
 // S5：start / stop / ui；S6：attach / watch。
 
 import { spawn } from 'node:child_process';
@@ -13,7 +13,7 @@ import { agyPluginsDir, installAgyPlugin, uninstallAgyPlugin } from './install-a
 import { dshDesktopProfileDir, dshPnpmEntry, installDshPlugin, nodePnpmRunner, renderDshPlugin, uninstallDshPlugin } from './install-dsh.js';
 import { DEFAULT_CONFIG, type RuntimeInfo } from '../shared/types.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
-import { buildCleanChildEnv } from '../shared/protocol-utils.js';
+import { buildCleanChildEnv, isChildProcess } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
 import { openConsoleStdio, openPanelWindow, resolveDshExe, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
 
@@ -24,20 +24,20 @@ const ATTACH_ACCEPT_TIMEOUT_MS = 10_000;
 const ATTACH_RECONNECT_MS = 2000;
 const WATCH_POLL_SEC = 45;
 
-const HELP = `AgentHub ${CLI_VERSION} — 本机多 Harness 子代理底座
+const HELP = `让我看看（let-me-see-see / lmss）${CLI_VERSION} — 本机多 Harness 子代理底座
 
 用法：
-  agenthub start          在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
-  agenthub stop           优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
-  agenthub ui             在默认浏览器打开 AgentHub 面板
-  agenthub install-agy     把面板装进 Antigravity 侧栏（写入 ~/.gemini/config/plugins/agenthub）
-  agenthub uninstall-agy   从 Antigravity 移除 AgentHub 侧栏插件
-  agenthub install-dsh     给 DeepSeek Harness 桌面端装 AgentHub 插件（右侧栏面板 + 派活工具），装完重开 DSH
-  agenthub uninstall-dsh   从 DeepSeek Harness 桌面端移除 AgentHub 插件
-  agenthub attach <id>    接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
-  agenthub watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
-                          阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
-  agenthub --version | --help`;
+  lmss start           在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
+  lmss stop            优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
+  lmss ui              在默认浏览器打开「让我看看」面板
+  lmss install-agy     把面板装进 Antigravity 侧栏（写入 ~/.gemini/config/plugins/lmss）
+  lmss uninstall-agy   从 Antigravity 移除「让我看看」侧栏插件
+  lmss install-dsh     给 DeepSeek Harness 桌面端装「让我看看」插件（右侧栏面板 + 派活工具），装完重开 DSH
+  lmss uninstall-dsh   从 DeepSeek Harness 桌面端移除「让我看看」插件
+  lmss attach <id>     接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
+  lmss watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
+                       阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
+  lmss --version | --help`;
 
 export interface CliIo {
   out: (line: string) => void;
@@ -60,8 +60,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     io.out(HELP);
     return 0;
   }
-  if (process.env.AGENTHUB_CHILD === '1') {
-    io.err('当前进程是 AgentHub 子代理（AGENTHUB_CHILD=1），禁止使用 agenthub 子命令（只允许 --version / --help）。');
+  if (isChildProcess(process.env)) {
+    io.err('当前进程是「让我看看」子代理（LMSS_CHILD=1），禁止使用 lmss 子命令（只允许 --version / --help）。');
     return 2;
   }
   try {
@@ -97,7 +97,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 async function start(io: CliIo): Promise<number> {
   const running = await liveRuntime();
   if (running) {
-    io.out(`AgentHub 已在运行（pid ${running.pid}）：http://127.0.0.1:${running.port}/`);
+    io.out(`「让我看看」已在运行（pid ${running.pid}）：http://127.0.0.1:${running.port}/`);
     return 0;
   }
   const layout = resolveInstallLayout(process.argv[1]);
@@ -106,10 +106,10 @@ async function start(io: CliIo): Promise<number> {
   while (Date.now() < deadline) {
     const rt = await liveRuntime();
     if (rt && rt.pid === pid) {
-      io.out(`AgentHub 已启动（pid ${pid}）：http://127.0.0.1:${rt.port}/`);
-      io.out('已在后台静默运行；需要看面板时双击右下角托盘图标，或运行 agenthub ui。');
+      io.out(`「让我看看」已启动（pid ${pid}）：http://127.0.0.1:${rt.port}/`);
+      io.out('已在后台静默运行；需要看面板时双击右下角托盘图标，或运行 lmss ui。');
       if (!breakawaySucceeded) {
-        io.err('注意：未能脱离当前进程的 Job（DETACH_FALLBACK），后台程序可能随启动它的主控 App 一起关闭；建议在自己的终端里执行 agenthub start。');
+        io.err('注意：未能脱离当前进程的 Job（DETACH_FALLBACK），后台程序可能随启动它的主控 App 一起关闭；建议在自己的终端里执行 lmss start。');
       }
       return 0;
     }
@@ -122,13 +122,13 @@ async function start(io: CliIo): Promise<number> {
 async function stop(io: CliIo): Promise<number> {
   const rt = await liveRuntime();
   if (!rt) {
-    io.out('AgentHub 未运行。');
+    io.out('「让我看看」未运行。');
     return 0;
   }
   const r = (await api(rt, 'POST', '/api/daemon/stop')) as { graceful_closed: number; force_killed: number; remaining_pids: number[] };
   const deadline = Date.now() + STOP_WAIT_MS;
   while (Date.now() < deadline && (await isHealthy(rt))) await sleep(200);
-  io.out(`AgentHub 已停止：正常关闭 ${r.graceful_closed} 个，强制结束 ${r.force_killed} 个后台子代理。`);
+  io.out(`「让我看看」已停止：正常关闭 ${r.graceful_closed} 个，强制结束 ${r.force_killed} 个后台子代理。`);
   if (r.remaining_pids.length > 0) {
     io.err(`警告：仍有后台进程未退出：${r.remaining_pids.join(', ')}`);
     return 1;
@@ -139,11 +139,11 @@ async function stop(io: CliIo): Promise<number> {
 async function ui(io: CliIo): Promise<number> {
   const rt = await liveRuntime();
   if (!rt) {
-    io.err('AgentHub 未运行，请先执行 agenthub start');
+    io.err('「让我看看」未运行，请先执行 lmss start');
     return 1;
   }
   const how = openPanelWindow(`http://127.0.0.1:${rt.port}/`);
-  io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开 AgentHub 面板：http://127.0.0.1:${rt.port}/`);
+  io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开「让我看看」面板：http://127.0.0.1:${rt.port}/`);
   return 0;
 }
 
@@ -156,9 +156,15 @@ async function installAgy(io: CliIo): Promise<number> {
   } catch {
     /* 读不到就用 0.0.0 */
   }
-  const r = await installAgyPlugin({ pluginsDir: agyPluginsDir(), nodeExe: layout.nodeExe, sidecarJs: layout.agySidecarJs, version });
+  const r = await installAgyPlugin({
+    pluginsDir: agyPluginsDir(),
+    nodeExe: layout.nodeExe,
+    sidecarJs: layout.agySidecarJs,
+    iconPng: path.join(layout.root, 'assets', 'icon-256.png'),
+    version,
+  });
   io.out(`已写入：${r.dir}`);
-  io.out('已安装。若 Antigravity 侧栏里没出现 AgentHub，重启 Antigravity 即可。面板需要 AgentHub 在运行（agenthub start）。');
+  io.out('已安装。若 Antigravity 侧栏里没出现「让我看看」，重启 Antigravity 即可。面板需要服务在运行（lmss start）。');
   return 0;
 }
 
@@ -196,15 +202,18 @@ function dshInstallContext(): { layout: ReturnType<typeof resolveInstallLayout>;
 async function installDsh(io: CliIo): Promise<number> {
   const ctx = dshInstallContext();
   const port = await panelPort();
+  const iconPng = await readFile(path.join(ctx.layout.root, 'assets', 'icon-64.png'));
+  const iconDataUri = `data:image/png;base64,${iconPng.toString('base64')}`;
   await renderDshPlugin(path.join(ctx.layout.root, 'dsh-plugin'), ctx.pluginDir, {
     nodeExe: ctx.layout.nodeExe,
     mcpServerJs: ctx.layout.mcpEntryJs,
     panelUrl: `http://127.0.0.1:${port}/?host=dsh`,
+    iconDataUri,
   });
   io.out(`已生成插件：${ctx.pluginDir}`);
   await installDshPlugin({ profileDir: ctx.profileDir, pluginDir: ctx.pluginDir, pnpm: ctx.pnpm });
   io.out(`已装进 DeepSeek Harness 桌面端：${ctx.profileDir}`);
-  io.out('完全退出并重开 DeepSeek Harness 后生效：右侧栏「开始」页会出现 AgentHub 卡片，DS 也能用 AgentHub 派活。面板需要 AgentHub 在运行（agenthub start）。');
+  io.out('完全退出并重开 DeepSeek Harness 后生效：右侧栏「开始」页会出现「让我看看」卡片，DS 也能用 lmss 派活。面板需要服务在运行（lmss start）。');
   return 0;
 }
 
@@ -219,19 +228,19 @@ async function uninstallDsh(io: CliIo): Promise<number> {
 class AttachRejected extends Error {}
 
 /**
- * agenthub attach <id>：attach-spec（409 即退出）→ 连 WS /ws/attach/:id 并【等到 accepted 确认帧】→
- * 在 spec.cwd 下注入 AGENTHUB_CHILD=1 以继承 stdio 启动真实 .exe 原生 CLI → 断连后台自动重连（绝不干扰原生 CLI）→
+ * lmss attach <id>：attach-spec（409 即退出）→ 连 WS /ws/attach/:id 并【等到 accepted 确认帧】→
+ * 在 spec.cwd 下注入 LMSS_CHILD=1 以继承 stdio 启动真实 .exe 原生 CLI → 断连后台自动重连（绝不干扰原生 CLI）→
  * 原生 CLI 退出后关闭长连接并以其退出码安静退出。
  */
 async function attach(args: string[], io: CliIo): Promise<number> {
   if (!args[0]) {
-    io.err('用法：agenthub attach <task_id>');
+    io.err('用法：lmss attach <task_id>');
     return 2;
   }
   const id = normalizeTaskId(args[0]);
   const rt = await liveRuntime();
   if (!rt) {
-    io.err('AgentHub 未运行，请先执行 agenthub start');
+    io.err('「让我看看」未运行，请先执行 lmss start');
     return 1;
   }
   const specRes = await fetch(`http://127.0.0.1:${rt.port}/api/tasks/${id}/attach-spec`, {
@@ -343,7 +352,7 @@ function connectAttach(rt: RuntimeInfo, id: string): Promise<WebSocket> {
   });
 }
 
-/** agenthub watch：游标长轮询，收到事件打印 JSON 后退出 0；游标过期退出 3；超出 --timeout 退出 124。 */
+/** lmss watch：游标长轮询，收到事件打印 JSON 后退出 0；游标过期退出 3；超出 --timeout 退出 124。 */
 async function watch(args: string[], io: CliIo): Promise<number> {
   let taskId: string | undefined;
   let owner: string | undefined;
@@ -363,14 +372,14 @@ async function watch(args: string[], io: CliIo): Promise<number> {
     else throw new Error(`未知参数：${a}`);
   }
   if (!taskId && !owner) {
-    io.err('用法：agenthub watch <task_id> | --owner <token> [--after-seq <n>] [--timeout <秒>]');
+    io.err('用法：lmss watch <task_id> | --owner <token> [--after-seq <n>] [--timeout <秒>]');
     return 2;
   }
   const deadline = timeoutSec === undefined ? Infinity : Date.now() + timeoutSec * 1000;
   for (;;) {
     const rt = await liveRuntime();
     if (!rt) {
-      io.err('AgentHub 未运行，请先执行 agenthub start');
+      io.err('「让我看看」未运行，请先执行 lmss start');
       return 1;
     }
     const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));

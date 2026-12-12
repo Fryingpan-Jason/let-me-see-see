@@ -130,13 +130,13 @@ setInterval(() => {}, 1000);
 `;
   const g = spawnInJob({ exe: process.execPath, args: ['-e', script], cwd, env: buildCleanChildEnv(process.env), jobGuardExe: JOB_GUARD });
   s.jobs.push(g);
-  assert.match(g.jobName, /^Local\\AgentHubJob_\d+_\d+_[0-9a-f]{8}$/);
+  assert.match(g.jobName, /^Local\\LmssJob_\d+_\d+_[0-9a-f]{8}$/);
   const probes = await lines<Probe>(g, 2);
   assert.deepEqual(probes.map((p) => p.label).sort(), ['child', 'grandchild']);
   for (const p of probes) {
     assert.equal(p.status, 403, `${p.label} HTTP：${p.body} ${s.logs.join('; ')}`);
     assert.equal(p.ws, 403, `${p.label} WebSocket`);
-    assert.match(p.body, /禁止子代理进程组访问 AgentHub/);
+    assert.match(p.body, /禁止子代理进程组访问「让我看看」/);
   }
   assert.equal(s.childGuard.activeJobCount, 1);
   assert.equal(await health(s.port, s.token), 200, '笼子外的进程（本测试进程）照常放行');
@@ -164,7 +164,7 @@ setInterval(() => {}, 1000);
   s.jobs.push(g);
   for (const r of await lines<{ name: string; status: number; body: string }>(g, 5)) {
     assert.equal(r.status, 403, `${r.name}：${r.body}`);
-    assert.match(r.body, /禁止子代理进程组访问 AgentHub/);
+    assert.match(r.body, /禁止子代理进程组访问「让我看看」/);
   }
 });
 
@@ -209,7 +209,7 @@ test('辅助进程被杀后自动重启并重放登记；close 后辅助进程�
   const sock = await accepted;
   t.after(() => sock.destroy());
 
-  guard.registerJob('Local\\AgentHubJob_test_missing');
+  guard.registerJob('Local\\LmssJob_test_missing');
   assert.equal(await guard.isChildConnection(sock.remotePort), false);
   const first = guard.helperPid!;
   process.kill(first);

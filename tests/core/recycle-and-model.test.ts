@@ -102,7 +102,7 @@ test('openDirectoryInExplorer：目录须真实存在；不经 shell，路径整
   assert.match(exe, /\\explorer\.exe$/i);
   assert.deepEqual(args, [`"${os.tmpdir()}"`]);
   assert.deepEqual([options.shell, options.detached], [false, true]);
-  for (const bad of ['D:\\no\\such\\dir-agenthub', 'relative', process.execPath]) assert.throws(() => openDirectoryInExplorer(bad, fake), /目录不存在/);
+  for (const bad of ['D:\\no\\such\\dir-lmss', 'relative', process.execPath]) assert.throws(() => openDirectoryInExplorer(bad, fake), /目录不存在/);
   assert.equal(calls.length, 1);
 });
 
@@ -204,4 +204,51 @@ test('Codex 模型清单：只列官方可见项与各自档位；读不懂返�
   });
   assert.deepEqual(parseCodexModels(cache), [{ id: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'max'] }]);
   assert.deepEqual(parseCodexModels('不是 JSON'), []);
+});
+
+test('GET /api/models + 后台缓存刷新 + 面板换模型复用（零慢阻塞，TTL 期内不重复拉取）', async (t) => {
+  const s = await startTestServer(t);
+  let agyFetches = 0;
+  let dshLive: Array<{ id: string; label: string; efforts: string[] }> = [];
+  const baseAdapter = s.adapter as HarnessAdapter;
+  baseAdapter.fetchModels = async () => {
+    agyFetches += 1;
+    return [{ id: 'gemini-4.5-neon', label: 'Gemini 4.5 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] }];
+  };
+  // 模拟：只有 dsh 跑过会话后才通过 listModels 报出实时清单
+  const origList = baseAdapter.listModels?.bind(baseAdapter);
+  baseAdapter.listModels = async () => (dshLive.length > 0 ? dshLive : origList ? origList({}) : []);
+
+  // 刷新前：GET /api/models 立即返回内建兜底，不触发慢 fetchModels
+  const before = await s.req('GET', '/api/models');
+  assert.equal(before.status, 200);
+  assert.equal(agyFetches, 0, 'GET /api/models 绝不同步调用慢 fetchModels');
+  assert.ok(Array.isArray(before.body.models.codex) && before.body.models.codex.length > 0);
+
+  // 后台刷新后：缓存生效，TTL 内再次调用不重复拉取
+  await s.tm.refreshModelCatalog();
+  const countAfterFirst = agyFetches;
+  assert.ok(countAfterFirst > 0);
+  await s.tm.refreshModelCatalog();
+  assert.equal(agyFetches, countAfterFirst, 'TTL 有效期内不再重复跑慢命令');
+
+  const after = await s.req('GET', '/api/models');
+  assert.equal(after.body.models.agy[0].id, 'gemini-4.5-neon');
+
+  // 面板 model-options 直接复用缓存，且会话握手发现的 dsh 模型会被持久化进缓存
+  const agySpawn = await s.req('POST', '/api/tasks', { body: { harness: 'agy', cwd: 'D:\\w', prompt: '干活' } });
+  const id = agySpawn.body.task_id as string;
+  s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-agy');
+  await s.settle(id);
+  const panelOpts = (await s.req('GET', `/api/tasks/${id}/model-options`)).body;
+  assert.equal(panelOpts.models[0].id, 'gemini-4.5-neon', '面板换模型直接复用后台缓存');
+
+  dshLive = [{ id: 'deepseek-account/deepseek-v5', label: 'DeepSeek-V5 · 账号', efforts: ['off', 'low', 'high', 'max'] }];
+  const dshSpawn = await s.req('POST', '/api/tasks', { body: { harness: 'dsh', cwd: 'D:\\w', prompt: '干活' } });
+  s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-dsh');
+  await s.settle(dshSpawn.body.task_id as string);
+  await new Promise((r) => setTimeout(r, 30));
+  dshLive = []; // 模拟 Daemon 重启后内存 knownModels 为空：仍能从缓存读回
+  const catalog = await s.tm.modelCatalog();
+  assert.equal(catalog.dsh[0]!.id, 'deepseek-account/deepseek-v5');
 });

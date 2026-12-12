@@ -132,14 +132,35 @@ test('resolveDefaultBrowserExe：先读 UserChoiceLatest（新版 Windows）再�
   assert.equal(resolveDefaultBrowserExe(() => { throw new Error('x'); }), null);
 });
 
-test('MCP 文案：spawn 带三家 model / effort 速查与“别翻源码”；wait 写明默认 45 秒、单次 ≤ 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {
+test('MCP 文案：spawn 带四家实时模型清单、三档难度选型与“禁止联网查”；wait 写明默认 45 秒、单次 ≤ 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {
   const spawn = TOOL_DESCRIPTIONS.spawn;
-  for (const s of ['`claude`', '`codex`', '`agy`', '`effort`', 'xhigh|max', 'opus', 'gpt-6-luna', 'gemini-4-hydrogen-', 'do NOT look them up', 'Omit `model` / `effort` unless the user asked', '`fast` defaults to `false`', '`conversation_id`', 'fix-login-bug', '55 minutes', 'open_panel({ conversation_id, task_id })', 'open_panel({ owner_token, task_id })']) {
+  for (const s of [
+    '- claude',
+    '- codex:',
+    '- agy',
+    '- dsh',
+    'Simple',
+    'Standard',
+    'Complex',
+    'ALWAYS pass `model` and `effort`',
+    'do NOT omit them',
+    'do NOT web-search models or inspect CLI configs',
+    'keep `fast` false unless asked',
+    'opus',
+    'gpt-6-luna',
+    'gemini-4-hydrogen-',
+    'gemini-4-carbon-',
+    'deepseek-flash',
+    'off|low|high|max',
+    '`conversation_id`',
+    'fix-login-bug',
+    '55 minutes',
+  ]) {
     assert.ok(spawn.includes(s), `spawn 描述应含 ${s}`);
   }
   const wait = TOOL_DESCRIPTIONS.wait;
   for (const s of ['defaults to 45', '50 seconds or less', '`still_running`', 'same `after_seq`']) assert.ok(wait.includes(s), `wait 描述应含 ${s}`);
-  assert.match(NOT_RUNNING_MESSAGE, /用户在自己的独立终端里执行 agenthub start/);
+  assert.match(NOT_RUNNING_MESSAGE, /用户在自己的独立终端里执行 lmss start/);
   assert.match(NOT_RUNNING_MESSAGE, /不要在主控的沙箱命令框里直接启动/);
 });
 

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "AgentHub",
-    "description": "Adds an AgentHub tab to the right sidebar that frames the local panel, and registers the local AgentHub MCP server so DSH can delegate work.",
+    "title": "let-me-see-see",
+    "description": "Adds a let-me-see-see tab to the right sidebar that frames the local panel, and registers the local lmss MCP server so DSH can delegate work.",
     "detail": "docs/DETAIL.md"
   }
 }

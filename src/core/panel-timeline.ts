@@ -159,7 +159,7 @@ export function firstUnsyncedTurnId(turns: PanelTurnItem[], unsyncedTurns: numbe
  * 以用户口吻写，主控据此继续、不用再 wait。fallbackReply：这段没有面板私聊时（停下后直接同步、或在原生终端里聊的）用它交代结论。
  */
 export function buildSyncMessage(task: Pick<TaskRecord, 'id' | 'name'>, pkg: HandbackPackage, fallbackReply: string): string {
-  const lines = [`【AgentHub 同步】#${task.id}「${task.name}」（task_id=${task.id}，无需再 wait）`];
+  const lines = [`【让我看看 同步】#${task.id}「${task.name}」（task_id=${task.id}，无需再 wait）`];
   if (pkg.humanNote) lines.push(`备注：${pkg.humanNote}`);
   if (pkg.humanTurns.length > 0) for (const t of pkg.humanTurns) lines.push('', `我：${t.text}`, `它：${t.childFinal || '（没有回复）'}`);
   else lines.push('', `面板里没有新对话。它最近的结论：${fallbackReply || '（没有）'}`);

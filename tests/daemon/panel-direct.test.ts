@@ -17,7 +17,7 @@ test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希
   assert.match(String(r.headers['content-type']), /text\/html/);
   assert.equal(r.headers['x-frame-options'], undefined, '放行单个来源只能靠 CSP，这一页不发 X-Frame-Options');
 
-  const boot = /<script type="application\/json" id="agenthub-boot">([\s\S]*?)<\/script>/.exec(r.text);
+  const boot = /<script type="application\/json" id="lmss-boot">([\s\S]*?)<\/script>/.exec(r.text);
   assert.ok(boot, '页面里有首屏快照数据块');
   const snap = JSON.parse(boot[1]!);
   assert.equal(snap.daemon_ok, true);
@@ -37,11 +37,15 @@ test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希
   assert.equal((await s.req('GET', '/panel', { token: null, origin: 'http://evil.example' })).status, 403, '带了外站 Origin 的 GET 也拒');
 });
 
-test('首页 / 就是面板（托盘双击、agenthub ui 打开它）；旧状态页已删除', async (t) => {
+test('首页 / 就是面板（托盘双击、lmss ui 打开它）；自带 V2 PNG favicon 与 /favicon.ico；旧状态页已删除', async (t) => {
   const s = await startTestServer(t);
   const home = await s.req('GET', '/', { token: null });
   assert.equal(home.status, 200);
-  assert.match(home.text, /id="agenthub-boot"/);
+  assert.match(home.text, /id="lmss-boot"/);
+  assert.match(home.text, /<link rel="icon" type="image\/png" href="data:image\/png;base64,/);
+  const ico = await s.req('GET', '/favicon.ico', { token: null });
+  assert.equal(ico.status, 200);
+  assert.equal(ico.headers['content-type'], 'image/x-icon');
   for (const p of ['/legacy', '/index.html', '/app.js', '/styles.css']) {
     assert.equal((await s.req('GET', p, { token: null })).status, 404, p);
   }

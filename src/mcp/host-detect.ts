@@ -3,7 +3,7 @@
 //
 // - 宿主只靠 initialize 里的 clientInfo.name 与 capabilities.extensions 判断；认不出的宿主名原样记下（截 64 字符）。
 // - Codex 每次调工具都在 _meta.threadId 带上对话号（模型自己拿不到），别的宿主一律 undefined。
-// - agySidecarInstalled 只读文件系统：AGENTHUB_AGY_PLUGINS_DIR 可覆写插件根目录（测试用）。
+// - agySidecarInstalled 只读文件系统：LMSS_AGY_PLUGINS_DIR 可覆写插件根目录（测试用）。
 
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -42,8 +42,8 @@ export function codexThreadId(host: string | undefined, meta: unknown): string |
   return host === 'codex' && typeof id === 'string' && id.trim() ? id.trim() : undefined;
 }
 
-/** agenthub install-agy 写的 Antigravity 侧栏插件是否在（AGENTHUB_AGY_PLUGINS_DIR 可覆写插件根目录）。 */
+/** lmss install-agy 写的 Antigravity 侧栏插件是否在（LMSS_AGY_PLUGINS_DIR 可覆写插件根目录）。 */
 export function agySidecarInstalled(): boolean {
-  const root = process.env.AGENTHUB_AGY_PLUGINS_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins');
-  return existsSync(path.join(root, 'agenthub', 'sidecars', 'agenthub_panel', 'sidecar.json'));
+  const root = process.env.LMSS_AGY_PLUGINS_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins');
+  return existsSync(path.join(root, 'lmss', 'sidecars', 'lmss_panel', 'sidecar.json'));
 }

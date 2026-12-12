@@ -59,7 +59,7 @@ test('attach-spec：只认 Bearer；不在接手中 409；接手中返回 snake_
   const id = await toHandingOff(s);
   assert.equal((await s.req('GET', `/api/tasks/${id}/attach-spec`, { token: null, origin: s.origin })).status, 401, '浏览器通道不能取 attach-spec');
   const r = await s.req('GET', `/api/tasks/${id}/attach-spec`);
-  assert.deepEqual(r.body, { task_id: id, cwd: 'd:\\work\\proj', exe: 'C:\\fake\\claude.exe', args: ['--resume', `sess-${id}`], env_extra: { AGENTHUB_CHILD: '1' } });
+  assert.deepEqual(r.body, { task_id: id, cwd: 'd:\\work\\proj', exe: 'C:\\fake\\claude.exe', args: ['--resume', `sess-${id}`], env_extra: { LMSS_CHILD: '1' } });
 });
 
 test('任务事件历史：GET /api/tasks/:id/events 返回该任务事件（视图不含 owner_token）', async (t) => {

@@ -60,19 +60,19 @@ export const DSH_PATCH_FILE_NAME = 'dsh-acp.patch.yml';
  * 实测：不开沙箱时 DSH 的“询问”从不触发，所以不用 danger-full-access。
  */
 export const DSH_PATCH_CONTENT = [
-  '# AgentHub 生成，每次启动 dsh 子代理时用 --patch 叠加；不改 ~/.dsh 下任何文件。',
+  '# 让我看看（let-me-see-see）生成，每次启动 dsh 子代理时用 --patch 叠加；不改 ~/.dsh 下任何文件。',
   '- id: permission',
   '  name: "@deepseek-ai/dsh-permission-presets"',
   '  config:',
   '    presets:',
-  '      agenthub-workspace:',
+  '      lmss-workspace:',
   '        sandbox: workspace-write',
   '        approval: never',
-  '    defaultPreset: agenthub-workspace',
+  '    defaultPreset: lmss-workspace',
   '',
 ].join('\n');
 
-/** 把叠加文件写到 AgentHub 数据目录（内容相同就不重写），返回其路径。 */
+/** 把叠加文件写到 let-me-see-see 数据目录（内容相同就不重写），返回其路径。 */
 export function ensureDshPatchFile(dataDir: string = resolveDataDir()): string {
   const file = path.join(dataDir, DSH_PATCH_FILE_NAME);
   let current: string | null = null;
@@ -143,7 +143,7 @@ export function readDesktopDefaultModel(home: string = dshHome()): DshModelPick 
   }
 }
 
-/** AgentHub 的模型 ID `provider/model` ↔ ACP 取值 `["provider","model"]`。 */
+/** let-me-see-see 的模型 ID `provider/model` ↔ ACP 取值 `["provider","model"]`。 */
 export function parseDshModelId(id: string): { provider: string; model: string } | null {
   const i = id.indexOf('/');
   return i > 0 && i < id.length - 1 ? { provider: id.slice(0, i), model: id.slice(i + 1) } : null;
@@ -556,7 +556,7 @@ export class DshAdapter implements HarnessAdapter {
       const title = typeof call?.title === 'string' && call.title ? call.title : (known ?? 'tool');
       const detail = call?.rawInput !== undefined ? truncateText(JSON.stringify(call.rawInput), DETAIL_CHARS).text : undefined;
       // 工具名单独用“授权”：同名会被面板合并进进行中的那一步，拒绝原因就看不到了
-      cb.onActivity(generation, `已拒绝越界操作：${title}（超出工作目录，AgentHub 不放行）`, '授权', 'failed', detail);
+      cb.onActivity(generation, `已拒绝越界操作：${title}（超出工作目录，「让我看看」不放行）`, '授权', 'failed', detail);
       return answerDshPermission(params);
     };
     let expectedExit = false;

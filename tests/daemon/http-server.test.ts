@@ -190,7 +190,7 @@ test('浏览器免登录：直接打开状态页与读列表；跨站 Origin / �
   const anon = { token: null } as const;
   const home = await c.req('GET', '/', anon);
   assert.equal(home.status, 200);
-  assert.doesNotMatch(home.text, /请先登录|agenthub ui/);
+  assert.doesNotMatch(home.text, /请先登录|lmss ui/);
   const list = await c.req('GET', '/api/tasks', anon);
   assert.equal(list.status, 200);
   assert.equal(list.headers['access-control-allow-origin'], undefined);

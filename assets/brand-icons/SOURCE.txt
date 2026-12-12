@@ -1,0 +1,4 @@
+来源：lobehub/lobe-icons（MIT，见同目录 LICENSE）
+SVG：@lobehub/icons-static-svg@1.107.0 的 icons/*.svg
+PNG：@lobehub/icons-static-png@2.13.0 的 dark/ 与 light/，各 640×640
+面板和卡片使用 svg/ 里的 *-color.svg，Codex 用 openai.svg（构建时内联）。

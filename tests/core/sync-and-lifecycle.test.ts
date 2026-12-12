@@ -171,11 +171,11 @@ test('buildSyncMessage：一行标题 + 我/它 成对 + 改动；提醒合成�
   const pkg = { handbackId: 'h', completeness: 'complete' as const, interruptedMidTurn: false, humanTurns: [{ text: '改成88', childFinal: '记住了，暗号现在是 88。', files: [] }], workspaceDiff: [], transcriptRef: { taskId: '25', fromSeq: 0 } };
   assert.equal(
     buildSyncMessage({ id: '25', name: 'chat-only-code-gbc' }, pkg, ''),
-    '【AgentHub 同步】#25「chat-only-code-gbc」（task_id=25，无需再 wait）\n\n我：改成88\n它：记住了，暗号现在是 88。\n\n改动：无',
+    '【让我看看 同步】#25「chat-only-code-gbc」（task_id=25，无需再 wait）\n\n我：改成88\n它：记住了，暗号现在是 88。\n\n改动：无',
   );
   const messy = { ...pkg, humanNote: '接着做', humanTurns: [], workspaceDiff: ['a.ts', 'b.ts'], interruptedMidTurn: true, completeness: 'best_effort' as const, truncated: true };
   assert.equal(
     buildSyncMessage({ id: '3', name: 'x' }, messy, '做完了'),
-    '【AgentHub 同步】#3「x」（task_id=3，无需再 wait）\n备注：接着做\n\n面板里没有新对话。它最近的结论：做完了\n\n改动：a.ts、b.ts\n注意：中途被叫停，原任务可能没做完；记录可能不完整，请核对工作区；内容过长已截断，全文用 transcript 查',
+    '【让我看看 同步】#3「x」（task_id=3，无需再 wait）\n备注：接着做\n\n面板里没有新对话。它最近的结论：做完了\n\n改动：a.ts、b.ts\n注意：中途被叫停，原任务可能没做完；记录可能不完整，请核对工作区；内容过长已截断，全文用 transcript 查',
   );
 });

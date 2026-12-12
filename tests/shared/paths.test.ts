@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeTaskId, normalizeWinPath, resolveDataDir, ValidationError } from '../../src/shared/paths.js';
 
 test('normalizeWinPath：agy 前导斜杠、正斜杠、盘符大小写、尾部分隔符', () => {
-  assert.equal(normalizeWinPath('/d:/code/AgentHub/src/a.ts'), 'd:\\code\\AgentHub\\src\\a.ts');
+  assert.equal(normalizeWinPath('/d:/code/let-me-see-see/src/a.ts'), 'd:\\code\\let-me-see-see\\src\\a.ts');
   assert.equal(normalizeWinPath('D:\\code\\x\\'), 'd:\\code\\x');
   assert.equal(normalizeWinPath('D:/a//b/./c/../d'), 'd:\\a\\b\\d');
   assert.equal(normalizeWinPath('/D:/'), 'd:\\');
@@ -29,39 +29,39 @@ test('normalizeTaskId：非法输入抛 ValidationError', () => {
   }
 });
 
-test('resolveDataDir：Windows 默认 %LOCALAPPDATA%\\AgentHub', () => {
+test('resolveDataDir：Windows 默认 %LOCALAPPDATA%\\let-me-see-see', () => {
   assert.equal(
     resolveDataDir({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'win32', 'C:\\Users\\u'),
-    'C:\\Users\\u\\AppData\\Local\\AgentHub',
+    'C:\\Users\\u\\AppData\\Local\\let-me-see-see',
   );
-  assert.equal(resolveDataDir({}, 'win32', 'C:\\Users\\u'), 'C:\\Users\\u\\AppData\\Local\\AgentHub');
+  assert.equal(resolveDataDir({}, 'win32', 'C:\\Users\\u'), 'C:\\Users\\u\\AppData\\Local\\let-me-see-see');
 });
 
 test('resolveDataDir：macOS 与 Linux 默认', () => {
-  assert.equal(resolveDataDir({}, 'darwin', '/Users/u'), '/Users/u/Library/Application Support/AgentHub');
-  assert.equal(resolveDataDir({}, 'linux', '/home/u'), '/home/u/.local/share/agenthub');
-  assert.equal(resolveDataDir({ XDG_DATA_HOME: '/data/xdg' }, 'linux', '/home/u'), '/data/xdg/agenthub');
-  assert.equal(resolveDataDir({ XDG_DATA_HOME: 'relative' }, 'linux', '/home/u'), '/home/u/.local/share/agenthub');
+  assert.equal(resolveDataDir({}, 'darwin', '/Users/u'), '/Users/u/Library/Application Support/let-me-see-see');
+  assert.equal(resolveDataDir({}, 'linux', '/home/u'), '/home/u/.local/share/let-me-see-see');
+  assert.equal(resolveDataDir({ XDG_DATA_HOME: '/data/xdg' }, 'linux', '/home/u'), '/data/xdg/let-me-see-see');
+  assert.equal(resolveDataDir({ XDG_DATA_HOME: 'relative' }, 'linux', '/home/u'), '/home/u/.local/share/let-me-see-see');
 });
 
-test('resolveDataDir：AGENTHUB_DATA_DIR 覆写优先', () => {
-  assert.equal(resolveDataDir({ AGENTHUB_DATA_DIR: 'E:\\ah-data\\' , LOCALAPPDATA: 'C:\\x' }, 'win32', 'C:\\Users\\u'), 'E:\\ah-data');
-  assert.equal(resolveDataDir({ AGENTHUB_DATA_DIR: '/home/u/.local/share/ah' }, 'linux', '/home/u'), '/home/u/.local/share/ah');
+test('resolveDataDir：LMSS_DATA_DIR 覆写优先', () => {
+  assert.equal(resolveDataDir({ LMSS_DATA_DIR: 'E:\\lmss-data\\', LOCALAPPDATA: 'C:\\x' }, 'win32', 'C:\\Users\\u'), 'E:\\lmss-data');
+  assert.equal(resolveDataDir({ LMSS_DATA_DIR: '/home/u/.local/share/lmss' }, 'linux', '/home/u'), '/home/u/.local/share/lmss');
 });
 
 test('resolveDataDir：覆写必须是绝对路径，且不得指向仓库 .local', () => {
-  assert.throws(() => resolveDataDir({ AGENTHUB_DATA_DIR: 'data' }, 'win32', 'C:\\Users\\u'), ValidationError);
+  assert.throws(() => resolveDataDir({ LMSS_DATA_DIR: 'data' }, 'win32', 'C:\\Users\\u'), ValidationError);
   assert.throws(
-    () => resolveDataDir({ AGENTHUB_DATA_DIR: 'D:\\code\\AgentHub\\.local\\data' }, 'win32', 'C:\\Users\\u'),
+    () => resolveDataDir({ LMSS_DATA_DIR: 'D:\\code\\let-me-see-see\\.local\\data' }, 'win32', 'C:\\Users\\u'),
     ValidationError,
   );
   assert.throws(
-    () => resolveDataDir({ AGENTHUB_DATA_DIR: 'D:\\Repo\\.LOCAL' }, 'win32', 'C:\\Users\\u'),
+    () => resolveDataDir({ LMSS_DATA_DIR: 'D:\\Repo\\.LOCAL' }, 'win32', 'C:\\Users\\u'),
     ValidationError,
   );
-  assert.throws(() => resolveDataDir({ AGENTHUB_DATA_DIR: '/srv/repo/.local/x' }, 'linux', '/home/u'), ValidationError);
+  assert.throws(() => resolveDataDir({ LMSS_DATA_DIR: '/srv/repo/.local/x' }, 'linux', '/home/u'), ValidationError);
   assert.throws(
-    () => resolveDataDir({ AGENTHUB_DATA_DIR: 'C:\\Users\\u\\.local\\ah' }, 'win32', 'C:\\Users\\u'),
+    () => resolveDataDir({ LMSS_DATA_DIR: 'C:\\Users\\u\\.local\\lmss' }, 'win32', 'C:\\Users\\u'),
     ValidationError,
     'Windows 下家目录 .local 也不放行',
   );

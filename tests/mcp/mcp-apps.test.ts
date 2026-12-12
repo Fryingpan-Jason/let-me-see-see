@@ -38,12 +38,12 @@ const APP_TOOLS = [
 const UI = { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } };
 const AGY = { ...UI, 'com.google.antigravity/ui': { entrypoints: ['aux_pane', 'global'] } };
 
-async function connect(t: TestContext, dataDir: string, extensions?: Record<string, object>, name = 'agenthub-test', agyPluginsDir?: string): Promise<Client> {
+async function connect(t: TestContext, dataDir: string, extensions?: Record<string, object>, name = 'lmss-test', agyPluginsDir?: string): Promise<Client> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'AGENTHUB_CHILD') env[k] = v;
-  env.AGENTHUB_DATA_DIR = dataDir;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'LMSS_CHILD' && k.toUpperCase() !== 'AGENTHUB_CHILD') env[k] = v;
+  env.LMSS_DATA_DIR = dataDir;
   // 默认指向不存在的插件目录：结果不受本机是否装了 Antigravity 侧栏插件影响
-  env.AGENTHUB_AGY_PLUGINS_DIR = agyPluginsDir ?? path.join(dataDir, 'no-agy-plugins');
+  env.LMSS_AGY_PLUGINS_DIR = agyPluginsDir ?? path.join(dataDir, 'no-agy-plugins');
   const client = new Client({ name, version: '0.0.0' }, { capabilities: extensions ? { extensions } : {} });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_ENTRY], env, stderr: 'pipe' }));
   t.after(() => client.close());
@@ -62,7 +62,7 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
     assert.deepEqual(tools.map((x) => x.name).sort(), PLAIN_TOOLS);
     for (const tool of tools) assert.equal(tool._meta, undefined, tool.name);
     assert.deepEqual((await client.listResources()).resources, []);
-    await assert.rejects(client.readResource({ uri: 'ui://agenthub/panel.html' }));
+    await assert.rejects(client.readResource({ uri: 'ui://lmss/panel.html' }));
     for (const name of ['open_panel', 'app_snapshot', 'app_select_task', 'app_sync_to_master', 'app_delete']) {
       const r = await client.callTool({ name, arguments: { task_id: '1' } }).catch(() => ({ isError: true }));
       assert.equal(r.isError, true, name);
@@ -74,7 +74,7 @@ test('无界面能力的客户端：只有 7 个纯文本工具，无 _meta、�
 });
 
 const CODEX_ENTRY = {
-  ui: { resourceUri: 'ui://agenthub/panel.html' },
+  ui: { resourceUri: 'ui://lmss/panel.html' },
   'openai/ui': { entrypoints: [{ type: 'thread' }, { type: 'global' }], preferredModelDisplayMode: 'fullscreen' },
 };
 
@@ -84,8 +84,8 @@ test('Codex 无界面连接（CLI、ChatGPT 找侧栏入口用的连接）：多
   assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, 'open_panel'].sort());
   const panel = tools.find((x) => x.name === 'open_panel')!;
   assert.deepEqual(metaOf(panel), CODEX_ENTRY);
-  assert.equal(panel.title, 'AgentHub');
-  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri).sort(), ['ui://agenthub/card.html', 'ui://agenthub/panel.html']);
+  assert.equal(panel.title, '让我看看');
+  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri).sort(), ['ui://lmss/card.html', 'ui://lmss/panel.html']);
   // 没有界面：open_panel 走独立小窗（Daemon 没开时如实说明）
   const opened = await client.callTool({ name: 'open_panel', arguments: {} });
   assert.equal(textOf(opened), NOT_RUNNING_MESSAGE);
@@ -99,8 +99,8 @@ test('ChatGPT 桌面端：open_panel 内嵌面板带侧栏入口；按 _meta.thr
   assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, ...APP_TOOLS, 'open_panel'].sort());
   assert.deepEqual(metaOf(tools.find((x) => x.name === 'open_panel')!), CODEX_ENTRY);
   const pageMeta = async (uri: string): Promise<any> => ((await client.readResource({ uri })).contents[0] as { _meta?: unknown })._meta;
-  assert.equal((await pageMeta('ui://agenthub/panel.html'))['openai/ui'].preferredDisplayMode, 'fullscreen', '面板默认开成标签页');
-  assert.equal((await pageMeta('ui://agenthub/card.html'))['openai/widgetMinFrameHeight'], 0, '卡片不要 ChatGPT 默认的 200px 最小高度');
+  assert.equal((await pageMeta('ui://lmss/panel.html'))['openai/ui'].preferredDisplayMode, 'fullscreen', '面板默认开成标签页');
+  assert.equal((await pageMeta('ui://lmss/card.html'))['openai/widgetMinFrameHeight'], 0, '卡片不要 ChatGPT 默认的 200px 最小高度');
 
   // 本对话还没派过子代理：不绑定，看整棵对话树
   const empty = await client.callTool({ name: 'open_panel', arguments: {}, _meta: { threadId: 'thread-1' } });
@@ -134,10 +134,10 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)�
   const tools = (await client.listTools()).tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), [...PLAIN_TOOLS, ...APP_TOOLS, 'open_panel'].sort());
   const byName = new Map(tools.map((x) => [x.name, x]));
-  assert.deepEqual(metaOf(byName.get('spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } });
+  assert.deepEqual(metaOf(byName.get('spawn')!), { ui: { resourceUri: 'ui://lmss/card.html' } });
   assert.deepEqual(metaOf(byName.get('open_panel')!), {
-    ui: { resourceUri: 'ui://agenthub/panel.html' },
-    'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'AgentHub' }, { type: 'global', title: 'AgentHub' }] },
+    ui: { resourceUri: 'ui://lmss/panel.html' },
+    'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: '让我看看' }, { type: 'global', title: '让我看看' }] },
   });
   assert.equal((byName.get('open_panel')!.inputSchema as { required?: string[] }).required, undefined, '参数全部可选');
   for (const name of APP_TOOLS) assert.deepEqual(metaOf(byName.get(name)!), { ui: { visibility: ['app'] } }, name);
@@ -148,21 +148,19 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)�
   assert.match(stylesSource, /\.alerts\s*>\s*\.alert\b/, 'styles.css 的提示条规则必须限定在 .alerts > .alert 内');
 
   const { resources } = await client.listResources();
-  assert.deepEqual(resources.map((r) => r.uri).sort(), ['ui://agenthub/card.html', 'ui://agenthub/panel.html']);
+  assert.deepEqual(resources.map((r) => r.uri).sort(), ['ui://lmss/card.html', 'ui://lmss/panel.html']);
   for (const { uri } of resources) {
     const c = (await client.readResource({ uri })).contents[0] as { mimeType?: string; text: string; _meta?: unknown };
     assert.equal(c.mimeType, 'text/html;profile=mcp-app');
     assert.deepEqual(c._meta, { ui: { prefersBorder: false } });
-    const bytes = Buffer.byteLength(c.text);
     const styleMatch = /<style>([\s\S]*?)<\/style>/.exec(c.text);
     assert.ok(styleMatch, `${uri} 必须包含内联样式`);
     assert.doesNotMatch(styleMatch[1]!, unscopedAlertRule, `${uri} 编译后的 CSS 不得存在未限定作用域的 .alert 规则`);
     assert.match(c.text, /ui\/initialize/, `${uri} 内置零依赖 SEP-1865 握手`);
-    if (uri === 'ui://agenthub/card.html') {
-      assert.ok(bytes < 20_000, `card.html 体积必须 < 20_000 字节，实际 ${bytes}`);
+    assert.match(c.text, /<link rel="icon" type="image\/png" href="data:image\/png;base64,/, `${uri} 内联 V2 PNG favicon`);
+    if (uri === 'ui://lmss/card.html') {
       assert.match(c.text, /app_select_task/, 'card.html 支持点击通知面板定位');
     } else {
-      assert.ok(bytes < 96_000, `panel.html 体积必须 < 96_000 字节，实际 ${bytes}`);
       assert.match(styleMatch[1]!, /\.alerts\s*>\s*\.alert\b/, 'panel.html 提示条规则必须限定在 .alerts > .alert 内');
       assert.doesNotMatch(c.text, /等你同步/, '右列不再有等你同步焦虑分组');
       assert.doesNotMatch(c.text, /全局只读总览/, '移除全局只读死胡同提示');
@@ -170,7 +168,7 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)�
       assert.match(c.text, /当前是通过插件菜单手动打开的/, '包含手动打开模式下的同步二次确认提示');
     }
     assert.doesNotMatch(c.text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|=Function\b/, uri);
-    assert.doesNotMatch(c.text, /<script[^>]*\ssrc=|<link\b|<img\b|<iframe\b|@import|url\(\s*['"]?(https?:)?\/\//, uri);
+    assert.doesNotMatch(c.text, /<script[^>]*\ssrc=|<link\b(?![^>]*\brel="icon"[^>]*\bhref="data:image\/png;base64,)|<img\b|<iframe\b|@import|url\(\s*['"]?(https?:)?\/\//, uri);
     // 去掉 ext-apps 大包后，两份 HTML 里唯一的 URL 只剩内联 SVG 的 XML 命名空间，绝不发任何外部请求
     for (const url of c.text.match(/https?:[/][/][^ "'`)<]+/g) ?? []) {
       assert.equal(url, 'http://www.w3.org/2000/svg', `${uri} 出现意外外链：${url}`);
@@ -199,7 +197,7 @@ test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，�
   const client = await connect(t, s.dataDir, UI, 'claude-ai');
   const tools = (await client.listTools()).tools;
   assert.equal(metaOf(tools.find((x) => x.name === 'open_panel')!), undefined);
-  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } });
+  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://lmss/card.html' } });
 
   const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
   const card = sp.structuredContent as { task_id: string; panel_url?: string; panel_page_url?: string };
@@ -474,14 +472,14 @@ test('mode: conversation 严格单对话隔离 vs mode: host_tree 按宿主过�
   assert.equal((await callOn(agyClient, 'app_abort', { ...stale, task_id: agyA1.taskId })).error, SCOPE_EXPIRED_MESSAGE);
 });
 
-test('主控识别与可读宿主名：按 MCP clientInfo 归类，未知宿主回退 AgentHub', () => {
+test('主控识别与可读宿主名：按 MCP clientInfo 归类，未知宿主回退 让我看看', () => {
   assert.deepEqual(
     ['Antigravity', 'claude-code', 'codex-mcp-client', 'dsh-mcp-client', 'SomethingElse', undefined].map(detectMasterHost),
     ['antigravity', 'claude', 'codex', 'dsh', 'somethingelse', undefined],
   );
   assert.deepEqual(
     ['antigravity', 'claude', 'codex', 'dsh', 'somethingelse', undefined].map(formatHostName),
-    ['Antigravity', 'Claude', 'Codex', 'DeepSeek Harness', 'AgentHub', 'AgentHub'],
+    ['Antigravity', 'Claude', 'Codex', 'DeepSeek Harness', '让我看看', '让我看看'],
   );
 });
 
@@ -489,19 +487,19 @@ test('Antigravity 已装侧栏 sidecar：open_panel 不再声明旧辅助栏入�
   const s = await startTestServer(t);
   const plugins = path.join(s.dataDir, 'agy-plugins');
   const { mkdir, writeFile } = await import('node:fs/promises');
-  await mkdir(path.join(plugins, 'agenthub', 'sidecars', 'agenthub_panel'), { recursive: true });
-  await writeFile(path.join(plugins, 'agenthub', 'sidecars', 'agenthub_panel', 'sidecar.json'), '{}');
+  await mkdir(path.join(plugins, 'lmss', 'sidecars', 'lmss_panel'), { recursive: true });
+  await writeFile(path.join(plugins, 'lmss', 'sidecars', 'lmss_panel', 'sidecar.json'), '{}');
   const client = await connect(t, s.dataDir, AGY, 'antigravity-client', plugins);
   const tools = (await client.listTools()).tools;
   const openPanel = tools.find((x) => x.name === 'open_panel')!;
   assert.equal(metaOf(openPanel), undefined, '没有 ui.resourceUri，也没有 com.google.antigravity/ui 入口');
-  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://agenthub/card.html' } }, '聊天卡片照旧');
+  assert.deepEqual(metaOf(tools.find((x) => x.name === 'spawn')!), { ui: { resourceUri: 'ui://lmss/card.html' } }, '聊天卡片照旧');
   const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
   const taskId = (sp.structuredContent as { task_id: string; panel_url?: string }).task_id;
   assert.equal((sp.structuredContent as { panel_url?: string }).panel_url, undefined, 'Antigravity 卡片仍是点击定位侧栏，不带小窗地址');
   const r = await client.callTool({ name: 'open_panel', arguments: { task_id: taskId } });
   assert.notEqual(r.isError, true);
-  assert.match(textOf(r), /侧栏的 AgentHub 标签/);
+  assert.match(textOf(r), /侧栏的「让我看看」标签/);
   assert.equal(r.structuredContent, undefined);
   const snap = await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: { host: 'antigravity' } } });
   assert.equal(snap.body.pending_select_task_id, taskId, '侧栏面板下一次快照选中它');

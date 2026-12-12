@@ -1,7 +1,7 @@
 // Layer 5：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）及 spawn 的内联卡片字段。
 // 允许导入：@modelcontextprotocol/sdk、zod、../shared/types.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
 //
-// - 工具名、入参 schema、描述文案（取自 descriptions.ts）一字不改；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。
+// - 描述文案取自 descriptions.ts；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。
 // - spawn 成功后把返回的 owner_token 绑进 scopes；声明了 MCP Apps 能力的客户端另得到内联卡片（structuredContent），卡片只取白名单字段，绝不带归属令牌。
 // - 注册顺序即 tools/list 顺序：spawn、wait、reply、status、cancel、transcript、claim。
 
@@ -24,6 +24,10 @@ export interface ToolHostState {
   /** 客户端是否声明了 MCP Apps 能力（决定 spawn 是否带内联卡片）。 */
   uiEnabled(): boolean;
   panelMode(): PanelMode;
+  /** 动态渲染好的 spawn 工具描述；缺省退回静态内建描述。 */
+  spawnDescription?: string;
+  /** 某次 spawn 成功后通知 server 异步检查模型缓存是否更新（绝不阻塞工具返回）。 */
+  onCatalogMaybeChanged?: () => void;
 }
 
 /** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
@@ -66,20 +70,20 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
   const spawn = server.registerTool(
     'spawn',
     {
-      description: TOOL_DESCRIPTIONS.spawn,
+      description: state.spawnDescription ?? TOOL_DESCRIPTIONS.spawn,
       inputSchema: {
         harness: z.enum(HARNESS_TYPES as [string, ...string[]]),
-        cwd: z.string().describe('Absolute working directory for the subagent'),
+        cwd: z.string().describe('Absolute working directory'),
         prompt: z.string(),
-        conversation_id: z.string().optional().describe('Host native conversation ID (e.g. Antigravity Conversation ID) for deterministic grouping'),
-        conversation_title: z.string().optional().describe('Short readable title of the current conversation for panel tree grouping'),
+        conversation_id: z.string().optional().describe('Your host\'s conversation ID'),
+        conversation_title: z.string().optional().describe('Short title of this conversation'),
         owner_token: z.string().optional(),
         name: z.string().optional(),
-        model: z.string().optional(),
-        effort: z.string().optional().describe('Reasoning effort, e.g. low / medium / high / xhigh (claude also max)'),
+        model: z.string().optional().describe('Pick from spawn live model list by task difficulty (always set unless user asked for default)'),
+        effort: z.string().optional().describe('Match task difficulty (dsh: off|low|high|max; omit for agy suffixed models)'),
         profile: z.string().optional(),
         owner_label: z.string().optional(),
-        fast: z.boolean().optional().describe('Default false. Codex priority (fast) tier costs 1.5x+; set true only when the user explicitly asks'),
+        fast: z.boolean().optional().describe('Codex only, costs extra'),
       },
     },
     async (a, extra) => {
@@ -88,6 +92,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       const input = threadId ? { ...a, conversation_id: threadId } : a;
       const r = await run(() => callDaemon('POST', '/api/tasks', { ...input, ...masterHost() }));
       if (r.isError) return r;
+      state.onCatalogMaybeChanged?.();
       const spawned = JSON.parse(r.content[0]!.text) as Json;
       if (typeof spawned.owner_token === 'string' && spawned.owner_token) {
         scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: input.conversation_id?.trim() });

@@ -13,7 +13,7 @@
 // - WebSocket 实例只留在 ws-hub（核心层只认字符串 connId）；推给浏览器的消息一律经 taskView / eventView 脱敏。
 
 import http from 'node:http';
-import { statusUrl, type AgentHubHttpServer, type HttpServerDeps } from './http-types.js';
+import { statusUrl, type LmssHttpServer, type HttpServerDeps } from './http-types.js';
 import { sendJson } from './http-util.js';
 import { createRequestGuard } from './request-guard.js';
 import { createWsHub } from './ws-hub.js';
@@ -24,12 +24,12 @@ import { createApiRoutes } from './api-routes.js';
 import { createRequestHandler } from './router.js';
 
 export { statusUrl };
-export type { AgentHubHttpServer, HttpServerDeps };
+export type { LmssHttpServer, HttpServerDeps };
 export { CHILD_FORBIDDEN_MESSAGE } from './request-guard.js';
 export { WS_CLOSE_DAEMON_STOPPING } from './ws-hub.js';
 export { eventView, handbackView, taskView, uiView } from './http-views.js';
 
-export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
+export function createHttpServer(deps: HttpServerDeps): LmssHttpServer {
   const requests = createRequestGuard(deps);
   const hub = createWsHub(deps, requests);
   const windows = createPanelWindows(deps, hub.uiClientCount);
@@ -47,7 +47,7 @@ export function createHttpServer(deps: HttpServerDeps): AgentHubHttpServer {
   server.requestTimeout = 0; // wait 长轮询最长 MAX_WAIT_SEC，由路由自己控时
   server.on('upgrade', hub.onUpgrade);
 
-  const result = server as AgentHubHttpServer;
+  const result = server as LmssHttpServer;
   result.closeWebSockets = hub.closeWebSockets;
   return result;
 }

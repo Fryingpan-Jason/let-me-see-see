@@ -3,11 +3,11 @@
 
 import { createMcpAppBridge } from '../common.js';
 import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, S, convOpenState, defaultSelection, sidecarToken, type Detail, type Snapshot } from './state.js';
-import { closeMenu, select } from './list.js';
+import { closeMenu, openMasterOf, select } from './list.js';
 import { render } from './render.js';
 import { toast } from './dom.js';
 
-export const app = createMcpAppBridge({ name: 'agenthub-panel', version: '0.1.0', autoResize: false, displayModes: ['inline', 'fullscreen'] });
+export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.0', autoResize: false, displayModes: ['inline', 'fullscreen'] });
 
 /**
  * 面板传输层（路线 B）：同一份页面跑在两种容器里。
@@ -29,7 +29,7 @@ const transport: PanelTransport = DIRECT
           if (sidecarToken) headers['X-Sidecar-Token'] = sidecarToken;
           r = await fetch('/api/panel/call', { method: 'POST', headers, body: JSON.stringify({ name, args }) });
         } catch {
-          throw new Error('连不上 AgentHub。请在独立终端运行 agenthub start。');
+          throw new Error('连不上「让我看看」。请在独立终端运行 lmss start。');
         }
         const body = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) throw new Error(body.error || `操作失败（${r.status}）`);
@@ -51,8 +51,8 @@ const transport: PanelTransport = DIRECT
 
 export const hostCanMessage = (): boolean => transport.canSync();
 
-// ── 嵌在 DeepSeek Harness 右侧栏时：「同步给主控」经 AgentHub 插件填进 DSH 当前对话的输入框，不自动发送。
-// 只跟 DSH 桌面窗口（dsh-app://app）这一个父页面说话；插件那头也只认 AgentHub 自己的来源。
+// ── 嵌在 DeepSeek Harness 右侧栏时：「同步给主控」经插件填进 DSH 当前对话的输入框，不自动发送。
+// 只跟 DSH 桌面窗口（dsh-app://app）这一个父页面说话；插件那头也只认「让我看看」自己的来源。
 
 const DSH_PARENT_ORIGIN = 'dsh-app://app';
 const DSH_FILL_TIMEOUT_MS = 3000;
@@ -64,13 +64,13 @@ if (embeddedInDsh) {
   window.addEventListener('message', (e: MessageEvent) => {
     if (e.source !== window.parent || e.origin !== DSH_PARENT_ORIGIN) return;
     const d = e.data as { type?: unknown; id?: unknown; ok?: unknown } | null;
-    if (d?.type === 'agenthub:bridge-ready') dshBridgeReady = true;
-    else if (d?.type === 'agenthub:fill-result' && typeof d.id === 'string') {
+    if (d?.type === 'lmss:bridge-ready') dshBridgeReady = true;
+    else if (d?.type === 'lmss:fill-result' && typeof d.id === 'string') {
       pendingFills.get(d.id)?.(d.ok === true);
       pendingFills.delete(d.id);
     }
   });
-  window.parent.postMessage({ type: 'agenthub:hello' }, DSH_PARENT_ORIGIN);
+  window.parent.postMessage({ type: 'lmss:hello' }, DSH_PARENT_ORIGIN);
 }
 
 /** 把文字填进 DSH 当前对话的输入框（插件没装新版、没有打开的对话、超时都返回 false，由调用方退回剪贴板）。 */
@@ -86,7 +86,7 @@ export function fillDshDraft(text: string): Promise<boolean> {
       clearTimeout(timer);
       resolve(ok);
     });
-    window.parent.postMessage({ type: 'agenthub:fill-draft', id, text }, DSH_PARENT_ORIGIN);
+    window.parent.postMessage({ type: 'lmss:fill-draft', id, text }, DSH_PARENT_ORIGIN);
   });
 }
 
@@ -146,7 +146,7 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
   if (snap.host_name) S.hostName = snap.host_name;
   S.conversations = Array.isArray(snap.conversations) ? snap.conversations : [];
   S.daemonError = !snap.daemon_ok
-    ? '连不上 AgentHub。请在独立终端运行 agenthub start。'
+    ? '连不上「让我看看」。请在独立终端运行 lmss start。'
     : snap.scope === 'expired'
       ? (snap.error ?? '这个面板绑定的对话已失效。')
       : '';
@@ -155,6 +155,7 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
   S.tasks = snap.tasks ?? [];
   if (snap.pending_select_task_id && S.tasks.some((t) => t.task_id === snap.pending_select_task_id)) {
     S.selected = snap.pending_select_task_id;
+    openMasterOf(S.tasks.find((t) => t.task_id === S.selected)!);
   } else if (!S.selected || !S.tasks.some((t) => t.task_id === S.selected)) {
     S.selected = snap.selected_detail?.task.task_id ?? defaultSelection();
   }

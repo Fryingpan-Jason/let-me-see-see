@@ -3,8 +3,8 @@
 //
 // 实测（S7，codex-cli 0.174.0）：
 // - C6：经 job-guard 直接拉起原生 codex.exe（不带 codex.js 注入的 CODEX_MANAGED_* 变量）全链路正常。
-// - C2：配置里没有 [mcp_servers.agenthub] 时传 -c mcp_servers.agenthub.enabled=false，codex 报
-//   “invalid transport in `mcp_servers.agenthub`”并退出 1——所以只在该小节真实存在时才传。
+// - C2：配置里没有 [mcp_servers.lmss]（或旧 [mcp_servers.agenthub]）时传 -c mcp_servers.<name>.enabled=false，codex 报
+//   “invalid transport in `mcp_servers.<name>`”并退出 1——所以只在该小节真实存在时才传。
 // - thread/start 的 sandbox 取 kebab-case 枚举 "workspace-write"（响应里才是 workspaceWrite）。
 // - 运行中经 job-guard 强杀后，新进程 thread/resume 立即可续聊且记得上下文。
 // - 用户配置 service_tier="priority" 时，thread/start 传 serviceTier:"default" 能压回普通档（响应回显 default），
@@ -52,28 +52,41 @@ const QUOTA_TEXT_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
 // ───────────────────────────── 配置与参数 ─────────────────────────────
 
 /**
- * 严格匹配 TOML 小节头 [mcp_servers.agenthub]（含引号写法与 [mcp_servers.agenthub.env] 这类子表——子表同样意味着条目存在），
- * 绝不泛搜 "agenthub"（防误命中 [projects.'…\agenthub'] 与 [mcp_servers.agenthub2]）。
+ * 严格匹配 TOML 小节头 [mcp_servers.<name>]（含引号写法与 [mcp_servers.<name>.env] 这类子表——子表同样意味着条目存在），
+ * 绝不泛搜名字（防误命中 [projects.'…\lmss'] 与 [mcp_servers.lmss2]）。
  */
-export function hasAgenthubMcpSection(tomlText: string): boolean {
-  return /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:agenthub|"agenthub"|'agenthub')[ \t]*(?:\.[^\]\r\n]*)?\][ \t]*(?:#.*)?$/m.test(tomlText);
+export function hasMcpSection(tomlText: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `^[ \\t]*\\[[ \\t]*mcp_servers[ \\t]*\\.[ \\t]*(?:${escaped}|"${escaped}"|'${escaped}')[ \\t]*(?:\\.[^\\]\\r\\n]*)?\\][ \\t]*(?:#.*)?$`,
+    'm',
+  ).test(tomlText);
+}
+
+/** 找出 config.toml 里真实登记的 lmss / 过渡期旧 agenthub MCP 小节名。 */
+export function findDisabledMcpSections(tomlText: string): string[] {
+  return ['lmss', 'agenthub'].filter((name) => hasMcpSection(tomlText, name));
 }
 
 export function codexHome(profileDir: string | undefined, env: { CODEX_HOME?: string | undefined } = process.env): string {
   return profileDir ?? (env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'));
 }
 
-/** 只读：对应 config.toml 里是否登记了 agenthub MCP（读不到按没有处理）。 */
-export function codexConfigHasAgenthub(home: string): boolean {
+/** 只读：对应 config.toml 里是否登记了 lmss / 旧 agenthub MCP（读不到返回空数组）。 */
+export function codexDisabledMcpSections(home: string): string[] {
   try {
-    return hasAgenthubMcpSection(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
+    return findDisabledMcpSections(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
   } catch {
-    return false;
+    return [];
   }
 }
 
-export function buildCodexArgs(disableAgenthubMcp: boolean): string[] {
-  return [...(disableAgenthubMcp ? ['-c', 'mcp_servers.agenthub.enabled=false'] : []), 'app-server', '--stdio'];
+function muteMcpArgs(sections: readonly string[]): string[] {
+  return sections.flatMap((name) => ['-c', `mcp_servers.${name}.enabled=false`]);
+}
+
+export function buildCodexArgs(disabledSections: readonly string[]): string[] {
+  return [...muteMcpArgs(disabledSections), 'app-server', '--stdio'];
 }
 
 export const THREAD_DEFAULTS = { approvalPolicy: 'never', sandbox: 'workspace-write' } as const;
@@ -102,16 +115,38 @@ export function codexDisplayName(cacheJson: string, slug: string): string | unde
   }
 }
 
-/** models_cache.json → 官方可见模型与各自支持的思考档位；读不懂返回空表。 */
+/** models_cache.json → 官方可见模型、用途说明、优先级与各自支持的思考档位；读不懂返回空表。 */
 export function parseCodexModels(cacheJson: string): ModelOption[] {
   try {
-    type Cached = { slug?: unknown; display_name?: unknown; visibility?: unknown; supported_reasoning_levels?: Array<{ effort?: unknown }> };
+    type Cached = {
+      slug?: unknown;
+      display_name?: unknown;
+      visibility?: unknown;
+      description?: unknown;
+      priority?: unknown;
+      supported_reasoning_levels?: Array<{ effort?: unknown }>;
+    };
     const models = (JSON.parse(cacheJson) as { models?: Cached[] }).models ?? [];
-    return models.flatMap((m) => {
+    const parsed = models.flatMap((m, idx) => {
       if (typeof m.slug !== 'string' || m.slug === '' || m.visibility === 'hide') return [];
       const efforts = (m.supported_reasoning_levels ?? []).map((l) => l.effort).filter((e): e is string => typeof e === 'string');
-      return [{ id: m.slug, label: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug, efforts }];
+      const description = typeof m.description === 'string' && m.description.trim() ? m.description.trim() : undefined;
+      const priority = typeof m.priority === 'number' && Number.isFinite(m.priority) ? m.priority : undefined;
+      return [
+        {
+          idx,
+          opt: {
+            id: m.slug,
+            label: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug,
+            efforts,
+            ...(description ? { description } : {}),
+            ...(priority !== undefined ? { priority } : {}),
+          } satisfies ModelOption,
+        },
+      ];
     });
+    parsed.sort((a, b) => (a.opt.priority ?? Number.MAX_SAFE_INTEGER) - (b.opt.priority ?? Number.MAX_SAFE_INTEGER) || a.idx - b.idx);
+    return parsed.map((x) => x.opt);
   } catch {
     return [];
   }
@@ -129,9 +164,9 @@ export function codexRuntimeInfo(response: unknown, requestedEffort: string | un
   };
 }
 
-export function buildCodexSessionArgs(action: 'archive' | 'unarchive' | 'delete', sessionId: string, disableAgenthubMcp: boolean): string[] {
+export function buildCodexSessionArgs(action: 'archive' | 'unarchive' | 'delete', sessionId: string, disabledSections: readonly string[]): string[] {
   if (!isSessionUuid(sessionId)) throw new Error(`会话号不是 UUID，拒绝执行：${JSON.stringify(sessionId)}`);
-  const mute = disableAgenthubMcp ? ['-c', 'mcp_servers.agenthub.enabled=false'] : [];
+  const mute = muteMcpArgs(disabledSections);
   // delete 默认会交互确认；--force 只接受 UUID
   return [...mute, action, ...(action === 'delete' ? ['--force'] : []), sessionId];
 }
@@ -301,7 +336,7 @@ function spawnCodex(cwd: string, profileDir: string | undefined, onNotification:
   const home = codexHome(profileDir);
   const guarded = spawnInJob({
     exe: resolveRealExe('codex'),
-    args: buildCodexArgs(codexConfigHasAgenthub(home)),
+    args: buildCodexArgs(codexDisabledMcpSections(home)),
     cwd,
     env: buildCleanChildEnv(process.env, profileDir ? { CODEX_HOME: profileDir } : undefined),
   });
@@ -352,7 +387,7 @@ async function runSessionCommand(action: 'archive' | 'unarchive' | 'delete', opt
   let args: string[];
   let exe: string;
   try {
-    args = buildCodexSessionArgs(action, opts.sessionId, codexConfigHasAgenthub(codexHome(opts.profileDir)));
+    args = buildCodexSessionArgs(action, opts.sessionId, codexDisabledMcpSections(codexHome(opts.profileDir)));
     exe = resolveRealExe('codex');
   } catch (err) {
     return { ok: false, note: (err as Error).message };
@@ -366,7 +401,7 @@ async function runSessionCommand(action: 'archive' | 'unarchive' | 'delete', opt
 }
 
 async function initialize(peer: JsonRpcPeer): Promise<void> {
-  await peer.request('initialize', { clientInfo: { name: 'agenthub', version: '0.1.0' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
+  await peer.request('initialize', { clientInfo: { name: 'lmss', version: '0.1.0' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
   peer.notify('initialized');
 }
 
@@ -491,7 +526,7 @@ export class CodexAdapter implements HarnessAdapter {
       cwd: opts.cwd,
       exe: resolveRealExe('codex'),
       args: [
-        ...(codexConfigHasAgenthub(home) ? ['-c', 'mcp_servers.agenthub.enabled=false'] : []),
+        ...muteMcpArgs(codexDisabledMcpSections(home)),
         ...(opts.fast ? [] : ['-c', 'service_tier="default"']),
         'resume',
         opts.sessionId,
@@ -500,7 +535,7 @@ export class CodexAdapter implements HarnessAdapter {
         '-s',
         THREAD_DEFAULTS.sandbox,
       ],
-      envExtra: { AGENTHUB_CHILD: '1', ...(opts.profileDir ? { CODEX_HOME: opts.profileDir } : {}) },
+      envExtra: { LMSS_CHILD: '1', ...(opts.profileDir ? { CODEX_HOME: opts.profileDir } : {}) },
     };
   }
 }

@@ -42,7 +42,7 @@ export function truncateText(text: string, maxChars: number): { text: string; tr
 }
 
 /**
- * 子进程不得继承的 API Key 类变量：AgentHub 只经各家订阅登录态驱动官方进程，
+ * 子进程不得继承的 API Key 类变量：let-me-see-see 只经各家订阅登录态驱动官方进程，
  * 残留的 Key 会让官方 CLI 静默改走 API 计费账号。
  */
 export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
@@ -56,9 +56,14 @@ export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'DEEPSEEK_API_KEY', // dsh 先认环境变量里的密钥；去掉才走 DSH 自己保存的登录态
 ];
 
+/** 判断当前进程是否处于子代理环境（优先认 LMSS_CHILD，过渡期兼容检测旧 AGENTHUB_CHILD）。 */
+export function isChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.LMSS_CHILD === '1' || env.AGENTHUB_CHILD === '1';
+}
+
 /**
  * 基于副本构造子进程环境（绝不修改 baseEnv / process.env）：
- * 删除 API Key 类变量 → 合并 extra → 最后强制 AGENTHUB_CHILD="1"（extra 也无法覆盖）。
+ * 删除 API Key 类变量 → 合并 extra → 最后强制 LMSS_CHILD="1"（extra 也无法覆盖）。
  * Windows 环境变量名大小写不敏感，但普通对象敏感，所以按名字不分大小写去重。
  */
 export function buildCleanChildEnv(baseEnv: NodeJS.ProcessEnv, extra?: Record<string, string>): NodeJS.ProcessEnv {
@@ -71,8 +76,8 @@ export function buildCleanChildEnv(baseEnv: NodeJS.ProcessEnv, extra?: Record<st
     deleteKeyCaseInsensitive(env, k);
     env[k] = v;
   }
-  deleteKeyCaseInsensitive(env, 'AGENTHUB_CHILD');
-  env.AGENTHUB_CHILD = '1';
+  deleteKeyCaseInsensitive(env, 'LMSS_CHILD');
+  env.LMSS_CHILD = '1';
   return env;
 }
 

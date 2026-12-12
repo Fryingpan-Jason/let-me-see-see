@@ -1,11 +1,11 @@
 /*
- * AgentHub 系统托盘图标（纯 Win32 API，零第三方依赖）。
+ * 让我看看（let-me-see-see / lmss）系统托盘图标（纯 Win32 API，零第三方依赖）。
  * 编译：pwsh -NoProfile -File scripts\build-job-guard.ps1 -Only tray
  *
  * 用法（由 Daemon 拉起，见 src/infra/win-process.ts launchTrayIcon）：
- *   agenthub-tray.exe --parent-pid <daemonPid> --port <port> --node <node.exe> --cli <dist\cli\index.js> [--no-icon]
+ *   lmss-tray.exe --parent-pid <daemonPid> --port <port> --node <node.exe> --cli <dist\cli\index.js> [--no-icon]
  *
- * - 悬停提示 / 左键双击打开状态页 / 右键菜单仅两项：打开状态页、退出 AgentHub。
+ * - 悬停提示 / 左键双击打开状态页 / 右键菜单仅两项：打开状态页、退出「让我看看」。
  * - 退出前必须经 MessageBoxW 确认（默认焦点在“取消”）；确认后运行 `node <cli> stop`。
  *   主令牌绝不出现在命令行里：CLI 自己读 runtime.json。
  * - 监视父 Daemon：父进程一退出就删图标并退出，不留幽灵图标。
@@ -31,13 +31,14 @@
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
 /* 让确认框用系统当前的控件样式（链接时配 /MANIFEST:EMBED）。 */
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-#define WINDOW_CLASS L"AgentHubTray"
-#define CONFIRM_TITLE L"退出 AgentHub？"
+#define IDI_APP 1
+#define WINDOW_CLASS L"LmssTray"
+#define APP_TITLE L"让我看看"
+#define CONFIRM_TITLE L"退出「让我看看」？"
 #define EXIT_BAD_ARGS 2
 
 #define WM_APP_TRAY (WM_APP + 1)
@@ -49,17 +50,17 @@
 #define TIMER_ADD_ICON 1
 #define ADD_ICON_RETRY_MS 2000
 
-/* agenthub stop 内部最多等 60 秒响应 + 10 秒确认退出。 */
+/* lmss stop 内部最多等 60 秒响应 + 10 秒确认退出。 */
 #define STOP_TIMEOUT_MS 90000
 #define PARENT_EXIT_GRACE_MS 5000
 
 static const wchar_t CONFIRM_TEXT[] =
     L"退出后会发生什么：\n\n"
     L"• 后台托管中的子代理会被优雅关闭。当前正在跑的这一轮会中断，但对话记忆保存在各家官方本地，"
-    L"下次重启 AgentHub 仍可续聊（刚启动、还没建立会话的任务会记为启动失败，需要重新派发）。\n\n"
+    L"下次重启「让我看看」仍可续聊（刚启动、还没建立会话的任务会记为启动失败，需要重新派发）。\n\n"
     L"• 你点开亲自聊的原生 CLI 终端窗口完全独立，不会关闭或受影响，放心继续用。\n\n"
     L"• 退出后主控将无法收到新的子代理回报。请先确认当前没有正在等待回复的主控任务。\n\n"
-    L"确定要退出 AgentHub 吗？";
+    L"确定要退出「让我看看」吗？";
 
 static HWND g_hwnd;
 static HANDLE g_parent;
@@ -73,91 +74,6 @@ static int g_dialogOpen;
 static int g_quitting;
 static UINT g_taskbarCreated;
 
-/* ---------------- 图标：运行时现画，不带任何图片资源 ---------------- */
-
-/* 点到线段距离的平方。 */
-static double seg_dist2(double px, double py, double ax, double ay, double bx, double by)
-{
-    double dx = bx - ax, dy = by - ay;
-    double t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    double ex = px - ax - t * dx, ey = py - ay - t * dy;
-    return ex * ex + ey * ey;
-}
-
-/* 归一化坐标 [0,1]：0 = 透明，1 = 蓝底，2 = 白色“一个中枢连三个节点”。 */
-static int sample_logo(double x, double y)
-{
-    const double r = 0.22; /* 圆角 */
-    double cx = x < r ? r : (x > 1 - r ? 1 - r : x);
-    double cy = y < r ? r : (y > 1 - r ? 1 - r : y);
-    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) return 0;
-
-    static const double node[3][2] = { { 0.50, 0.19 }, { 0.21, 0.74 }, { 0.79, 0.74 } };
-    const double hx = 0.50, hy = 0.54;
-    if ((x - hx) * (x - hx) + (y - hy) * (y - hy) <= 0.17 * 0.17) return 2;
-    for (int i = 0; i < 3; i++) {
-        double nx = node[i][0], ny = node[i][1];
-        if ((x - nx) * (x - nx) + (y - ny) * (y - ny) <= 0.11 * 0.11) return 2;
-        if (seg_dist2(x, y, hx, hy, nx, ny) <= 0.045 * 0.045) return 2;
-    }
-    return 1;
-}
-
-static HICON create_logo_icon(int size)
-{
-    BITMAPINFO bi;
-    ZeroMemory(&bi, sizeof(bi));
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = size;
-    bi.bmiHeader.biHeight = -size; /* 自上而下 */
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP color = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (color == NULL || bits == NULL) return NULL;
-
-    DWORD *px = (DWORD *)bits;
-    const int ss = 4; /* 超采样抗锯齿 */
-    for (int y = 0; y < size; y++) {
-        for (int x = 0; x < size; x++) {
-            int covered = 0, white = 0;
-            for (int j = 0; j < ss; j++) {
-                for (int i = 0; i < ss; i++) {
-                    int s = sample_logo((x + (i + 0.5) / ss) / size, (y + (j + 0.5) / ss) / size);
-                    if (s != 0) covered++;
-                    if (s == 2) white++;
-                }
-            }
-            DWORD a = (DWORD)(covered * 255 / (ss * ss));
-            DWORD red = 0, green = 0, blue = 0;
-            if (covered > 0) {
-                /* 蓝 #2f6feb 与白按覆盖比例混合 */
-                red = (DWORD)(0x2f + (255 - 0x2f) * white / covered);
-                green = (DWORD)(0x6f + (255 - 0x6f) * white / covered);
-                blue = (DWORD)(0xeb + (255 - 0xeb) * white / covered);
-            }
-            px[y * size + x] = (a << 24) | (red << 16) | (green << 8) | blue;
-        }
-    }
-
-    HICON icon = NULL;
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
-    if (mask != NULL) {
-        ICONINFO ii;
-        ZeroMemory(&ii, sizeof(ii));
-        ii.fIcon = TRUE;
-        ii.hbmMask = mask;
-        ii.hbmColor = color;
-        icon = CreateIconIndirect(&ii);
-        DeleteObject(mask);
-    }
-    DeleteObject(color);
-    return icon;
-}
-
 /* ---------------- 托盘图标 ---------------- */
 
 static void fill_icon_data(NOTIFYICONDATAW *nid, const wchar_t *status)
@@ -169,7 +85,7 @@ static void fill_icon_data(NOTIFYICONDATAW *nid, const wchar_t *status)
     nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid->uCallbackMessage = WM_APP_TRAY;
     nid->hIcon = g_icon;
-    swprintf_s(nid->szTip, ARRAYSIZE(nid->szTip), L"AgentHub（%ls · 127.0.0.1:%d）", status, g_port);
+    swprintf_s(nid->szTip, ARRAYSIZE(nid->szTip), L"让我看看（%ls · 127.0.0.1:%d）", status, g_port);
 }
 
 static void add_icon(void)
@@ -234,7 +150,7 @@ static void open_status_page(void)
 }
 
 /* 运行 `"<node>" "<cli>" stop` 并等它结束；返回其退出码，起不来或超时返回 -1。 */
-static int run_agenthub_stop(void)
+static int run_lmss_stop(void)
 {
     size_t cap = wcslen(g_node) + wcslen(g_cli) + 16;
     wchar_t *cmd = (wchar_t *)malloc(cap * sizeof(wchar_t));
@@ -275,12 +191,12 @@ static void confirm_and_exit(void)
     /* 从这里起由本流程决定何时退出，父进程退出的通知不能打断下面的提示框。 */
     g_quitting = 1;
     set_status(L"正在退出…");
-    int code = run_agenthub_stop();
+    int code = run_lmss_stop();
 
     if (WaitForSingleObject(g_parent, PARENT_EXIT_GRACE_MS) == WAIT_OBJECT_0) {
         remove_icon();
         if (code != 0) {
-            MessageBoxW(NULL, L"AgentHub 已退出，但可能有子代理进程没能结束。请在任务管理器里检查。", L"AgentHub",
+            MessageBoxW(NULL, L"「让我看看」已退出，但可能有子代理进程没能结束。请在任务管理器里检查。", APP_TITLE,
                         MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
         }
         ExitProcess(0);
@@ -288,7 +204,7 @@ static void confirm_and_exit(void)
 
     g_quitting = 0;
     set_status(L"运行中");
-    MessageBoxW(g_hwnd, L"没能停止 AgentHub。请在终端运行 agenthub stop 查看原因。", L"AgentHub",
+    MessageBoxW(g_hwnd, L"没能停止「让我看看」。请在终端运行 lmss stop 查看原因。", APP_TITLE,
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
     g_dialogOpen = 0;
 }
@@ -299,7 +215,7 @@ static void show_menu(void)
     HMENU menu = CreatePopupMenu();
     if (menu == NULL) return;
     AppendMenuW(menu, MF_STRING, ID_OPEN, L"打开状态页");
-    AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出 AgentHub");
+    AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出「让我看看」");
     SetMenuDefaultItem(menu, ID_OPEN, FALSE);
     POINT pt;
     GetCursorPos(&pt);
@@ -434,20 +350,26 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
     SetProcessDPIAware();
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
+    g_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    if (g_icon == NULL) g_icon = LoadIconW(NULL, IDI_APPLICATION);
+    HICON bigIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+                                      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = instance;
+    wc.hIcon = bigIcon != NULL ? bigIcon : g_icon;
+    wc.hIconSm = g_icon;
     wc.lpszClassName = WINDOW_CLASS;
     if (!RegisterClassExW(&wc)) return 1;
     /* 不显示的顶层窗口（不用 message-only 窗口：收不到 TaskbarCreated 广播）。 */
-    g_hwnd = CreateWindowExW(0, WINDOW_CLASS, L"AgentHub", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+    g_hwnd = CreateWindowExW(0, WINDOW_CLASS, APP_TITLE, WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (g_hwnd == NULL) return 1;
 
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-    g_icon = create_logo_icon(GetSystemMetrics(SM_CXSMICON));
-    if (g_icon == NULL) g_icon = LoadIconW(NULL, IDI_APPLICATION);
     add_icon();
 
     HANDLE watcher = CreateThread(NULL, 0, watch_parent, NULL, 0, NULL);

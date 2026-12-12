@@ -240,7 +240,7 @@ test('归档：只打标记并持久化；进行中不许归档；再次使用�
   const owner = await h.working();
   await assert.rejects(h.tm.archiveTask('1'), invalid(/停下后才能归档/));
   await h.finish('x');
-  assert.deepEqual(await h.tm.archiveTask('1'), { taskId: '1', archived: true, nativeSynced: false, note: 'claude CLI 没有原生归档，只在 AgentHub 里折叠' });
+  assert.deepEqual(await h.tm.archiveTask('1'), { taskId: '1', archived: true, nativeSynced: false, note: 'claude CLI 没有原生归档，只在「让我看看」里折叠' });
   assert.equal(h.registry.listTasks({ limit: 10, excludeArchived: true }).tasks.length, 0);
   assert.equal(h.registry.listTasks({ limit: 10 }).tasks.length, 1);
   await h.restart();

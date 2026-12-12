@@ -1,23 +1,25 @@
-/* AgentHub client half: a right-sidebar tab type whose body frames the panel. */
+/* let-me-see-see (让我看看) client half: a right-sidebar tab type whose body frames the panel. */
 window.__ModuleLoader__.load({
   // Must equal the name in dsh/package.json, or the graph row never resolves.
-  id: 'agenthub-dsh-plugin',
+  id: 'lmss-dsh-plugin',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
     /** Tab-type identity: key for both the type registry and the body seat. */
-    const TAB_ID = 'agenthub-dsh-plugin';
-    /** Type discriminator opened by `openTab('agenthub')`. */
-    const TAB_KIND = 'agenthub';
+    const TAB_ID = 'lmss-dsh-plugin';
+    /** Type discriminator opened by `openTab('lmss')`. */
+    const TAB_KIND = 'lmss';
 
     /**
-     * Panel address: AgentHub's own panel page, scoped to tasks DSH dispatched.
-     * AgentHub allows exactly the dsh-app://app origin to frame it.
-     * Filled in by `agenthub install-dsh` (the port follows AgentHub's configuration).
+     * Panel address: let-me-see-see's own panel page, scoped to tasks DSH dispatched.
+     * let-me-see-see allows exactly the dsh-app://app origin to frame it.
+     * Filled in by `lmss install-dsh` (the port follows let-me-see-see's configuration).
      */
-    const PANEL_URL = "__AGENTHUB_PANEL_URL__";
-    /** Only pages served by AgentHub itself may ask for a draft fill. */
+    const PANEL_URL = "__LMSS_PANEL_URL__";
+    /** V2 3D peeking emoji icon (64x64 PNG data URI), filled in by `lmss install-dsh`. */
+    const ICON_DATA_URI = "__LMSS_ICON_DATA_URI__";
+    /** Only pages served by let-me-see-see itself may ask for a draft fill. */
     const PANEL_ORIGIN = new URL(PANEL_URL).origin;
     /** Longest text a single fill accepts; a sync message is far shorter. */
     const MAX_FILL_CHARS = 100000;
@@ -27,6 +29,19 @@ window.__ModuleLoader__.load({
      * zero-size probe node so a fill can prefer the composer that is actually on screen.
      */
     const composers = [];
+
+    /** V2 icon rendered inside the right-sidebar start page card. */
+    function LmssGuideIcon(props) {
+      const size = (props && props.size) || 26;
+      return h('img', {
+        src: ICON_DATA_URI,
+        width: size,
+        height: size,
+        alt: '',
+        'aria-hidden': 'true',
+        style: { display: 'block', width: size, height: size, borderRadius: Math.round(size * 0.22) },
+      });
+    }
 
     /** Invisible cell beside the submit button: lends this session's input actions to the sync bridge. */
     function SyncReceiver(props) {
@@ -44,7 +59,7 @@ window.__ModuleLoader__.load({
       return h('span', {
         ref: probe,
         'aria-hidden': 'true',
-        'data-agenthub-sync': 'receiver',
+        'data-lmss-sync': 'receiver',
         style: { display: 'inline-block', width: 0, height: 0, overflow: 'hidden' },
       });
     }
@@ -65,16 +80,16 @@ window.__ModuleLoader__.load({
     }
 
     /** The framed panel, filling the docking pane's content box. */
-    function AgentHubPanel() {
+    function LmssPanel() {
       return h(
         'div',
         {
-          'data-agenthub-panel': 'root',
+          'data-lmss-panel': 'root',
           style: { display: 'flex', width: '100%', height: '100%', minHeight: 0 },
         },
         h('iframe', {
           src: PANEL_URL,
-          title: 'AgentHub',
+          title: '让我看看',
           style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: 'transparent' },
           allow: 'clipboard-read; clipboard-write',
         }),
@@ -83,16 +98,16 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots', 'sidebarRightTabs'];
 
-    /** AgentHub panel → this plugin: `hello` announces the bridge, `fill-draft` fills the composer draft. */
+    /** let-me-see-see panel → this plugin: `hello` announces the bridge, `fill-draft` fills the composer draft. */
     function onPanelMessage(event) {
       if (event.origin !== PANEL_ORIGIN || !event.source) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
-      if (data.type === 'agenthub:hello') {
-        event.source.postMessage({ type: 'agenthub:bridge-ready' }, PANEL_ORIGIN);
-      } else if (data.type === 'agenthub:fill-draft' && typeof data.id === 'string' && typeof data.text === 'string') {
+      if (data.type === 'lmss:hello') {
+        event.source.postMessage({ type: 'lmss:bridge-ready' }, PANEL_ORIGIN);
+      } else if (data.type === 'lmss:fill-draft' && typeof data.id === 'string' && typeof data.text === 'string') {
         const ok = data.text.trim() !== '' && data.text.length <= MAX_FILL_CHARS && fillDraft(data.text);
-        event.source.postMessage({ type: 'agenthub:fill-result', id: data.id, ok }, PANEL_ORIGIN);
+        event.source.postMessage({ type: 'lmss:fill-result', id: data.id, ok }, PANEL_ORIGIN);
       }
     }
 
@@ -105,17 +120,18 @@ window.__ModuleLoader__.load({
             id: TAB_ID,
             kind: TAB_KIND,
             priority: 'extension',
-            title: () => 'AgentHub',
+            title: () => '让我看看',
             guide: [
               {
-                id: 'agenthub',
+                id: 'lmss',
                 order: 30,
-                title: () => 'AgentHub',
-                description: () => '本机 AgentHub 面板（iframe）',
+                icon: LmssGuideIcon,
+                title: () => '让我看看',
+                description: () => '本机「让我看看」子代理面板（iframe）',
               },
             ],
           }),
-        'agenthub: sidebar tab type',
+        'lmss: sidebar tab type',
       );
 
       // Stage two: the body rendered under the same key when the tab is open.
@@ -124,24 +140,24 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('sidebar.right.pane.tab', () =>
             ctx.slots.register(
               { name: 'sidebar.right.pane.tab', key: TAB_ID },
-              AgentHubPanel,
+              LmssPanel,
             ),
           ),
-        'agenthub: sidebar tab body',
+        'lmss: sidebar tab body',
       );
 
       // Stage three: "sync to master" from the panel lands in the composer draft of the conversation on screen.
       ctx.effect(
         () =>
           ctx.slots.inject('conversation.input.right', () =>
-            ctx.slots.register({ name: 'conversation.input.right', id: 'agenthub-sync', order: 1000 }, SyncReceiver),
+            ctx.slots.register({ name: 'conversation.input.right', id: 'lmss-sync', order: 1000 }, SyncReceiver),
           ),
-        'agenthub: composer sync receiver',
+        'lmss: composer sync receiver',
       );
       ctx.effect(() => {
         window.addEventListener('message', onPanelMessage);
         return () => window.removeEventListener('message', onPanelMessage);
-      }, 'agenthub: panel sync bridge');
+      }, 'lmss: panel sync bridge');
     }
 
     return { inject, apply };

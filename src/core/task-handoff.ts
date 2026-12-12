@@ -118,7 +118,7 @@ export class TaskHandoff {
     });
   }
 
-  /** 为 agenthub attach 下发原生 CLI 的 exe / 参数 / cwd / 附加环境变量；不可准入抛 invalid_state（HTTP 409）。 */
+  /** 为 lmss attach 下发原生 CLI 的 exe / 参数 / cwd / 附加环境变量；不可准入抛 invalid_state（HTTP 409）。 */
   async getAttachSpec(rawTaskId: string): Promise<AttachSpec> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);

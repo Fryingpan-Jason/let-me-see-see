@@ -3,8 +3,8 @@
 //           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、
 //           ../infra/job-object.js（入站连接进程组守卫）。
 //
-// 由 `agenthub start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
-// 端口：config.json 的 port，可用 AGENTHUB_PORT 覆写（只读 process.env，绝不修改）。
+// 由 `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
+// 端口：config.json 的 port，可用 LMSS_PORT 覆写（只读 process.env，绝不修改）。
 
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
@@ -40,6 +40,8 @@ export interface StartDaemonOptions {
   exit?: (code: number) => void;
   /** 默认关闭；只有独立进程入口传 'system' 用真实实现。测试传假实现。 */
   desktop?: DesktopIntegration | 'system' | null;
+  /** 是否在启动后后台异步刷新模型缓存（如 `agy models`）；默认仅真实桌面 Daemon（desktop === 'system'）开启，测试不触发慢子进程。 */
+  refreshModels?: boolean;
 }
 
 export async function startDaemon(opts: StartDaemonOptions = {}): Promise<DaemonHandle> {
@@ -53,7 +55,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   // 单实例：已有存活 Daemon 就不再启动第二个
   const existing = await readRuntimeInfo(dataDir);
   if (existing && (await isHealthy(existing.port, existing.masterToken))) {
-    throw new Error(`AgentHub 已在运行（pid ${existing.pid}，端口 ${existing.port}）`);
+    throw new Error(`「让我看看」已在运行（pid ${existing.pid}，端口 ${existing.port}）`);
   }
 
   const config = new ConfigStore(files.config);
@@ -73,7 +75,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   const layout = resolveInstallLayout(process.argv[1]);
   const desktop = opts.desktop === 'system' ? realDesktop(layout, log) : (opts.desktop ?? null);
 
-  const tm = new TaskManager({ registry, events, config, log });
+  const tm = new TaskManager({ registry, events, config, log, modelsCachePath: files.modelsCache });
   await tm.recoverAfterRestart();
   // 补清上次没来得及撕的 DSH 沙箱标记（停机时 dsh 子代理还在跑、崩溃等）；后台跑，不拖慢启动
   if (process.platform === 'win32') {
@@ -88,7 +90,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     );
   }
 
-  const port = parsePort(process.env.AGENTHUB_PORT) ?? config.get().port;
+  const port = parsePort(process.env.LMSS_PORT) ?? config.get().port;
   const guard = new LocalAuthGuard(port);
   const startedAt = new Date().toISOString();
   // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
@@ -109,7 +111,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     childGuard,
     appRoot: opts.appRoot ?? layout.appRoot,
     onStopRequested: async () => {
-      log('收到 agenthub stop，开始优雅停机');
+      log('收到 lmss stop，开始优雅停机');
       return stopTasks();
     },
     ...(desktop
@@ -138,9 +140,14 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     });
   });
   await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt }, dataDir);
-  log(`AgentHub Daemon 已启动：${statusUrl(port)}（数据目录 ${dataDir}）`);
+  log(`let-me-see-see Daemon 已启动：${statusUrl(port)}（数据目录 ${dataDir}）`);
 
-  // runtime.json 已写好，托盘的「退出」才能经 agenthub stop 找到本进程；托盘失败绝不影响 Daemon
+  // 后台刷新模型清单缓存（如 `agy models` 需 ~7s），绝不阻塞 Daemon 启动与 MCP 冷启动
+  if (opts.refreshModels ?? opts.desktop === 'system') {
+    void tm.refreshModelCatalog().catch((err: Error) => log(`后台刷新模型清单失败（不影响使用）：${err.message}`));
+  }
+
+  // runtime.json 已写好，托盘的「退出」才能经 lmss stop 找到本进程；托盘失败绝不影响 Daemon
   try {
     desktop?.launchTray({ parentPid: process.pid, port });
   } catch (err) {
@@ -159,7 +166,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       unobserveJobs();
       childGuard.close();
       await clearRuntimeInfo(dataDir);
-      await writeLog('AgentHub Daemon 已停止'); // 退出前必须真正落盘
+      await writeLog('let-me-see-see Daemon 已停止'); // 退出前必须真正落盘
     })());
   }
 
@@ -193,7 +200,7 @@ function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (mess
 function parsePort(raw: string | undefined): number | null {
   if (raw === undefined || raw.trim() === '') return null;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error(`AGENTHUB_PORT 必须是 1024–65535 的整数：${raw}`);
+  if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error(`LMSS_PORT 必须是 1024–65535 的整数：${raw}`);
   return n;
 }
 
@@ -227,8 +234,8 @@ if (isEntryPoint()) {
   process.on('uncaughtException', (err) => fatal('未捕获异常，Daemon 退出', err));
   process.on('unhandledRejection', (err) => fatal('未处理的 Promise 拒绝，Daemon 退出', err));
 
-  // AGENTHUB_NO_DESKTOP=1：跑真实 Daemon 但不碰桌面与注册表（CLI 端到端测试用）
-  startDaemon({ dataDir, desktop: process.env.AGENTHUB_NO_DESKTOP === '1' ? null : 'system' })
+  // LMSS_NO_DESKTOP=1：跑真实 Daemon 但不碰桌面与注册表（CLI 端到端测试用）
+  startDaemon({ dataDir, desktop: process.env.LMSS_NO_DESKTOP === '1' ? null : 'system' })
     .then((daemon) => {
       const onSignal = (): void => {
         void daemon.stop().then(() => process.exit(0));

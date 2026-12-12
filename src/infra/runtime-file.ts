@@ -20,7 +20,7 @@ export async function readRuntimeInfo(dataDir?: string): Promise<RuntimeInfo | n
   try {
     raw = await readJsonOrDefault<unknown>(runtimeFilePath(dataDir), null);
   } catch {
-    return null; // 文件损坏：视同未运行，由 agenthub start 重写
+    return null; // 文件损坏：视同未运行，由 lmss start 重写
   }
   return isRuntimeInfo(raw) ? raw : null;
 }

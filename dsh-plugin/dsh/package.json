@@ -1,15 +1,15 @@
 {
-  "name": "agenthub-dsh-plugin",
+  "name": "lmss-dsh-plugin",
   "version": "0.1.0",
   "private": true,
-  "description": "AgentHub sidebar tab and MCP client bridge for DeepSeek Harness.",
+  "description": "let-me-see-see (让我看看) sidebar tab and MCP client bridge for DeepSeek Harness.",
   "type": "module",
   "main": "./index.mjs",
-  "icon": "./icon.svg",
+  "icon": "./icon.png",
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.js",
-    "./icon": "./icon.svg",
+    "./icon": "./icon.png",
     "./package.json": "./package.json"
   },
   "dsh": {

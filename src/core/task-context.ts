@@ -57,6 +57,8 @@ export interface CoreDeps {
   launchTerminal: (taskId: string) => void;
   now: () => number;
   log: (message: string) => void;
+  /** 本地模型清单缓存路径（models-cache.json）；测试不传时仅留内存，不碰本机用户目录。 */
+  modelsCachePath?: string;
 }
 
 export class TaskContext {
@@ -80,6 +82,7 @@ export class TaskContext {
   readonly launchTerminal: (taskId: string) => void;
   readonly now: () => number;
   readonly log: (message: string) => void;
+  readonly modelsCachePath?: string;
 
   constructor(deps: CoreDeps) {
     this.registry = deps.registry;
@@ -90,6 +93,7 @@ export class TaskContext {
     this.launchTerminal = deps.launchTerminal;
     this.now = deps.now;
     this.log = deps.log;
+    if (deps.modelsCachePath) this.modelsCachePath = deps.modelsCachePath;
   }
 
   // ───────────────────────────── 锁与运行态 ─────────────────────────────

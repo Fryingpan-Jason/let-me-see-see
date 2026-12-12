@@ -260,7 +260,7 @@ test('attach 准入：只在 handing_off 且无连接时放行；锁内二次校
   await h.tm.handoff(id, false);
   assert.equal(await h.tm.canAcceptAttach(id), true);
   const spec = await h.tm.getAttachSpec(id);
-  assert.deepEqual(spec, { taskId: id, cwd: 'd:\\work\\proj', exe: 'C:\\fake\\claude.exe', args: ['--resume', `sess-${id}`], envExtra: { AGENTHUB_CHILD: '1' } });
+  assert.deepEqual(spec, { taskId: id, cwd: 'd:\\work\\proj', exe: 'C:\\fake\\claude.exe', args: ['--resume', `sess-${id}`], envExtra: { LMSS_CHILD: '1' } });
   await h.tm.onAttachConnected(id, 'first');
   await assert.rejects(h.tm.onAttachConnected(id, 'second'), /已有接手终端/);
   assert.equal(await h.tm.canAcceptAttach(id), false);

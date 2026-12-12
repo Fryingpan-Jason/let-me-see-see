@@ -36,7 +36,7 @@ export interface HttpServerDeps {
 }
 
 /** createHttpServer 的返回：HTTP 服务本体 + 停机时关闭全部 WebSocket。 */
-export type AgentHubHttpServer = http.Server & { closeWebSockets(): void };
+export type LmssHttpServer = http.Server & { closeWebSockets(): void };
 
 export function statusUrl(port: number): string {
   return `http://127.0.0.1:${port}/`;

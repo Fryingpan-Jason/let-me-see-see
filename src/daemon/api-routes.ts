@@ -29,6 +29,12 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       handler: async ({ res }) => sendJson(res, 200, { pid: process.pid, port: deps.port, started_at: deps.startedAt }),
     },
     {
+      method: 'GET',
+      pattern: /^\/api\/models$/,
+      auth: 'bearer',
+      handler: async ({ res }) => sendJson(res, 200, { models: await tm.modelCatalog() }),
+    },
+    {
       method: 'POST',
       pattern: /^\/api\/daemon\/stop$/,
       auth: 'bearer',

@@ -25,6 +25,8 @@ export interface PanelPages {
   serveOpenPanel(req: http.IncomingMessage, res: http.ServerResponse, url: URL, host: string | undefined): void;
   /** GET|HEAD / 与 /panel：已校验 Host，由这里完成 Origin 校验与响应。 */
   servePanelPage(req: http.IncomingMessage, res: http.ServerResponse, url: URL, host: string | undefined): Promise<void>;
+  /** GET|HEAD /favicon.ico：返回 V2 多尺寸托盘/窗口图标。 */
+  serveFavicon(req: http.IncomingMessage, res: http.ServerResponse, host: string | undefined): Promise<void>;
 }
 
 export function createPanelPages(
@@ -45,7 +47,7 @@ export function createPanelPages(
     try {
       html = await fs.promises.readFile(file, 'utf8');
     } catch {
-      sendHtml(res, 200, page('AgentHub 面板尚未构建', '请在仓库里运行 <code>npm run build</code>。'));
+      sendHtml(res, 200, page('「让我看看」面板尚未构建', '请在仓库里运行 <code>npm run build</code>。'));
       return;
     }
     const open = '<script type="module">';
@@ -56,7 +58,7 @@ export function createPanelPages(
     const q = url.searchParams;
     const boot = await panelSnapshot({ host: q.get('host') ?? undefined, selected_task_id: q.get('task') ?? undefined }).catch(() => null);
     const json = JSON.stringify(boot).replace(/</g, '\\u003c');
-    const body = `${html.slice(0, at)}<script type="application/json" id="agenthub-boot">${json}</script>\n${html.slice(at)}`;
+    const body = `${html.slice(0, at)}<script type="application/json" id="lmss-boot">${json}</script>\n${html.slice(at)}`;
     // 只允许 DSH 桌面窗口把面板嵌进右侧栏：X-Frame-Options 只有 DENY / SAMEORIGIN 两档，
     // 放行单个来源只能靠 CSP frame-ancestors，所以这一页不发 X-Frame-Options
     const { 'X-Frame-Options': _denyAll, ...headers } = SECURITY_HEADERS;
@@ -84,14 +86,14 @@ export function createPanelPages(
       }
       const result = windows.openPanelWindow(task, url.searchParams.get('host') ?? undefined);
       const text =
-        result === 'unavailable' ? '这台机器上的 AgentHub 没有桌面环境，无法弹出面板窗口。' : 'AgentHub 面板已在独立小窗打开，可以关掉这个页面。';
+        result === 'unavailable' ? '这台机器上的「让我看看」没有桌面环境，无法弹出面板窗口。' : '「让我看看」面板已在独立小窗打开，可以关掉这个页面。';
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(
-        `<!doctype html><meta charset="utf-8"><title>AgentHub</title><body style="font:15px system-ui;margin:48px;color:#444">${text}</body>`,
+        `<!doctype html><meta charset="utf-8"><title>让我看看</title><body style="font:15px system-ui;margin:48px;color:#444">${text}</body>`,
       );
     },
 
@@ -101,6 +103,25 @@ export function createPanelPages(
         return;
       }
       await servePanel(res, url);
+    },
+
+    async serveFavicon(req, res, host) {
+      if (!guard.verifyBrowserRequest(host, req.headers.origin, false)) {
+        sendJson(res, 403, { error: 'Origin 不在白名单' });
+        return;
+      }
+      try {
+        const ico = await fs.promises.readFile(path.join(deps.appRoot, 'favicon.ico'));
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'image/x-icon',
+          'Content-Length': ico.byteLength,
+        });
+        res.end(req.method === 'HEAD' ? undefined : ico);
+      } catch {
+        res.writeHead(404, SECURITY_HEADERS);
+        res.end();
+      }
     },
   };
 }

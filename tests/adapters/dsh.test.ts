@@ -121,7 +121,7 @@ test('ensureDshPatchFile：写进数据目录，只设“工作区沙箱 + 不�
   assert.equal(text, DSH_PATCH_CONTENT);
   assert.match(text, /sandbox: workspace-write/);
   assert.match(text, /approval: never/);
-  assert.match(text, /defaultPreset: agenthub-workspace/);
+  assert.match(text, /defaultPreset: lmss-workspace/);
   assert.doesNotMatch(text, /danger-full-access/);
   const old = new Date('2020-01-01T00:00:00Z');
   fs.utimesSync(file, old, old);
@@ -180,10 +180,11 @@ test('dshConfigUpdates：没指定就跟随桌面端；只写模型名按桌面�
   assert.equal(normalizeDshEffort('minimal'), 'off');
 });
 
-test('模型清单兜底与匹配：只写模型名时取账号那一项', () => {
-  const hit = matchModelOption('dsh', BUILTIN_MODELS.dsh, 'deepseek-v4-pro');
-  assert.equal(hit?.id, 'deepseek-account/deepseek-v4-pro');
-  assert.equal(matchModelOption('dsh', BUILTIN_MODELS.dsh, 'DeepSeek-V4-Pro · API')?.id, 'deepseek-official/deepseek-v4-pro');
+test('模型清单兜底与匹配：只写模型名时取账号那一项；默认兜底只有 deepseek-flash', () => {
+  assert.deepEqual(BUILTIN_MODELS.dsh.map((m) => m.id), ['deepseek-account/deepseek-flash', 'deepseek-official/deepseek-flash']);
+  const hit = matchModelOption('dsh', BUILTIN_MODELS.dsh, 'deepseek-flash');
+  assert.equal(hit?.id, 'deepseek-account/deepseek-flash');
+  assert.equal(matchModelOption('dsh', BUILTIN_MODELS.dsh, 'DeepSeek-V4.1-Flash · API')?.id, 'deepseek-official/deepseek-flash');
 });
 
 test('session/update：整段消息按 messageId 合并、步与步之间空一行；工具更新沿用标题并记写入文件；只认本会话', () => {

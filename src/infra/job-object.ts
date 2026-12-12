@@ -29,7 +29,7 @@ export interface SpawnInJobOpts {
 export interface GuardedProcess {
   readonly guardPid: number | undefined; // job-guard.exe 自身 PID（非目标 CLI PID）
   readonly child: ChildProcess; // job-guard.exe 进程对象，透明透传目标 CLI 的 stdio 与退出码
-  readonly jobName: string; // 命名 Job Object 的名字（Local\\AgentHubJob_…）
+  readonly jobName: string; // 命名 Job Object 的名字（Local\\LmssJob_…）
   forceKillTree(): Promise<void>; // 终止 job-guard.exe -> OS 关闭 Job -> 销毁整棵目标进程树
 }
 
@@ -110,7 +110,7 @@ export function spawnInJob(opts: SpawnInJobOpts): GuardedProcess {
   const guardExe = opts.jobGuardExe ?? defaultJobGuardPath();
   assertRealExe(guardExe, 'job-guard.exe（请先运行 scripts/build-job-guard.ps1）');
 
-  const jobName = `Local\\AgentHubJob_${process.pid}_${++jobSeq}_${crypto.randomUUID().slice(0, 8)}`;
+  const jobName = `Local\\LmssJob_${process.pid}_${++jobSeq}_${crypto.randomUUID().slice(0, 8)}`;
   const child = spawn(guardExe, ['--parent-pid', String(process.pid), '--job-name', jobName, '--', opts.exe, ...opts.args], {
     cwd: opts.cwd,
     env: opts.env,

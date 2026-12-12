@@ -19,8 +19,8 @@ import type { Scopes } from './scopes.js';
 import { appResult, appRun, idOf, run, taskIdSchema, type Json } from './tool-util.js';
 
 export const APP_MIME = 'text/html;profile=mcp-app';
-export const CARD_URI = 'ui://agenthub/card.html';
-export const PANEL_URI = 'ui://agenthub/panel.html';
+export const CARD_URI = 'ui://lmss/card.html';
+export const PANEL_URI = 'ui://lmss/panel.html';
 /** ChatGPT 桌面端（Codex）的插件扩展入口：对话右侧面板的标签页 + 左侧栏；主控调 open_panel 时也直接开成标签页。 */
 export const CODEX_PANEL_META = {
   ui: { resourceUri: PANEL_URI },
@@ -55,8 +55,8 @@ export function registerAppSurface(
     );
 
   for (const [name, uri, file] of [
-    ['agenthub-card', CARD_URI, 'card.html'],
-    ['agenthub-panel', PANEL_URI, 'panel.html'],
+    ['lmss-card', CARD_URI, 'card.html'],
+    ['lmss-panel', PANEL_URI, 'panel.html'],
   ] as const) {
     const meta = { ui: { prefersBorder: false } };
     items.push(
@@ -105,7 +105,7 @@ export function registerAppSurface(
             content: [
               {
                 type: 'text' as const,
-                text: JSON.stringify({ panel_page_url: page, note: '在你的内置浏览器打开（已有 AgentHub 标签就在那个标签里导航过去），不弹外部窗口。' }),
+                text: JSON.stringify({ panel_page_url: page, note: '在你的内置浏览器打开（已有「让我看看」标签就在那个标签里导航过去），不弹外部窗口。' }),
               },
             ],
           };
@@ -120,12 +120,12 @@ export function registerAppSurface(
         const pick = wanted ? `，并切到任务 #${wanted}` : '';
         const text =
           result === 'reused'
-            ? `AgentHub 面板小窗已经开着${pick}。请提醒用户切到那个窗口查看。`
+            ? `「让我看看」面板小窗已经开着${pick}。请提醒用户切到那个窗口查看。`
             : result === 'opened'
-              ? `已在独立小窗打开 AgentHub 面板${pick}。`
+              ? `已在独立小窗打开「让我看看」面板${pick}。`
               : result === 'throttled'
-                ? '面板小窗刚刚打开过，请提醒用户查看已弹出的 AgentHub 窗口。'
-                : 'AgentHub 所在机器没有桌面环境，无法弹出面板窗口。';
+                ? '面板小窗刚刚打开过，请提醒用户查看已弹出的「让我看看」窗口。'
+                : '「让我看看」所在机器没有桌面环境，无法弹出面板窗口。';
         return { content: [{ type: 'text' as const, text }] };
       }
       if (panelMode === 'agy-sidecar') {
@@ -135,7 +135,7 @@ export function registerAppSurface(
           content: [
             {
               type: 'text' as const,
-              text: `AgentHub 面板在 Antigravity 侧栏的 AgentHub 标签里，会自动跟随当前对话${wanted ? `，已让它选中任务 #${wanted}` : ''}。请提醒用户在侧栏查看，无需再调用 open_panel。`,
+              text: `「让我看看」面板在 Antigravity 侧栏的「让我看看」标签里，会自动跟随当前对话${wanted ? `，已让它选中任务 #${wanted}` : ''}。请提醒用户在侧栏查看，无需再调用 open_panel。`,
             },
           ],
         };
@@ -168,7 +168,7 @@ export function registerAppSurface(
       if (r.isError) return r;
       const { note, ...data } = JSON.parse(r.content[0]!.text) as { note: string; selected_task_id: string | null; tasks_count: number };
       const where = scopeId ? '已绑定到本对话' : `${formatHostName(currentHost)} 对话树`;
-      return appResult({ scope_id: scopeId, ...data }, note || `已打开 AgentHub 面板（${where}，当前 ${data.tasks_count} 个任务）。`);
+      return appResult({ scope_id: scopeId, ...data }, note || `已打开「让我看看」面板（${where}，当前 ${data.tasks_count} 个任务）。`);
     },
   );
   items.push(openPanel);

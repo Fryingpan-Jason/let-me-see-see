@@ -11,7 +11,8 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
-import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import type { AttachSpec, ModelOption, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import { formatDisplayModel, isAgyOrchestratorModel } from '../shared/model-catalog.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
@@ -35,6 +36,10 @@ const HANDSHAKE_TIMEOUT_MS = 60_000;
 const PROMPT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const READ_HISTORY_TIMEOUT_MS = 60_000;
 const SESSION_COMMAND_TIMEOUT_MS = 10_000;
+const FETCH_MODELS_TIMEOUT_MS = 15_000;
+const AGY_EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh'];
+const AGY_LINE_SUFFIX = /^(.+)-(low|medium|high|xhigh)$/i;
+const AGY_LABEL_SUFFIX = /\s*\((?:low|medium|high|xhigh)\)\s*$/i;
 
 /** ACP ToolKind 里会改动文件的类别。 */
 const FILE_WRITING_KINDS = new Set(['edit', 'delete', 'move']);
@@ -69,6 +74,49 @@ export function buildAgyDeleteArgs(sessionId: string): string[] {
   // 不带 id 的 clean 会按条件批量删，所以这里只放行单个 UUID
   if (!isSessionUuid(sessionId)) throw new Error(`会话号不是 UUID，拒绝执行：${JSON.stringify(sessionId)}`);
   return ['conversations', 'clean', '--yes', sessionId];
+}
+
+/** `agy models` 输出（`<id>\t<Display Name (Effort)>`）→ 按基础模型聚合、过滤 orchestrator 后的可选清单。 */
+export function parseAgyModelsOutput(stdout: string): ModelOption[] {
+  const byBase = new Map<string, { id: string; label: string; efforts: Set<string>; order: number }>();
+  let order = 0;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const tab = line.indexOf('\t');
+    if (tab <= 0) continue;
+    const rawId = line.slice(0, tab).trim();
+    const rawLabel = line.slice(tab + 1).trim();
+    if (!rawId || isAgyOrchestratorModel(rawId)) continue;
+    const m = AGY_LINE_SUFFIX.exec(rawId);
+    const base = m ? m[1]! : rawId;
+    const effort = m ? m[2]!.toLowerCase() : null;
+    let entry = byBase.get(base);
+    if (!entry) {
+      const cleaned = rawLabel.replace(AGY_LABEL_SUFFIX, '').trim();
+      const label = cleaned || formatDisplayModel('agy', base);
+      entry = { id: base, label, efforts: new Set(), order: order++ };
+      byBase.set(base, entry);
+    }
+    if (effort) entry.efforts.add(effort);
+  }
+  const rank = (id: string): number => {
+    const s = id.toLowerCase();
+    if (/^gemini-[\d.]+-hydrogen$/.test(s)) return 0;
+    if (/^gemini-[\d.]+-neon$/.test(s)) return 1;
+    if (/^gemini-[\d.]+-carbon$/.test(s)) return 2;
+    if (s.startsWith('gemini-')) return 3;
+    if (s.startsWith('claude-sonnet')) return 4;
+    if (s.startsWith('claude-opus')) return 5;
+    if (s.startsWith('claude-')) return 6;
+    return 7;
+  };
+  return [...byBase.values()]
+    .sort((a, b) => rank(a.id) - rank(b.id) || a.order - b.order)
+    .map((e) => ({
+      id: e.id,
+      label: e.label,
+      efforts: AGY_EFFORT_ORDER.filter((x) => e.efforts.has(x)),
+    }));
 }
 
 /** session/new、session/resume、set_config_option 的响应或 config_option_update → 当前模型与思考档位。 */
@@ -380,6 +428,17 @@ export class AgyAdapter implements HarnessAdapter {
     return { ok: false, note: r.timedOut ? 'agy conversations clean 超时' : `agy conversations clean 失败：${truncateText(r.output || `退出码 ${r.code}`, 300).text}` };
   }
 
+  /** 后台联网拉取 `agy models`（约 7 秒）；仅由 Daemon 后台缓存任务调用，失败返回空表。 */
+  public async fetchModels(): Promise<ModelOption[]> {
+    try {
+      const exe = resolveRealExe('agy');
+      const r = await runInJob({ exe, args: ['models'], cwd: os.homedir(), env: buildCleanChildEnv(process.env) }, FETCH_MODELS_TIMEOUT_MS);
+      return r.code === 0 ? parseAgyModelsOutput(r.output) : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** 交互式原生接手：agy --resume <sessionId> --dangerously-skip-permissions（实测 agy --help）。 */
   public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
     return {
@@ -387,7 +446,7 @@ export class AgyAdapter implements HarnessAdapter {
       cwd: opts.cwd,
       exe: resolveRealExe('agy'),
       args: ['--resume', opts.sessionId, '--dangerously-skip-permissions'],
-      envExtra: { AGENTHUB_CHILD: '1' },
+      envExtra: { LMSS_CHILD: '1' },
     };
   }
 }

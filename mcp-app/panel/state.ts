@@ -102,7 +102,7 @@ export const convOpenState = new Map<string, boolean>();
 export const signatures = new Map<Element, string>();
 
 /** 只有 Daemon 托管的页面才带首屏快照数据块；MCP Apps iframe 里永远没有它。 */
-export const bootEl = document.getElementById('agenthub-boot');
+export const bootEl = document.getElementById('lmss-boot');
 
 export const DIRECT = bootEl !== null;
 const pageQuery = new URLSearchParams(location.search);
@@ -166,7 +166,7 @@ export const S: PanelState = {
   timer: undefined,
   scopeId: '',
   panelMode: 'host_tree',
-  hostName: 'AgentHub',
+  hostName: '让我看看',
   conversations: [],
   ready: false,
   polling: false,
@@ -212,8 +212,3 @@ const norm = (p: string): string => p.replace(/[\\/]+$/, '').toLowerCase();
 
 export const siblingsRunning = (task: TaskView): TaskView[] =>
   S.tasks.filter((t) => t.task_id !== task.task_id && !t.archived && ACTIVE.includes(t.state) && norm(t.cwd) === norm(task.cwd));
-
-export function groupRank(t: TaskView): number {
-  const g = groupOf(t);
-  return g === '需关注' ? 0 : g === '干活中' ? 1 : g === '待命' ? 2 : 3;
-}

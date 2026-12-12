@@ -11,7 +11,7 @@ import { REPO_ROOT, getFreePort } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
 
 async function boot(t: TestContext, config: Record<string, unknown>, desktop: (calls: unknown[][], dataDir: string) => DesktopIntegration) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-test-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmss-test-'));
   const port = await getFreePort();
   fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ ...DEFAULT_CONFIG, ...config, port }));
   const calls: unknown[][] = [];
@@ -30,7 +30,7 @@ const recorder = (calls: unknown[][]): DesktopIntegration => ({
   setLaunchAtLogin: async (on) => void calls.push(['login', on]),
 });
 
-test('Daemon 静默启动：runtime.json 写好后只拉托盘（给 PID 与端口），不弹浏览器、不碰开机自启', { skip: Boolean(process.env.AGENTHUB_PORT) }, async (t) => {
+test('Daemon 静默启动：runtime.json 写好后只拉托盘（给 PID 与端口），不弹浏览器、不碰开机自启', { skip: Boolean(process.env.LMSS_PORT) }, async (t) => {
   let runtimeReady = false;
   const { port, calls } = await boot(t, { autoOpenUiOnSpawn: true, launchAtLogin: true }, (c, dataDir) => ({
     ...recorder(c),
@@ -43,7 +43,7 @@ test('Daemon 静默启动：runtime.json 写好后只拉托盘（给 PID 与端�
   assert.deepEqual(calls, [['tray', { parentPid: process.pid, port }]]);
 });
 
-test('网页保存开机自启：经注入的实现写 / 删；本来就关时不碰注册表', { skip: Boolean(process.env.AGENTHUB_PORT) }, async (t) => {
+test('网页保存开机自启：经注入的实现写 / 删；本来就关时不碰注册表', { skip: Boolean(process.env.LMSS_PORT) }, async (t) => {
   const { port, calls } = await boot(t, {}, recorder);
   const patch = async (body: Record<string, unknown>) => {
     const r = await fetch(`http://127.0.0.1:${port}/api/config`, {
@@ -77,7 +77,7 @@ test('开机自启写失败或运行方式不支持：报错，开关退回原�
   }
 });
 
-test('Daemon 启动：托盘出错只记日志，Daemon 照常起来', { skip: Boolean(process.env.AGENTHUB_PORT) }, async (t) => {
+test('Daemon 启动：托盘出错只记日志，Daemon 照常起来', { skip: Boolean(process.env.LMSS_PORT) }, async (t) => {
   const { dataDir } = await boot(t, {}, (c) => ({
     ...recorder(c),
     launchTray: () => {

@@ -1,6 +1,6 @@
 // 总渲染入口：按当前状态分发给各分区；各分区按内容签名决定是否真的重画。
 
-import { el, icon } from '../common.js';
+import { appIcon, el, icon } from '../common.js';
 import { S } from './state.js';
 import { alertsEl, composerEl, emptyEl, headerEl, paint, timelineEl } from './dom.js';
 import { renderList } from './list.js';
@@ -12,7 +12,7 @@ function renderEmpty(): void {
   const key = JSON.stringify([S.daemonError, S.selected, S.ready]);
   paint(emptyEl, key, () => {
     const mark = el('div', 'empty-mark');
-    mark.append(icon(S.daemonError ? 'alert' : 'spark'));
+    mark.append(S.daemonError ? icon('alert') : appIcon());
     if (S.daemonError) return [mark, el('div', 'empty-title', '暂时连不上'), el('div', 'empty-sub', S.daemonError)];
     if (!S.ready || S.selected) return [el('div', 'shimmer', '读取中…')];
     return [mark, el('div', 'empty-title', '还没有子代理'), el('div', 'empty-sub', '让主控派一个任务，它会出现在这里。')];

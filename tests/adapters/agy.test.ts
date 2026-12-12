@@ -143,11 +143,11 @@ test('权限请求兜底：选第一个“允许”选项，没有就取消', ()
   assert.deepEqual(answerPermissionRequest(null), { outcome: { outcome: 'cancelled' } });
 });
 
-test('buildAttachSpec：antigravity-cli.exe --resume <id> --dangerously-skip-permissions，注入 AGENTHUB_CHILD=1；单登录态', { skip: process.platform !== 'win32' }, () => {
+test('buildAttachSpec：antigravity-cli.exe --resume <id> --dangerously-skip-permissions，注入 LMSS_CHILD=1；单登录态', { skip: process.platform !== 'win32' }, () => {
   const a = new AgyAdapter();
   const spec = a.buildAttachSpec({ taskId: '5', cwd: 'd:\\w', sessionId: 'sess-9' });
   assert.match(spec.exe, /antigravity-cli\.exe$/i);
   assert.deepEqual(spec.args, ['--resume', 'sess-9', '--dangerously-skip-permissions']);
-  assert.deepEqual(spec.envExtra, { AGENTHUB_CHILD: '1' });
+  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
   assert.equal(a.supportsMultiProfile, false);
 });

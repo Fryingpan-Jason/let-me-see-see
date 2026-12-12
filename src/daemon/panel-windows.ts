@@ -60,7 +60,7 @@ export function createPanelWindows(
 
     openPanelWindow(task, host) {
       const key = hostKey(host);
-      // 不分宿主的总面板（托盘 / agenthub ui 打开的）也算：开着就让它选中，不再开新窗
+      // 不分宿主的总面板（托盘 / lmss ui 打开的）也算：开着就让它选中，不再开新窗
       const keys = key ? [key, ''] : [''];
       if (task) for (const k of keys) pendingSelect.set(k, task);
       const now = Date.now();

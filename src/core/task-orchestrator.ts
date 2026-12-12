@@ -255,7 +255,7 @@ export class TaskOrchestrator {
     return { taskId: task.id, state: task.state };
   }
 
-  /** 随时允许认领（AgentHub 不猜原对话是否关闭）；认领成功后向【原】归属方写入 claimed 事件。 */
+  /** 随时允许认领（不猜原对话是否关闭）；认领成功后向【原】归属方写入 claimed 事件。 */
   async claim(rawTaskId: string, ownerToken?: string, ownerLabel?: string, masterHost?: string): Promise<{ taskId: string; ownerToken: string; state: TaskState }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);

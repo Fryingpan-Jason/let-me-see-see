@@ -49,7 +49,7 @@ test('sidecar 转发面板页：只看 antigravity 任务，去掉禁止嵌入�
   assert.doesNotMatch(csp, /frame-ancestors/);
   assert.match(csp, /script-src 'sha256-/);
   assert.match(csp, /connect-src 'self'/);
-  const boot = JSON.parse(/id="agenthub-boot">([\s\S]*?)<\/script>/.exec(page.text)![1]!);
+  const boot = JSON.parse(/id="lmss-boot">([\s\S]*?)<\/script>/.exec(page.text)![1]!);
   assert.equal(boot.host_filter, 'antigravity');
   assert.deepEqual(boot.tasks.map((x: { task_id: string }) => x.task_id), [agy.body.task_id]);
   assert.ok(!page.text.includes(s.token), '页面里绝不出现主令牌');
@@ -81,11 +81,11 @@ test('Daemon 未运行：页面给自动刷新的等待页，按钮返回 503', 
   const sc = await startSidecar(t, async () => null);
   const page = await sc.req('GET', '/');
   assert.equal(page.status, 200);
-  assert.match(page.text, /agenthub start/);
+  assert.match(page.text, /lmss start/);
   assert.match(page.text, /http-equiv="refresh"/);
   const r = await sc.req('POST', '/api/panel/call', { body: { name: 'app_snapshot' }, headers: { 'X-Sidecar-Token': 'tok-123' } });
   assert.equal(r.status, 503);
-  assert.match(r.body.error, /agenthub start/);
+  assert.match(r.body.error, /lmss start/);
 });
 
 test('isLoopbackHost：回环主机名任意端口放行（Antigravity 代理），外站域名一律拒绝', () => {

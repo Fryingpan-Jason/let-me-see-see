@@ -1,11 +1,11 @@
 // S6 测试公共装置：进程内起一个真实 HTTP + WS 服务（假适配器、注入的终端拉起函数，绝不真弹窗），
-// 并把 runtime.json 写进临时数据目录，让真实 CLI / MCP 子进程能经 AGENTHUB_DATA_DIR 找到它。
+// 并把 runtime.json 写进临时数据目录，让真实 CLI / MCP 子进程能经 LMSS_DATA_DIR 找到它。
 
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { createHttpServer, type AgentHubHttpServer } from '../src/daemon/http-server.js';
+import { createHttpServer, type LmssHttpServer } from '../src/daemon/http-server.js';
 import { LocalAuthGuard } from '../src/infra/security.js';
 import { writeRuntimeInfo } from '../src/infra/runtime-file.js';
 import { TaskManager } from '../src/core/task-manager.js';
@@ -41,7 +41,7 @@ export interface TestServer {
   tm: TaskManager;
   registry: RegistryStore;
   events: EventStore;
-  server: AgentHubHttpServer;
+  server: LmssHttpServer;
   launched: string[];
   req(method: string, p: string, o?: ReqOpts): Promise<Res>;
   /** 经 HTTP spawn 一个任务并让它就绪（working）。 */
@@ -67,6 +67,7 @@ export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: 
     getAdapter: () => adapter,
     conflictTracker: new ConflictTracker(async () => []),
     launchAttachTerminal: (id) => void launched.push(id),
+    modelsCachePath: path.join(dataDir, 'models-cache.json'),
   });
   const port = await getFreePort();
   const guard = new LocalAuthGuard(port);

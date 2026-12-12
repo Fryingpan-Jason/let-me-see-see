@@ -5,6 +5,7 @@ import {
   buildCleanChildEnv,
   createLineSplitter,
   escapeWinMsvcArg,
+  isChildProcess,
   safeParseJsonLine,
   truncateText,
 } from '../../src/shared/protocol-utils.js';
@@ -40,19 +41,26 @@ test('truncateText：不超限原样、超限截断、不劈代理对', () => {
   assert.deepEqual(truncateText('abc', -1), { text: '', truncated: true });
 });
 
-test('buildCleanChildEnv：不改入参、删 Key（不分大小写）、强制 AGENTHUB_CHILD=1', () => {
+test('isChildProcess：优先认 LMSS_CHILD=1，过渡期兼容旧 AGENTHUB_CHILD=1', () => {
+  assert.equal(isChildProcess({}), false);
+  assert.equal(isChildProcess({ LMSS_CHILD: '1' }), true);
+  assert.equal(isChildProcess({ AGENTHUB_CHILD: '1' }), true);
+  assert.equal(isChildProcess({ LMSS_CHILD: '0' }), false);
+});
+
+test('buildCleanChildEnv：不改入参、删 Key（不分大小写）、强制 LMSS_CHILD=1', () => {
   const base: NodeJS.ProcessEnv = {
     Path: 'C:\\bin',
     ANTHROPIC_API_KEY: 'sk-1',
     openai_api_key: 'sk-2',
     CLAUDE_CODE_OAUTH_TOKEN: 'oauth-x',
-    agenthub_child: '0',
+    lmss_child: '0',
     KEEP: 'yes',
   };
   const snapshot = { ...base };
-  const env = buildCleanChildEnv(base, { EXTRA: 'e', AGENTHUB_CHILD: '0', path: 'D:\\bin' });
+  const env = buildCleanChildEnv(base, { EXTRA: 'e', LMSS_CHILD: '0', path: 'D:\\bin' });
   assert.deepEqual(base, snapshot, '入参不得被修改');
-  assert.equal(env.AGENTHUB_CHILD, '1');
+  assert.equal(env.LMSS_CHILD, '1');
   assert.equal(env.KEEP, 'yes');
   assert.equal(env.EXTRA, 'e');
   assert.equal(env.path, 'D:\\bin');
@@ -61,12 +69,12 @@ test('buildCleanChildEnv：不改入参、删 Key（不分大小写）、强制 
   assert.ok(!lowerKeys.includes('anthropic_api_key'));
   assert.ok(!lowerKeys.includes('openai_api_key'));
   assert.ok(!lowerKeys.includes('claude_code_oauth_token'));
-  assert.equal(lowerKeys.filter((k) => k === 'agenthub_child').length, 1);
+  assert.equal(lowerKeys.filter((k) => k === 'lmss_child').length, 1);
 });
 
 test('buildCleanChildEnv：不修改 process.env', () => {
   const before = JSON.stringify(process.env);
-  buildCleanChildEnv(process.env, { X_AGENTHUB_TEST: '1' });
+  buildCleanChildEnv(process.env, { X_LMSS_TEST: '1' });
   assert.equal(JSON.stringify(process.env), before);
 });
 

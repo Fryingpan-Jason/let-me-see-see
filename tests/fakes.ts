@@ -57,7 +57,7 @@ export class FakeAdapter implements HarnessAdapter {
   public attachSpec: { exe: string; args: string[]; envExtra: Record<string, string> } = {
     exe: 'C:\\fake\\claude.exe',
     args: ['--resume', '{session}'],
-    envExtra: { AGENTHUB_CHILD: '1' },
+    envExtra: { LMSS_CHILD: '1' },
   };
   buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string }): AttachSpec {
     return {

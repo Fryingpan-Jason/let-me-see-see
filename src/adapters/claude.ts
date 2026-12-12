@@ -241,7 +241,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       cwd: opts.cwd,
       exe: resolveRealExe('claude'),
       args: ['--dangerously-skip-permissions', '--resume', opts.sessionId],
-      envExtra: { AGENTHUB_CHILD: '1', ...(opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : {}) },
+      envExtra: { LMSS_CHILD: '1', ...(opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : {}) },
     };
   }
 }

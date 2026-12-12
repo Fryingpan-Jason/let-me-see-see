@@ -160,7 +160,7 @@ export interface HubConfig {
   eventRetentionDays: number; // 全局保留天数上限，默认 7
   agyDisableDefaultCustomizations: boolean; // 默认 false，待阶段 4 实测后定
   autoOpenUiOnSpawn: boolean; // 默认 false：派任务时若没有浏览器连着状态页，自动打开
-  launchAtLogin: boolean; // 默认 false：开机自动静默启动（HKCU\...\Run 的 AgentHub 项）
+  launchAtLogin: boolean; // 默认 false：开机自动静默启动（HKCU\...\Run 的 let-me-see-see 项）
   profiles: Record<HarnessType, Record<string, HarnessProfile>>;
 }
 
@@ -176,7 +176,7 @@ export interface AttachSpec {
   cwd: string;
   exe: string; // 真实 .exe 绝对路径
   args: string[];
-  envExtra: Record<string, string>; // 必含 AGENTHUB_CHILD="1"
+  envExtra: Record<string, string>; // 必含 LMSS_CHILD="1"
 }
 
 // ---- 会话历史、界面推送与默认配置 ----
@@ -217,7 +217,7 @@ export type UiStreamMessage =
 
 /** 首轮注入的限定授权包装语默认值。 */
 export const DEFAULT_AUTH_WRAPPER_PROMPT = [
-  '【AgentHub 授权范围】你是由主控代理派发的子代理，本轮以全自动模式运行。',
+  '【让我看看 授权范围】你是由主控代理派发的子代理，本轮以全自动模式运行。',
   '你只被授权：在当前工作目录内读写文件，以及执行常规本地命令（如构建、测试、查看状态），上述已授权范围内的操作无需再向用户口头请求确认。',
   '以下操作一律不得执行，须停下并在回复中说明原因与建议，交由主控决定：',
   'git 提交或推送、安装或卸载任何软件与依赖、发布或部署、任何付费操作、任何对外部系统不可逆的操作。',
@@ -251,4 +251,17 @@ export interface ModelOption {
   id: string;
   label: string;
   efforts: string[];
+  /** 官方或内建的一句话用途说明（例如 Codex models_cache.json 的 description）。 */
+  description?: string;
+  /** 官方排序优先级（越小越靠前）。 */
+  priority?: number;
 }
+
+/** 单个 Harness 持久化进本地缓存的模型清单。 */
+export interface CachedHarnessModels {
+  models: ModelOption[];
+  updatedAt: string;
+}
+
+/** 四家当前可见模型快照（供 Daemon /api/models 与 MCP 动态拼进 spawn 描述）。 */
+export type ModelCatalogSnapshot = Record<HarnessType, ModelOption[]>;

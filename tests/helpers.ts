@@ -20,11 +20,11 @@ export async function getFreePort(): Promise<number> {
 }
 
 /**
- * 给 AGENTHUB_DATA_DIR 用的临时数据目录：resolveDataDir 禁止指向任何 .local 目录（防自举泄露主令牌），
+ * 给 LMSS_DATA_DIR 用的临时数据目录：resolveDataDir 禁止指向任何 .local 目录（防自举泄露主令牌），
  * 所以这类测试只能放系统临时目录，用完即删。
  */
 export async function makeDataDir(t: TestContext): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agenthub-test-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lmss-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   return dir;
 }

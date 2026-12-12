@@ -1,4 +1,4 @@
-# AgentHub 架构
+# 让我看看（let-me-see-see）架构
 
 给改这个仓库的代理看。细节以代码为准，这里只写看单个文件看不出来的东西。取舍见 [decisions.md](./decisions.md)。
 
@@ -23,7 +23,7 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 `core/` 内部：`task-manager`（唯一对外门面）→ `task-orchestrator` / `task-panel` → `task-process` → `task-handoff` → `task-native` / `task-turns` → `task-context` → `task-input`。
 
-前端在 `mcp-app/`：`scripts/build-mcp-app.mjs` 把编译结果按固定顺序拼成两个自包含 HTML（聊天卡片 `card.html` < 20 KB，面板 `panel.html` < 96 KB）。拼接后共用一个脚本作用域，所以顶层名字不能重复，可变状态只放在 `panel/state.ts` 的对象 `S` 里。节点只用 `createElement` + `textContent`，禁用 `innerHTML` / `eval` / 外链。
+前端在 `mcp-app/`：`scripts/build-mcp-app.mjs` 把编译结果按固定顺序拼成两个自包含 HTML（聊天卡片 `card.html`、面板 `panel.html`；品牌图标取自 `assets/brand-icons/`，应用 V2 图标取自 `assets/icon-64.png` 与 `assets/icon.ico`，一并内联/拷贝）。拼接后共用一个脚本作用域，所以顶层名字不能重复，可变状态只放在 `panel/state.ts` 的对象 `S` 里。节点只用 `createElement` + `textContent`，禁用 `innerHTML` / `eval` / 外链。
 
 ## 硬规则
 
@@ -61,12 +61,13 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 ## 数据
 
-默认 `%LOCALAPPDATA%\AgentHub\`，`AGENTHUB_DATA_DIR` 可覆写。
+默认 `%LOCALAPPDATA%\let-me-see-see\`，`LMSS_DATA_DIR` 可覆写。
 
 - `config.json`：用户配置。
 - `registry.json`：任务卡片。
 - `events.jsonl` + `events-meta.json`：全局递增 `seq` 的事件日志。先落盘再唤醒等待者；裁剪时先写 meta 再重写 jsonl；读取不删除，游标过旧返回 `cursor_expired`。
 - `runtime.json`：运行中 Daemon 的 pid、端口、主令牌。
+- `models-cache.json`：四家可用模型本地缓存（Daemon 后台异步刷新 `agy models`、同步 Codex `models_cache.json` 与 DSH ACP `configOptions`；供 `GET /api/models`、面板换模型与 MCP 动态拼接 `spawn` 描述毫秒级读取，零冷启动阻塞）。
 
 写盘统一走 `infra/atomic-fs.ts`（串行队列 + 临时文件改名）。队列回调里不能再调同一队列的公开写函数，否则自锁。
 
@@ -83,7 +84,7 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 - 只监听 `127.0.0.1`，所有请求校验 `Host`。
 - 程序通道用 Bearer 主令牌；浏览器通道免登录，但非 GET 和 WebSocket 要求同源 `Origin`。每条路由的类别在 `daemon/api-routes.ts`。
 - 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
-- 子代理另带 `AGENTHUB_CHILD=1`：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
+- 子代理另带 `LMSS_CHILD=1`（过渡期同时兼容检测旧 `AGENTHUB_CHILD=1`）：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
 - 对外视图不含 `owner_token`。
 - 面板页只允许 `dsh-app://app` 嵌入。
 
@@ -95,7 +96,7 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 | --- | --- | --- | --- | --- |
 | 协议 | `stream-json` | `app-server --stdio`（无 `jsonrpc` 字段） | `acp --stdio` | 桌面端自带 CLI 的 `--profile acp` |
 | 读历史 | 官方 Agent SDK | `thread/read` | `session/load` | 解析会话日志 |
-| 不让子代理调 AgentHub | `--strict-mcp-config` + 空配置 | 配置里有 `agenthub` 才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 | `mcpServers: []` |
+| 不让子代理调 `lmss` | `--strict-mcp-config` + 空配置 | 配置里有 `lmss`（或旧 `agenthub`）才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 | `mcpServers: []` |
 | 原生终端接手 | 有 | 有 | 有 | 无，只能面板接手 |
 
 踩过的坑：
@@ -115,4 +116,4 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 ## MCP
 
-标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`。`wait` 单次不超过 50 秒，避开各宿主的工具超时。Daemon 没开时工具只返回提示，绝不自动拉起。
+标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`；`spawn` 描述在启动与派发后毫秒级读取 Daemon `GET /api/models`（或本地 `models-cache.json`）动态渲染各家当前主力模型。`wait` 单次不超过 50 秒，避开各宿主的工具超时。Daemon 没开时工具只返回提示，绝不自动拉起。

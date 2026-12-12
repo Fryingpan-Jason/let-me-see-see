@@ -1,33 +1,42 @@
-// Layer 0：各家官方模型的可选项、显示名与归一化（纯函数，无 I/O）。
+// Layer 0：各家官方模型的可选项、显示名、归一化与动态目录渲染（纯函数，无 I/O）。
 // 允许导入：./types.js。
 
-import type { HarnessType, ModelOption } from './types.js';
+import type { HarnessType, ModelCatalogSnapshot, ModelOption } from './types.js';
 
 const WIDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CODEX_FULL = [...WIDE, 'ultra'];
 const THREE = ['low', 'medium', 'high'];
 const FOUR = [...THREE, 'xhigh'];
 const DSH_EFFORTS = ['off', 'low', 'high', 'max'];
+const STANDARD_LADDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
-const option = (id: string, label: string, efforts: string[]): ModelOption => ({ id, label, efforts });
+const option = (id: string, label: string, efforts: string[], extra?: { description?: string; priority?: number }): ModelOption => ({
+  id,
+  label,
+  efforts,
+  ...(extra?.description ? { description: extra.description } : {}),
+  ...(extra?.priority !== undefined ? { priority: extra.priority } : {}),
+});
 
-/** 内建清单。codex 这一份只在读不到官方 models_cache.json 时兜底。 */
+/** 内建兜底清单：各家读不到实时清单或缓存时才退回这里。 */
 export const BUILTIN_MODELS: Readonly<Record<HarnessType, readonly ModelOption[]>> = {
   claude: [option('haiku', 'Haiku 5.5', WIDE), option('sonnet', 'Sonnet 5.5', WIDE), option('opus', 'Opus 5.5', WIDE)],
-  codex: [option('gpt-6-luna', 'GPT-6-Luna', WIDE), option('gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_FULL), option('gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_FULL)],
+  codex: [
+    option('gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_FULL, { description: 'Fast, go-to model for coding and everyday work.', priority: 1 }),
+    option('gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_FULL, { description: 'Complex coding and professional work.', priority: 2 }),
+    option('gpt-6-luna', 'GPT-6-Luna', WIDE, { description: 'Fast and affordable model for easier tasks.', priority: 8 }),
+  ],
   agy: [
     option('gemini-4-hydrogen', 'Gemini 4 Hydrogen', FOUR),
-    option('gemini-4-carbon', 'Gemini 4 Carbon', THREE),
     option('gemini-4-neon', 'Gemini 4 Neon', FOUR),
+    option('gemini-4-carbon', 'Gemini 4 Carbon', THREE),
     option('claude-sonnet-5-5', 'Sonnet 5.5', THREE),
     option('claude-opus-5-5', 'Opus 5.5', THREE),
   ],
-  // dsh：`provider/model`；没跑过会话（拿不到官方 configOptions）时兜底，账号在前
+  // dsh：`provider/model`；没跑过会话且没有本地缓存时兜底，主力仅 deepseek-flash（靠思考强度分档），账号在前
   dsh: [
     option('deepseek-account/deepseek-flash', 'DeepSeek-V4.1-Flash · 账号', DSH_EFFORTS),
-    option('deepseek-account/deepseek-v4-pro', 'DeepSeek-V4-Pro · 账号', DSH_EFFORTS),
     option('deepseek-official/deepseek-flash', 'DeepSeek-V4.1-Flash · API', DSH_EFFORTS),
-    option('deepseek-official/deepseek-v4-pro', 'DeepSeek-V4-Pro · API', DSH_EFFORTS),
   ],
 };
 
@@ -46,10 +55,16 @@ export function normalizeDshEffort(effort: string): string {
 }
 
 const CLAUDE_ID = /^claude-(haiku|sonnet|opus)-(\d+)-(\d+)(?:-\d+)?$/i;
-const GEMINI_ID = /^gemini-(\d+(?:\.\d+)?)-(hydrogen|carbon|neon)$/i;
+const GEMINI_ID = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)$/i;
 const AGY_SUFFIXED = /^(.+)-(low|medium|high|xhigh)$/i;
+const CODEX_FAMILY_ID = /^gpt-\d+(?:\.\d+)?-([a-z0-9-]+)$/i;
 
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+
+/** agy 的编排专用模型（gemini-pro-orchestrator*）：派子代理时不展示给主控或面板。 */
+export function isAgyOrchestratorModel(id: string): boolean {
+  return /orchestrator/i.test(id);
+}
 
 /** agy 的 `<模型>-<档位>` 拆开；认不出的模型整串原样返回。 */
 export function splitAgyModel(raw: string): { base: string; effort?: string } {
@@ -88,4 +103,119 @@ export function matchModelOption(harness: HarnessType, models: readonly ModelOpt
     return models.find((m) => m.id.split('/').pop() === bare);
   }
   return undefined;
+}
+
+// ───────────────────────────── 动态模型目录压缩（给 MCP spawn 描述） ─────────────────────────────
+
+/** Codex 缓存里常并存多代旧款：按优先级排好后每个家族只留最新主力，避免把 Legacy 全塞进主控上下文。 */
+export function selectCodexCatalogModels(models: readonly ModelOption[]): ModelOption[] {
+  const ordered = models
+    .map((m, idx) => ({ m, idx }))
+    .sort((a, b) => (a.m.priority ?? Number.MAX_SAFE_INTEGER) - (b.m.priority ?? Number.MAX_SAFE_INTEGER) || a.idx - b.idx)
+    .map((x) => x.m);
+  const seen = new Set<string>();
+  const out: ModelOption[] = [];
+  for (const m of ordered) {
+    const family = CODEX_FAMILY_ID.exec(m.id)?.[1]?.toLowerCase() ?? m.id.toLowerCase();
+    if (seen.has(family)) continue;
+    seen.add(family);
+    out.push(m);
+  }
+  return out;
+}
+
+/** 连续标准档位（≥4 档）简写为 `low..ultra`，非连续（如 dsh 无 medium）完整用 `|` 列出。 */
+export function summarizeEfforts(efforts: readonly string[]): string {
+  if (efforts.length >= 4) {
+    const start = STANDARD_LADDER.indexOf(efforts[0]!);
+    if (start >= 0 && start + efforts.length <= STANDARD_LADDER.length) {
+      let contiguous = true;
+      for (let i = 0; i < efforts.length; i++) {
+        if (efforts[i] !== STANDARD_LADDER[start + i]) {
+          contiguous = false;
+          break;
+        }
+      }
+      if (contiguous) return `${efforts[0]}..${efforts[efforts.length - 1]}`;
+    }
+  }
+  return efforts.join('|');
+}
+
+function claudeRoleTag(id: string): string | null {
+  switch (id.toLowerCase()) {
+    case 'haiku':
+      return 'light';
+    case 'sonnet':
+      return 'standard';
+    case 'opus':
+      return 'complex';
+    default:
+      return null;
+  }
+}
+
+function agyRoleTag(id: string): string | null {
+  const m = GEMINI_ID.exec(id);
+  if (!m) return null;
+  switch (m[2]!.toLowerCase()) {
+    case 'hydrogen':
+      return 'fast/value';
+    case 'neon':
+      return 'mid-frontier';
+    case 'carbon':
+      return 'flagship';
+    default:
+      return null;
+  }
+}
+
+function cleanDesc(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/\.+$/, '');
+}
+
+/** 把四家当前可用模型压缩渲染成 4 行紧凑清单，直接拼进 MCP `spawn` 描述。 */
+export function formatModelCatalogLines(catalog?: Partial<ModelCatalogSnapshot>): string {
+  const pick = (h: HarnessType): readonly ModelOption[] => (catalog?.[h] && catalog[h]!.length > 0 ? catalog[h]! : BUILTIN_MODELS[h]);
+
+  // 1. claude（官方浮动别名）
+  const claudeList = pick('claude');
+  const claudeEfforts = summarizeEfforts(claudeList[0]?.efforts ?? WIDE);
+  const claudeItems = claudeList.map((m) => {
+    const tag = claudeRoleTag(m.id);
+    return tag ? `${m.id} (${tag})` : m.id;
+  });
+
+  // 2. codex（按家族保留最新主力 + 官方简述）
+  const codexItems = selectCodexCatalogModels(pick('codex')).map((m) => {
+    const eff = m.efforts.length > 0 ? ` [${summarizeEfforts(m.efforts)}]` : '';
+    const desc = cleanDesc(m.description);
+    return desc ? `${m.id}${eff} — ${desc}` : `${m.id}${eff}`;
+  });
+
+  // 3. agy（后缀即档位，过滤 orchestrator）
+  const agyItems = pick('agy')
+    .filter((m) => !isAgyOrchestratorModel(m.id))
+    .map((m) => {
+      const eff = m.efforts.length > 0 ? `-{${m.efforts.join('|')}}` : '';
+      const tag = agyRoleTag(m.id);
+      return tag ? `${m.id}${eff} (${tag})` : `${m.id}${eff}`;
+    });
+
+  // 4. dsh（去重 provider 前缀，裸模型名由适配器按桌面端/账号优先补全）
+  const dshList = pick('dsh');
+  const dshEfforts = (dshList[0]?.efforts ?? DSH_EFFORTS).join('|');
+  const dshBare: string[] = [];
+  for (const m of dshList) {
+    const bare = m.id.includes('/') ? m.id.slice(m.id.indexOf('/') + 1) : m.id;
+    if (bare && !dshBare.includes(bare)) dshBare.push(bare);
+  }
+
+  return [
+    'Available models now:',
+    `- claude (efforts: ${claudeEfforts}): ${claudeItems.join(' | ')}`,
+    `- codex: ${codexItems.join(' | ')}`,
+    `- agy (suffix sets effort; omit \`effort\`): ${agyItems.join(' | ')}`,
+    `- dsh (efforts: ${dshEfforts}; no \`medium\`—becomes \`high\`): ${dshBare.join(' | ')}`,
+  ].join('\n');
 }

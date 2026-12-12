@@ -1,11 +1,11 @@
 ---
-name: agenthub-routing
-description: 用 AgentHub 的 MCP 工具（spawn / wait / reply / status / cancel / transcript / claim）把任务委派给另一家官方 Harness（Claude Code、Codex、Antigravity）当子代理时使用。讲清何时委派、并行改代码时的 worktree 纪律、用户接手时怎么等、以及 Daemon 没开时怎么办。
+name: lmss-routing
+description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（spawn / wait / reply / status / cancel / transcript / claim）把任务委派给另一家官方 Harness（Claude Code、Codex、Antigravity、DeepSeek Harness）当子代理时使用。讲清何时委派、并行改代码时的 worktree 纪律、用户接手时怎么等、以及 Daemon 没开时怎么办。
 ---
 
-# AgentHub 路由要点
+# 让我看看（lmss）路由要点
 
-AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
+「让我看看」（`let-me-see-see`，MCP 服务名 `lmss`）让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
 
 如果工具列表里有 `open_panel`（宿主支持界面时才有），首次 `spawn` 后调一次 `open_panel({ conversation_id, task_id })`（优先传宿主原生 `conversation_id`，没有时传 `owner_token`），让侧边面板绑定到本对话并自动选中该子代理。没有这个工具就不用管。
 
@@ -21,7 +21,7 @@ AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过
 
 ## 2. 并行改代码：worktree 由你决定，失败就停
 
-- AgentHub **不托管 git worktree**。两个子代理会改同一仓库时，由你决定是否先 `git worktree add` 给每个子代理一个独立目录，再把那个目录作为 `cwd` 传给 `spawn`。
+- 「让我看看」**不托管 git worktree**。两个子代理会改同一仓库时，由你决定是否先 `git worktree add` 给每个子代理一个独立目录，再把那个目录作为 `cwd` 传给 `spawn`。
 - **`git worktree add` 一旦失败（报错、锁冲突、目录已存在等），必须立刻停下，把原始报错告诉用户。绝不静默改用父目录或同一目录继续派发**——那会让两个子代理同时写同一批文件。
 - 即使不建 worktree，状态页和 `status` 也会对“同目录两家改了同一文件”标出**可能冲突**；看到 `conflict_files` 时先停下核对，再决定谁的改动保留。
 
@@ -29,27 +29,30 @@ AgentHub 让你（主控）把任务交给另一家官方 CLI 当子代理，过
 
 - 收到 `user_takeover` 或 `user_detached`，说明用户正在原生终端里亲自操作这个子代理。用户也可能在侧边面板里直接和它单聊（这类过程不会推给你）。两种情况下**都不要反复快速调用 `wait`**，也不要对该任务 `reply` / `cancel`（会被拒绝）。
 - 可以先推进别的独立工作，隔一会儿再调一次 `wait`（单次 `timeout_seconds` 仍不超过 50 秒）。
-- 用户在面板点「同步给主控」后，你会收到一条“AgentHub 同步”消息，里面已经写全了用户的话、子代理的回复和改动文件——**直接接着干，不用再调 `wait`**。如果你正挂在 `wait` 上，收到的是 `handback_completed`，以其中的 `handback_package` 为准。
+- 用户在面板点「同步给主控」后，你会收到一条“让我看看 同步”消息，里面已经写全了用户的话、子代理的回复和改动文件——**直接接着干，不用再调 `wait`**。如果你正挂在 `wait` 上，收到的是 `handback_completed`，以其中的 `handback_package` 为准。
 - 用户忘了同步也没关系：你对这个任务调 `reply` 时，响应里会带 `unsynced_human_chat`，先读完再往下推进。
 - 同步内容标了“记录可能不完整”或“叫停过”时，先核对工作区。
 - `wait` 返回 `cursor_expired` 时，调一次 `status` 拿到最新的 `latest_seq` 再继续。
 
 ## 4. Daemon 没开时
 
-- 任何工具返回 **“AgentHub 未运行……”**：**直接转告用户，请用户在自己的独立终端（PowerShell / Windows Terminal）里执行 `agenthub start`**，看到“已启动”后告诉你，你再重试刚才的工具调用。
+- 任何工具返回 **“「让我看看」未运行……”**：**直接转告用户，请用户在自己的独立终端（PowerShell / Windows Terminal）里执行 `lmss start`**，看到“已启动”后告诉你，你再重试刚才的工具调用。
 - **不要在主控受限的命令沙箱里强行拉起 Daemon**（例如 Antigravity 的 `run_command`、各家桌面 App 的内置命令框）：这类命令结束时会连带回收它拉起的进程，Daemon 会被秒杀，白白耽误时间。
-- AgentHub 绝不会被 MCP 调用暗中拉起；也不要在子代理里调用 AgentHub——子代理环境（`AGENTHUB_CHILD=1`）里这些工具和命令都会被拒绝。
+- 后台服务绝不会被 MCP 调用暗中拉起；也不要在子代理里调用 `lmss`——子代理环境（`LMSS_CHILD=1`）里这些工具和命令都会被拒绝。
 
-## 5. 模型速查（直接复制使用，禁止翻阅 CLI 帮助或配置文件）
+## 5. 按任务难度主动选模型与思考强度（禁止联网查模型或翻 CLI 配置）
 
-| harness | model | effort |
-| --- | --- | --- |
-| `codex` | `gpt-6-luna`（最省）、`gpt-6.2-sol`（均衡）、`gpt-6.2-astra`（旗舰） | `low` `medium` `high` `xhigh` `max` `ultra`（`gpt-6-luna` 没有 `ultra`） |
-| `claude` | `haiku`、`sonnet`、`opus` | `low` `medium` `high` `xhigh` `max` |
-| `agy` | `gemini-4-hydrogen-{low,medium,high,xhigh}`、`gemini-4-carbon-{low,medium,high}`、`gemini-4-neon-{low,medium,high,xhigh}`、`claude-sonnet-5-5-{low,medium,high}`、`claude-opus-5-5-{low,medium,high}` | 后缀已含档位 |
+- 实时可用的具体模型 ID 已经由 `lmss` 动态注入 `spawn` 工具描述的 **Available models now** 中，**直接复制其中的 ID，不要凭记忆写旧版本号，也不要上网查**。
+- 如果用户明确指定了模型或思考强度，按用户要求来；**否则每次 `spawn` 都必须按任务难度主动传 `model` 与 `effort`**（不要省略，否则各家 CLI 会落回桌面端高配默认）。
+- `fast` 默认 `false`，避开 Codex priority 档加价；只有用户明确要“快 / fast”时才传 `true`。
 
-- `model` / `effort` 只在用户明确要求时才传，否则省略走默认。
-- `fast` 默认 `false`，避开 Codex priority 档的加价；只有用户明确要“快 / fast”时才传 `true`。
+| 任务难度 | `claude`（浮动别名） | `codex`（取 `spawn` 最新主力） | `agy`（后缀即档位，省 `effort`） | `dsh`（`deepseek-flash`，无 `medium`） |
+| --- | --- | --- | --- | --- |
+| **Simple（轻量）**<br>冒烟测试、查文件、小改、小脚本 | `haiku` + `low`（小段编码可 `medium`） | 最省/Luna + `low` | `hydrogen-low`（小改可 `-medium`） | `off`（纯测试/零推理）或 `low`（轻量任务） |
+| **Standard（常规）**<br>日常编码、修 Bug、单测、审查 | `sonnet` + `medium`（多文件调试可 `high`） | 均衡/Sol + `medium`（偏难可 `high`） | `hydrogen-high`（性价比主力；偏重用 `neon-high`） | `high` |
+| **Complex（困难）**<br>架构设计、硬核排障、跨模块重构 | `opus` + `high` | 旗舰/最新 Astra + `high` | `neon-high` 或旗舰 `carbon-high` | `max` |
+
+- **升档纪律**：`claude` / `codex` / `agy` 的 `xhigh` / `max` / `ultra` 只留给极难卡点或用户明确要求（额度与耗时成本陡增；`agy` 的 `carbon` 最高到 `high`）。`dsh` 因 `deepseek-flash` 是轻量高速 MoE，复杂任务开 `max` 是常规操作，但简单测试务必降到 `off` / `low` 防止过度思考。
 
 ## 6. 等待的小纪律
 

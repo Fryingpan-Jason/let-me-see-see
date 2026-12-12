@@ -68,8 +68,10 @@ export interface HarnessAdapter {
   readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]>;
   /** 原生终端接手的启动参数；没有终端界面的 harness（dsh）不实现，只能在面板里接手。 */
   buildAttachSpec?(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec;
-  /** 官方当前可选的模型；没实现或返回空表时用内建清单。 */
+  /** 官方当前可选的模型（快速本地读取，不联网不起慢进程）；没实现或返回空表时走缓存 / 内建清单。 */
   listModels?(opts: { profileDir?: string }): Promise<ModelOption[]>;
+  /** 可能涉及联网或子进程的官方模型发现（如 `agy models`）；仅由 Daemon 后台刷新并写缓存，绝不阻塞前台。 */
+  fetchModels?(opts: { profileDir?: string }): Promise<ModelOption[]>;
   /** 原生归档 / 取消归档；CLI 没有这个能力就不实现。 */
   archiveSession?(opts: SessionRef & { archived: boolean }): Promise<NativeSessionResult>;
   /** 原生永久删除单个会话；CLI 没有这个能力就不实现（绝不手删官方内部文件）。 */

@@ -1,20 +1,20 @@
 {
-  "name": "agenthub-dsh",
+  "name": "lmss-dsh",
   "version": "0.1.0",
   "private": true,
-  "description": "DeepSeek Harness desktop plugin: AgentHub panel tab in the right sidebar plus the local AgentHub MCP delegation server.",
+  "description": "DeepSeek Harness desktop plugin: let-me-see-see (让我看看) panel tab in the right sidebar plus the local lmss MCP delegation server.",
   "type": "module",
-  "icon": "./icon.svg",
+  "icon": "./icon.png",
   "exports": {
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg",
+    "./icon": "./icon.png",
     "./package.json": "./package.json"
   },
   "files": [
     "dsh/",
     "docs/",
     "locale/",
-    "icon.svg"
+    "icon.png"
   ],
   "dsh": {
     "manifestVersion": 1,

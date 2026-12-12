@@ -5,7 +5,12 @@ import path from 'node:path';
 import { makeDataDir, REPO_ROOT } from '../helpers.js';
 import { DSH_PLUGIN_PACKAGE, dshDesktopProfileDir, dshPnpmStoreDir, installDshPlugin, renderDshPlugin, uninstallDshPlugin, type PnpmRunner } from '../../src/cli/install-dsh.js';
 
-const VALUES = { nodeExe: "C:\\Program Files\\node's\\node.exe", mcpServerJs: 'D:\\AgentHub\\dist\\mcp\\server.js', panelUrl: 'http://127.0.0.1:43901/?host=dsh' };
+const VALUES = {
+  nodeExe: "C:\\Program Files\\node's\\node.exe",
+  mcpServerJs: 'D:\\let-me-see-see\\dist\\mcp\\server.js',
+  panelUrl: 'http://127.0.0.1:43901/?host=dsh',
+  iconDataUri: 'data:image/png;base64,iVBORw0KGgo=',
+};
 
 const BASE_MANIFEST = { name: 'dsh-profile-desktop', private: true, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } } };
 
@@ -43,14 +48,18 @@ test('renderDshPlugin：仓库模板填上本机值（JSON 转义），非脚本
   await fs.mkdir(out, { recursive: true });
   await fs.writeFile(path.join(out, 'stale.txt'), 'old');
   const files = await renderDshPlugin(path.join(REPO_ROOT, 'dsh-plugin'), out, VALUES);
-  assert.ok(files.includes('package.json') && files.includes(path.join('dsh', 'index.mjs')) && files.includes(path.join('dsh', 'client.js')));
+  assert.ok(files.includes('package.json') && files.includes('icon.png') && files.includes(path.join('dsh', 'index.mjs')) && files.includes(path.join('dsh', 'client.js')));
   await assert.rejects(fs.access(path.join(out, 'stale.txt')));
   const index = await fs.readFile(path.join(out, 'dsh', 'index.mjs'), 'utf8');
   const client = await fs.readFile(path.join(out, 'dsh', 'client.js'), 'utf8');
   assert.ok(index.includes(JSON.stringify(VALUES.nodeExe)) && index.includes(JSON.stringify(VALUES.mcpServerJs)));
-  assert.ok(client.includes(JSON.stringify(VALUES.panelUrl)));
-  assert.doesNotMatch(index + client, /__AGENTHUB_/);
-  assert.equal((await readJson(path.join(out, 'package.json'))).name, DSH_PLUGIN_PACKAGE, '包名与安装器登记的一致');
+  assert.ok(client.includes(JSON.stringify(VALUES.panelUrl)) && client.includes(JSON.stringify(VALUES.iconDataUri)));
+  assert.doesNotMatch(index + client, /__LMSS_/);
+  const pkg = await readJson(path.join(out, 'package.json'));
+  assert.equal(pkg.name, DSH_PLUGIN_PACKAGE, '包名与安装器登记的一致');
+  assert.equal(pkg.icon, './icon.png');
+  const iconStat = await fs.stat(path.join(out, 'icon.png'));
+  assert.ok(iconStat.size > 0 && iconStat.size < 256 * 1024, 'DSH 插件 PNG 图标须小于 256 KiB 上限');
 });
 
 test('renderDshPlugin：模板里有不认识的占位符就报错', async (t) => {
@@ -58,16 +67,16 @@ test('renderDshPlugin：模板里有不认识的占位符就报错', async (t) =
   const tpl = path.join(root, 'tpl');
   await fs.mkdir(tpl);
   await fs.writeFile(path.join(tpl, 'package.json'), '{}');
-  await fs.writeFile(path.join(tpl, 'a.js'), 'const x = "__AGENTHUB_UNKNOWN__";');
-  await assert.rejects(renderDshPlugin(tpl, path.join(root, 'out'), VALUES), /__AGENTHUB_UNKNOWN__/);
+  await fs.writeFile(path.join(tpl, 'a.js'), 'const x = "__LMSS_UNKNOWN__";');
+  await assert.rejects(renderDshPlugin(tpl, path.join(root, 'out'), VALUES), /__LMSS_UNKNOWN__/);
 });
 
 test('installDshPlugin：pnpm add link: 正斜杠路径、store 放在 profile 里；登记 bundle 且重装不重复', async (t) => {
   const dir = await profile(t);
   const calls: string[][] = [];
-  await installDshPlugin({ profileDir: dir, pluginDir: 'C:\\Data\\AgentHub\\dsh-plugin', pnpm: fakePnpm(calls) });
-  await installDshPlugin({ profileDir: dir, pluginDir: 'C:\\Data\\AgentHub\\dsh-plugin', pnpm: fakePnpm(calls) });
-  assert.deepEqual(calls[0], ['add', 'link:C:/Data/AgentHub/dsh-plugin', `--store-dir=${path.join(dir, '.pnpm-store')}`]);
+  await installDshPlugin({ profileDir: dir, pluginDir: 'C:\\Data\\let-me-see-see\\dsh-plugin', pnpm: fakePnpm(calls) });
+  await installDshPlugin({ profileDir: dir, pluginDir: 'C:\\Data\\let-me-see-see\\dsh-plugin', pnpm: fakePnpm(calls) });
+  assert.deepEqual(calls[0], ['add', 'link:C:/Data/let-me-see-see/dsh-plugin', `--store-dir=${path.join(dir, '.pnpm-store')}`]);
   const m = await readJson(path.join(dir, 'package.json'));
   assert.deepEqual(m.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', DSH_PLUGIN_PACKAGE]);
   assert.equal(m.name, 'dsh-profile-desktop', '其余字段原样保留');
@@ -119,7 +128,7 @@ test('dshPnpmStoreDir：沿用已装依赖时的 store（去掉 v<主版本> 后
   assert.equal(await dshPnpmStoreDir(dir), 'E:\\store');
 });
 
-test('DSH 插件消息桥：只认 AgentHub 来源；填进可见对话的草稿、不发送；没有输入框或空文本回 false', async (t) => {
+test('DSH 插件消息桥：只认「让我看看」来源；填进可见对话的草稿、不发送；没有输入框或空文本回 false', async (t) => {
   const vm = await import('node:vm');
   const out = path.join(await makeDataDir(t), 'dsh-plugin');
   await renderDshPlugin(path.join(REPO_ROOT, 'dsh-plugin'), out, VALUES);
@@ -146,23 +155,26 @@ test('DSH 插件消息桥：只认 AgentHub 来源；填进可见对话的草稿
   vm.runInNewContext(source, { window, URL });
   const plugin = mod.factory((name: string) => (name === 'react' ? React : undefined));
   const slots: Record<string, any> = {};
+  let registeredTab: any;
   const ctx = {
     effect: (fn: () => unknown) => fn(),
-    sidebarRightTabs: { register: () => () => undefined },
+    sidebarRightTabs: { register: (def: unknown) => ((registeredTab = def), () => undefined) },
     slots: { inject: (_n: string, fn: () => unknown) => fn(), register: (opts: any, comp: unknown) => ((slots[opts.name] = { opts, comp }), () => undefined) },
   };
   plugin.apply(ctx);
-  assert.equal(slots['conversation.input.right'].opts.id, 'agenthub-sync');
+  assert.equal(registeredTab.title(), '让我看看');
+  assert.equal(registeredTab.guide[0].icon({ size: 26 }).props.src, VALUES.iconDataUri, '开始页卡片渲染 V2 PNG 图标');
+  assert.equal(slots['conversation.input.right'].opts.id, 'lmss-sync');
   const onMessage = listeners.get('message')!;
   const replies: any[] = [];
   const send = (data: unknown, origin = 'http://127.0.0.1:43901') => onMessage({ origin, source: { postMessage: (m: unknown, o: string) => replies.push(JSON.parse(JSON.stringify({ m, o }))) }, data });
 
-  send({ type: 'agenthub:hello' }, 'https://evil.example');
+  send({ type: 'lmss:hello' }, 'https://evil.example');
   assert.equal(replies.length, 0, '别的来源一律不理');
-  send({ type: 'agenthub:hello' });
-  assert.deepEqual(replies.pop(), { m: { type: 'agenthub:bridge-ready' }, o: 'http://127.0.0.1:43901' });
+  send({ type: 'lmss:hello' });
+  assert.deepEqual(replies.pop(), { m: { type: 'lmss:bridge-ready' }, o: 'http://127.0.0.1:43901' });
 
-  send({ type: 'agenthub:fill-draft', id: 'a', text: 'hi' });
+  send({ type: 'lmss:fill-draft', id: 'a', text: 'hi' });
   assert.equal(replies.pop().m.ok, false, '还没有输入框');
 
   const calls: string[] = [];
@@ -177,13 +189,13 @@ test('DSH 插件消息桥：只认 AgentHub 来源；填进可见对话的草稿
   nextProbe = { getClientRects: () => [] };
   Receiver({ inputActions: actions('hidden') });
 
-  send({ type: 'agenthub:fill-draft', id: 'b', text: '同步内容' });
-  assert.deepEqual(replies.pop().m, { type: 'agenthub:fill-result', id: 'b', ok: true });
+  send({ type: 'lmss:fill-draft', id: 'b', text: '同步内容' });
+  assert.deepEqual(replies.pop().m, { type: 'lmss:fill-result', id: 'b', ok: true });
   assert.deepEqual(calls, ['visible:同步内容'], '填进屏幕上那个对话，且不发送');
-  send({ type: 'agenthub:fill-draft', id: 'c', text: '   ' });
+  send({ type: 'lmss:fill-draft', id: 'c', text: '   ' });
   assert.equal(replies.pop().m.ok, false, '空文本不填');
 
   for (const c of cleanups) c();
-  send({ type: 'agenthub:fill-draft', id: 'd', text: 'x' });
+  send({ type: 'lmss:fill-draft', id: 'd', text: 'x' });
   assert.equal(replies.pop().m.ok, false, '输入框都卸载后不再填');
 });

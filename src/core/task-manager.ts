@@ -18,7 +18,7 @@
 //   task-process 进程启动、适配器回调、重启恢复与停机；task-native 归档 / 删除 / 换模型 / 回收；
 //   task-turns 回合与时间线；task-context 运行态、锁、守卫定时器与卡片读写；task-input 错误类型与入参校验。
 
-import type { AttachSpec, HarnessType, TaskState, TranscriptMessage, UiStreamMessage } from '../shared/types.js';
+import type { AttachSpec, HarnessType, ModelCatalogSnapshot, TaskState, TranscriptMessage, UiStreamMessage } from '../shared/types.js';
 import type { ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
@@ -50,6 +50,8 @@ export interface TaskManagerDeps {
   /** 弹原生 CLI 接手终端；默认 win-process.launchAttachTerminal（测试注入假函数，绝不在屏幕上弹窗）。 */
   launchAttachTerminal?: (taskId: string) => void;
   conflictTracker?: ConflictTracker;
+  /** 本地模型清单缓存路径（models-cache.json）；测试不传时仅留内存。 */
+  modelsCachePath?: string;
 }
 
 export class TaskManager {
@@ -78,11 +80,12 @@ export class TaskManager {
       launchTerminal,
       now: deps.now ?? Date.now,
       log: deps.log ?? (() => undefined),
+      ...(deps.modelsCachePath ? { modelsCachePath: deps.modelsCachePath } : {}),
     });
     const turns = new TaskTurns(this.ctx);
     this.native = new TaskNativeOps(this.ctx);
     this.handoffs = new TaskHandoff(this.ctx, turns, this.native);
-    this.lifecycle = new TaskProcess(this.ctx, turns, this.handoffs);
+    this.lifecycle = new TaskProcess(this.ctx, turns, this.handoffs, (h) => void this.native.syncDiscoveredModels(h));
     this.panel = new TaskPanel(this.ctx, turns, this.native, this.lifecycle);
     this.orchestrator = new TaskOrchestrator(this.ctx, turns, this.native, this.lifecycle);
   }
@@ -148,6 +151,14 @@ export class TaskManager {
 
   public modelOptions(rawTaskId: string): Promise<ModelOptions> {
     return this.native.modelOptions(rawTaskId);
+  }
+
+  public modelCatalog(): Promise<ModelCatalogSnapshot> {
+    return this.native.modelCatalog();
+  }
+
+  public refreshModelCatalog(opts?: { force?: boolean; ttlMs?: number }): Promise<void> {
+    return this.native.refreshModelCatalog(opts);
   }
 
   public setModel(rawTaskId: string, input: { model?: string; effort?: string; fast?: boolean }): Promise<{ taskId: string; current: CurrentModel; recycled: boolean }> {

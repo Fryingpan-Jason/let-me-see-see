@@ -105,7 +105,7 @@ test('stdin / stdout / stderr 管道透传，stdin 关闭后目标收到 EOF；c
   const script = [
     "let s='';",
     "process.stdin.setEncoding('utf8').on('data',d=>s+=d).on('end',()=>{",
-    "process.stdout.write(JSON.stringify({s,cwd:process.cwd(),child:process.env.AGENTHUB_CHILD}));",
+    "process.stdout.write(JSON.stringify({s,cwd:process.cwd(),child:process.env.LMSS_CHILD}));",
     "process.stderr.write('err-ok');});",
   ].join('');
   const g = spawnInJob({ exe: NODE, args: ['-e', script], cwd, env: guardEnv(), jobGuardExe: JOB_GUARD });

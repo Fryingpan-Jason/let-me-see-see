@@ -3,7 +3,7 @@
 // 允许导入：node:child_process、node:fs、node:path、../shared/types.js。
 //
 // S4：resolveRealExe 及其辅助；S5：resolveInstallLayout、spawnDetachedDaemonViaGuard、openUrlInBrowser；
-// S6：launchAttachTerminal；launchTrayIcon（系统托盘 bin/agenthub-tray.exe）；setLaunchAtLogin（开机自启项）。
+// S6：launchAttachTerminal；launchTrayIcon（系统托盘 bin/lmss-tray.exe）；setLaunchAtLogin（开机自启项）。
 
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -127,7 +127,7 @@ export interface InstallLayout {
   jobGuardExe: string;
   trayExe: string;
   appRoot: string;
-  /** Antigravity 侧栏 sidecar 入口（agenthub install-agy 写进 sidecar.json）。 */
+  /** Antigravity 侧栏 sidecar 入口（lmss install-agy 写进 sidecar.json）。 */
   agySidecarJs: string;
 }
 
@@ -141,7 +141,7 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
     daemonEntryJs: path.join(distDir, 'daemon', 'main.js'),
     mcpEntryJs: path.join(distDir, 'mcp', 'server.js'),
     jobGuardExe: path.join(root, 'bin', 'job-guard.exe'),
-    trayExe: path.join(root, 'bin', 'agenthub-tray.exe'),
+    trayExe: path.join(root, 'bin', 'lmss-tray.exe'),
     appRoot: path.join(distDir, 'mcp-app'),
     agySidecarJs: path.join(distDir, 'sidecar', 'agy-sidecar.js'),
   };
@@ -227,7 +227,7 @@ export function resolveDefaultBrowserExe(regQuery: RegQuery = defaultRegQuery): 
 }
 
 /**
- * 打开 AgentHub 面板小窗：默认浏览器是 Chromium 系（Chrome / Edge / Brave…）就用它的 --app 应用窗口模式，
+ * 打开「让我看看」面板小窗：默认浏览器是 Chromium 系（Chrome / Edge / Brave…）就用它的 --app 应用窗口模式，
  * 否则（Firefox 等）退回 openUrlInBrowser 普通打开。只允许本机地址；参数直接交给浏览器进程，绝不经 cmd.exe。
  */
 export function openPanelWindow(
@@ -257,7 +257,7 @@ export interface TrayLaunchOptions {
 
 /**
  * 拉起系统托盘图标。命令行里只有 PID、端口与安装路径——主令牌绝不进命令行（同机可枚举），
- * 托盘的「退出」改为运行 `agenthub stop`，由 CLI 自己读 runtime.json。
+ * 托盘的「退出」改为运行 `lmss stop`，由 CLI 自己读 runtime.json。
  * 必须 detached：否则 libuv 会让它随 Daemon 一起被强杀，来不及删图标而留下幽灵图标；它自己监视父进程退出。
  * 返回 false 表示 exe 还没编译；启动过程中的错误经 onError 上报（绝不让它变成未捕获异常）。
  */
@@ -271,7 +271,7 @@ export function launchTrayIcon(opts: TrayLaunchOptions, onError: (err: Error) =>
 }
 
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-const RUN_VALUE = 'AgentHub';
+const RUN_VALUE = 'let-me-see-see';
 /** Windows 对 Run 项命令行的长度上限。 */
 const RUN_COMMAND_MAX = 260;
 
@@ -305,7 +305,7 @@ export async function setLaunchAtLogin(
   const missing = paths.find((p) => !isFile(p));
   if (missing) throw new Error(`找不到 ${missing}（先编译再打开开机自启）`);
   const command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
-  if (command.length > RUN_COMMAND_MAX) throw new Error(`启动命令超过 ${RUN_COMMAND_MAX} 字符，请把 AgentHub 放到更短的目录`);
+  if (command.length > RUN_COMMAND_MAX) throw new Error(`启动命令超过 ${RUN_COMMAND_MAX} 字符，请把 let-me-see-see 放到更短的目录`);
   if ((await runReg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', command, '/f'])) !== 0) {
     throw new Error('写入开机自启项失败');
   }
@@ -314,7 +314,7 @@ export async function setLaunchAtLogin(
 export type AttachLaunchMode = 'wt' | 'new-console';
 
 /**
- * 弹出原生 CLI 接手终端：命令行只放安装路径与纯数字 taskId（不传 cwd、绝不经 agenthub.cmd 或 cmd.exe /c start）；
+ * 弹出原生 CLI 接手终端：命令行只放安装路径与纯数字 taskId（不传 cwd、绝不经 lmss.cmd 或 cmd.exe /c start）；
  * cwd 由 attach 从 attach-spec 取得。绝不绑定 Daemon 的 Job Object。
  *
  * C5 实测（2026-12-06）：
@@ -438,7 +438,7 @@ export function buildDshSandboxCleanupScript(dir: string): string {
     'Add-Type -TypeDefinition @"',
     'using System;',
     'using System.Runtime.InteropServices;',
-    'public static class AgentHubDropLabel {',
+    'public static class LmssDropLabel {',
     '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfoW(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);',
     '  [DllImport("advapi32.dll", SetLastError = true)] static extern bool InitializeAcl(IntPtr acl, int len, int rev);',
     '  public static uint Run(string path) {',
@@ -450,7 +450,7 @@ export function buildDshSandboxCleanupScript(dir: string): string {
     '  }',
     '}',
     '"@',
-    '$rc = [AgentHubDropLabel]::Run($p)',
+    '$rc = [LmssDropLabel]::Run($p)',
     'if ($rc -ne 0) { throw "SetNamedSecurityInfo $rc" }',
     'foreach ($r in $sandbox) { [void]$acl.RemoveAccessRuleSpecific($r) }',
     // 64 = DeleteSubdirectoriesAndFiles；DSH 加的是 Everyone (CI)(DENY)(DC)，只认这一种，用户自己的拒绝项不动

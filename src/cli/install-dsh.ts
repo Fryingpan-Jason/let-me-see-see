@@ -8,18 +8,20 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** 插件包名（dsh-plugin/package.json 的 name）；profile 的 dependencies 与 dsh.profile.bundles 都按它登记。 */
-export const DSH_PLUGIN_PACKAGE = 'agenthub-dsh';
+export const DSH_PLUGIN_PACKAGE = 'lmss-dsh';
 
 /** 模板里的占位符：都写成 JS 字符串字面量 "…"，安装时整段换成 JSON.stringify(值)，转义一次到位。 */
 export interface DshPluginValues {
   nodeExe: string;
   mcpServerJs: string;
   panelUrl: string;
+  iconDataUri: string;
 }
 const PLACEHOLDERS: Record<string, keyof DshPluginValues> = {
-  __AGENTHUB_NODE_EXE__: 'nodeExe',
-  __AGENTHUB_MCP_SERVER_JS__: 'mcpServerJs',
-  __AGENTHUB_PANEL_URL__: 'panelUrl',
+  __LMSS_NODE_EXE__: 'nodeExe',
+  __LMSS_MCP_SERVER_JS__: 'mcpServerJs',
+  __LMSS_PANEL_URL__: 'panelUrl',
+  __LMSS_ICON_DATA_URI__: 'iconDataUri',
 };
 const TEMPLATED_EXT = new Set(['.js', '.mjs']);
 
@@ -56,7 +58,7 @@ export async function renderDshPlugin(templateDir: string, outDir: string, value
     }
     let text = await fs.readFile(path.join(templateDir, rel), 'utf8');
     for (const [token, key] of Object.entries(PLACEHOLDERS)) text = text.split(`"${token}"`).join(JSON.stringify(values[key]));
-    const left = /__AGENTHUB_[A-Z_]+__/.exec(text);
+    const left = /__LMSS_[A-Z_]+__/.exec(text);
     if (left) throw new Error(`插件模板 ${rel} 里有不认识的占位符 ${left[0]}`);
     await fs.writeFile(dest, text, 'utf8');
   }
@@ -82,7 +84,7 @@ async function readManifest(profileDir: string): Promise<ProfileManifest> {
 /** 与 DSH 写 profile package.json 的格式一致：两格缩进、结尾换行；先写临时文件再改名。 */
 async function writeManifest(profileDir: string, m: ProfileManifest): Promise<void> {
   const file = path.join(profileDir, 'package.json');
-  const tmp = `${file}.agenthub-${process.pid}.tmp`;
+  const tmp = `${file}.lmss-${process.pid}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(m, null, 2) + '\n', 'utf8');
   await fs.rename(tmp, file);
 }

@@ -64,10 +64,10 @@ test('launchAttachTerminal：优先 wt 真身（参数 -- node cli attach id）�
     return { on: () => undefined, unref: () => undefined };
   }) as unknown as typeof import('node:child_process').spawn;
 
-  assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\AgentHub\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'wt');
+  assert.equal(launchAttachTerminal('C:\\node\\node.exe', 'D:\\let-me-see-see\\dist\\cli\\index.js', '7', { PATH: shims }, fakeSpawn), 'wt');
   assert.deepEqual(calls[0], {
     cmd: realWt,
-    args: ['--', 'C:\\node\\node.exe', 'D:\\AgentHub\\dist\\cli\\index.js', 'attach', '7'],
+    args: ['--', 'C:\\node\\node.exe', 'D:\\let-me-see-see\\dist\\cli\\index.js', 'attach', '7'],
     opts: { detached: true, stdio: 'ignore' },
   });
 
@@ -107,7 +107,7 @@ test('本机实测：三家都解析到真实存在的 .exe（不是 .cmd、不�
   }
 });
 
-test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 AgentHub 项（绝不碰真实注册表）', { skip: process.platform !== 'win32' }, async (t) => {
+test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 let-me-see-see 项（绝不碰真实注册表）', { skip: process.platform !== 'win32' }, async (t) => {
   const dir = await makeTempDir(t);
   const layout = { jobGuardExe: path.join(dir, 'job-guard.exe'), nodeExe: path.join(dir, 'node.exe'), daemonEntryJs: path.join(dir, 'main.js') };
   const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
@@ -123,12 +123,12 @@ test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 AgentH
 
   await setLaunchAtLogin(true, layout, reg(0));
   const command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
-  assert.deepEqual(calls.pop(), ['add', key, '/v', 'AgentHub', '/t', 'REG_SZ', '/d', command, '/f']);
+  assert.deepEqual(calls.pop(), ['add', key, '/v', 'let-me-see-see', '/t', 'REG_SZ', '/d', command, '/f']);
   await assert.rejects(setLaunchAtLogin(true, layout, reg(1)), /写入开机自启项失败/);
 
   calls.length = 0;
   await setLaunchAtLogin(false, layout, reg(0));
-  assert.deepEqual(calls, [['delete', key, '/v', 'AgentHub', '/f']]);
+  assert.deepEqual(calls, [['delete', key, '/v', 'let-me-see-see', '/f']]);
   await setLaunchAtLogin(false, layout, reg(1, 1)); // 本来就没有这一项
   await assert.rejects(setLaunchAtLogin(false, layout, reg(1, 0)), /删除开机自启项失败/);
 });

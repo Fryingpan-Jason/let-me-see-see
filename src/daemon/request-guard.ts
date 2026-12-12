@@ -9,7 +9,7 @@ import type http from 'node:http';
 import type { Auth } from './http-util.js';
 import type { HttpServerDeps } from './http-types.js';
 
-export const CHILD_FORBIDDEN_MESSAGE = '禁止子代理进程组访问 AgentHub';
+export const CHILD_FORBIDDEN_MESSAGE = '禁止子代理进程组访问「让我看看」';
 
 export interface RequestGuard {
   /** null = 放行；否则是要回给对方的拒绝状态与原因。查不清来源时同样拒绝。 */

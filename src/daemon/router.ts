@@ -68,6 +68,11 @@ export function createRequestHandler(
       return;
     }
 
+    if ((method === 'GET' || method === 'HEAD') && url.pathname === '/favicon.ico') {
+      await pages.serveFavicon(req, res, host);
+      return;
+    }
+
     if ((method === 'GET' || method === 'HEAD') && (url.pathname === '/' || url.pathname === '/panel')) {
       await pages.servePanelPage(req, res, url, host);
       return;

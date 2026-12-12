@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, hasAgenthubMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
+import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, findDisabledMcpSections, hasMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
 import type { AdapterCallbacks } from '../../src/adapters/adapter.js';
 
 function recorder() {
@@ -21,23 +21,32 @@ function recorder() {
   return { cb, calls };
 }
 
-test('hasAgenthubMcpSection：只认 [mcp_servers.agenthub] 小节（含引号与子表），不误命中项目信任节或同名前缀', () => {
-  const yes = ['[mcp_servers.agenthub]', '  [ mcp_servers . "agenthub" ]  # 注释', "[mcp_servers.'agenthub']", '[mcp_servers.agenthub.env]', 'x = 1\n[mcp_servers.agenthub]\ncommand = "node"'];
-  const no = [
-    "[projects.'d:\\code\\agenthub']\ntrust_level = \"trusted\"",
-    '[mcp_servers.agenthub2]',
-    '[mcp_servers.other]\nname = "agenthub"',
-    '# [mcp_servers.agenthub]',
-    'mcp_servers_agenthub = true',
+test('hasMcpSection / findDisabledMcpSections：只认 [mcp_servers.lmss] 与过渡期 [mcp_servers.agenthub] 小节，不误命中项目信任节或同名前缀', () => {
+  const yesLmss = ['[mcp_servers.lmss]', '  [ mcp_servers . "lmss" ]  # 注释', "[mcp_servers.'lmss']", '[mcp_servers.lmss.env]', 'x = 1\n[mcp_servers.lmss]\ncommand = "node"'];
+  const noLmss = [
+    "[projects.'d:\\code\\lmss']\ntrust_level = \"trusted\"",
+    '[mcp_servers.lmss2]',
+    '[mcp_servers.other]\nname = "lmss"',
+    '# [mcp_servers.lmss]',
+    'mcp_servers_lmss = true',
     '',
   ];
-  for (const t of yes) assert.equal(hasAgenthubMcpSection(t), true, t);
-  for (const t of no) assert.equal(hasAgenthubMcpSection(t), false, t);
+  for (const t of yesLmss) {
+    assert.equal(hasMcpSection(t, 'lmss'), true, t);
+    assert.deepEqual(findDisabledMcpSections(t), ['lmss'], t);
+  }
+  for (const t of noLmss) {
+    assert.equal(hasMcpSection(t, 'lmss'), false, t);
+    assert.deepEqual(findDisabledMcpSections(t), [], t);
+  }
+  assert.deepEqual(findDisabledMcpSections('[mcp_servers.agenthub]\ncommand = "node"'), ['agenthub']);
+  assert.deepEqual(findDisabledMcpSections('[mcp_servers.lmss]\n[mcp_servers.agenthub]'), ['lmss', 'agenthub']);
 });
 
-test('buildCodexArgs：仅在小节存在时加 -c mcp_servers.agenthub.enabled=false（C2：无小节时传会 exit 1）', () => {
-  assert.deepEqual(buildCodexArgs(false), ['app-server', '--stdio']);
-  assert.deepEqual(buildCodexArgs(true), ['-c', 'mcp_servers.agenthub.enabled=false', 'app-server', '--stdio']);
+test('buildCodexArgs：仅在小节存在时加 -c mcp_servers.<name>.enabled=false（C2：无小节时传会 exit 1）', () => {
+  assert.deepEqual(buildCodexArgs([]), ['app-server', '--stdio']);
+  assert.deepEqual(buildCodexArgs(['lmss']), ['-c', 'mcp_servers.lmss.enabled=false', 'app-server', '--stdio']);
+  assert.deepEqual(buildCodexArgs(['lmss', 'agenthub']), ['-c', 'mcp_servers.lmss.enabled=false', '-c', 'mcp_servers.agenthub.enabled=false', 'app-server', '--stdio']);
 });
 
 function handler() {
@@ -159,10 +168,10 @@ test('codexThreadToTranscript：用户 / 助手 / 推理 / 命令 / 改文件映
   assert.deepEqual(codexThreadToTranscript(null), []);
 });
 
-test('buildAttachSpec：原生 codex.exe resume <threadId>，全自动 + 工作区可写，注入 AGENTHUB_CHILD=1 与 profile 的 CODEX_HOME', { skip: process.platform !== 'win32' }, () => {
+test('buildAttachSpec：原生 codex.exe resume <threadId>，全自动 + 工作区可写，注入 LMSS_CHILD=1 与 profile 的 CODEX_HOME', { skip: process.platform !== 'win32' }, () => {
   const spec = new CodexAdapter().buildAttachSpec({ taskId: '4', cwd: 'd:\\w', sessionId: 'th-1', profileDir: 'D:\\profiles\\codex-work' });
   assert.match(spec.exe, /codex\.exe$/i);
   assert.deepEqual(spec.args.slice(-6), ['resume', 'th-1', '-a', 'never', '-s', 'workspace-write']);
-  assert.deepEqual(spec.envExtra, { AGENTHUB_CHILD: '1', CODEX_HOME: 'D:\\profiles\\codex-work' });
+  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1', CODEX_HOME: 'D:\\profiles\\codex-work' });
   assert.equal(new CodexAdapter().supportsMultiProfile, true);
 });

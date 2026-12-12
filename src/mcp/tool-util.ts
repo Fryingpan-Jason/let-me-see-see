@@ -1,7 +1,7 @@
 // Layer 5：工具调用的公共外壳——结果包装、任务号 / 参数小工具、归属令牌脱敏。
 // 允许导入：zod、../shared/paths.js、./daemon-client.js、./descriptions.js。
 //
-// - run：把一次 Daemon 调用包成 MCP 文本结果；DaemonNotRunning 统一转成“AgentHub 未运行”提示（isError），其余错误原样带出消息。
+// - run：把一次 Daemon 调用包成 MCP 文本结果；DaemonNotRunning 统一转成“「让我看看」未运行”提示（isError），其余错误原样带出消息。
 // - appRun / appResult：给面板（MCP Apps）的结构化结果，一律先剔掉归属令牌（Daemon 本就不回，这里是第二道）。
 
 import { z } from 'zod';

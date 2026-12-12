@@ -126,7 +126,7 @@ export function sendHtml(res: http.ServerResponse, status: number, html: string)
 }
 
 export function page(title: string, bodyHtml: string): string {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>AgentHub · ${title}</title>
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>让我看看 · ${title}</title>
 <style>body{font:15px/1.6 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222}code{background:#f2f2f2;padding:.1em .4em;border-radius:4px}</style>
 </head><body><h1>${title}</h1><p>${bodyHtml}</p></body></html>`;
 }

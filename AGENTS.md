@@ -1,4 +1,4 @@
-# AgentHub · Agent 入口
+# 让我看看（let-me-see-see / lmss）· Agent 入口
 
 让任意 Harness 当主控，调度任意 Harness 当子代理，过程实时可见、随时可接手。
 

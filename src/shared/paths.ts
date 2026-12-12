@@ -32,7 +32,7 @@ export function normalizeWinPath(raw: string): string {
 }
 
 export interface DataDirEnv {
-  AGENTHUB_DATA_DIR?: string | undefined;
+  LMSS_DATA_DIR?: string | undefined;
   LOCALAPPDATA?: string | undefined;
   XDG_DATA_HOME?: string | undefined;
 }
@@ -48,10 +48,10 @@ export function resolveDataDir(
 ): string {
   const p = platform === 'win32' ? path.win32 : path.posix;
 
-  const override = env.AGENTHUB_DATA_DIR?.trim();
+  const override = env.LMSS_DATA_DIR?.trim();
   if (override) {
     if (!p.isAbsolute(override)) {
-      throw new ValidationError(`AGENTHUB_DATA_DIR 必须是绝对路径：${override}`);
+      throw new ValidationError(`LMSS_DATA_DIR 必须是绝对路径：${override}`);
     }
     const resolved = p.resolve(override);
     assertNotRepoLocalDir(resolved, p, homeDir, platform);
@@ -60,17 +60,17 @@ export function resolveDataDir(
 
   if (platform === 'win32') {
     const base = env.LOCALAPPDATA?.trim() || p.join(homeDir, 'AppData', 'Local');
-    return p.join(base, 'AgentHub');
+    return p.join(base, 'let-me-see-see');
   }
   if (platform === 'darwin') {
-    return p.join(homeDir, 'Library', 'Application Support', 'AgentHub');
+    return p.join(homeDir, 'Library', 'Application Support', 'let-me-see-see');
   }
   const xdg = env.XDG_DATA_HOME?.trim();
-  return p.join(xdg && p.isAbsolute(xdg) ? xdg : p.join(homeDir, '.local', 'share'), 'agenthub');
+  return p.join(xdg && p.isAbsolute(xdg) ? xdg : p.join(homeDir, '.local', 'share'), 'let-me-see-see');
 }
 
 /**
- * 禁止 AGENTHUB_DATA_DIR 指向任何仓库 .local 目录（防阶段 5 自举时子代理读到主令牌）。
+ * 禁止 LMSS_DATA_DIR 指向任何仓库 .local 目录（防阶段 5 自举时子代理读到主令牌）。
  * 判据：路径里出现名为 ".local" 的段即拒绝；唯一例外是非 Windows 家目录下的标准 ~/.local（XDG 惯例）。
  */
 function assertNotRepoLocalDir(
@@ -86,7 +86,7 @@ function assertNotRepoLocalDir(
   }
   const segments = resolved.split(/[\\/]+/);
   if (segments.some((s) => s.toLowerCase() === '.local')) {
-    throw new ValidationError(`AGENTHUB_DATA_DIR 不得指向仓库 .local 目录：${resolved}`);
+    throw new ValidationError(`LMSS_DATA_DIR 不得指向仓库 .local 目录：${resolved}`);
   }
 }
 
@@ -97,6 +97,7 @@ export interface DataFiles {
   events: string;
   eventsMeta: string;
   runtime: string;
+  modelsCache: string;
   daemonLog: string;
 }
 
@@ -107,6 +108,7 @@ export function resolveDataFiles(dataDir: string): DataFiles {
     events: path.join(dataDir, 'events.jsonl'),
     eventsMeta: path.join(dataDir, 'events-meta.json'),
     runtime: path.join(dataDir, 'runtime.json'),
+    modelsCache: path.join(dataDir, 'models-cache.json'),
     daemonLog: path.join(dataDir, 'daemon.log'),
   };
 }

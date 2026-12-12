@@ -22,7 +22,7 @@ export function formatHostName(host: string | undefined): string {
   if (host === 'claude') return 'Claude';
   if (host === 'codex') return 'Codex';
   if (host === 'dsh') return 'DeepSeek Harness';
-  return 'AgentHub';
+  return '让我看看';
 }
 
 /** 判断一条任务是否属于指定宿主（严禁跨宿主串任务）；未指定宿主时全部放行。 */

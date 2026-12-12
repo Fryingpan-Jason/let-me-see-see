@@ -1,7 +1,7 @@
 // 右列：会话清单与对话树、行内三点菜单与删除确认。
 
-import { brandIcon, el, harnessName, icon, taskName, tone, type TaskView } from '../common.js';
-import { ACTIVE, GROUPS, S, convOpenState, groupOf, groupRank, stateText, type ConversationSummary } from './state.js';
+import { appIcon, brandIcon, el, harnessName, icon, taskName, tone, type TaskView } from '../common.js';
+import { ACTIVE, GROUPS, S, convOpenState, groupOf, stateText, type ConversationSummary } from './state.js';
 import { closeModelPop } from './header.js';
 import { render } from './render.js';
 import { act, call, poll, run } from './api.js';
@@ -87,74 +87,169 @@ function archivedSection(archived: TaskView[]): HTMLElement {
   return group;
 }
 
+/** 四家主控：主页按它们分区；各家自己的面板用它出标题图标。 */
+const MASTERS = [
+  { key: 'claude', host: 'Claude', label: 'Claude' },
+  { key: 'codex', host: 'Codex', label: 'Codex' },
+  { key: 'agy', host: 'Antigravity', label: 'Antigravity' },
+  { key: 'dsh', host: 'DeepSeek Harness', label: 'DeepSeek' },
+];
+
+function masterOf(t: TaskView): string {
+  const h = (t.master_host ?? '').toLowerCase();
+  if (h === 'claude' || h === 'codex') return h;
+  if (h === 'antigravity' || (!h && (t.owner_label ?? '').toLowerCase().startsWith('antigravity'))) return 'agy';
+  return h.startsWith('dsh') || h.includes('deepseek') ? 'dsh' : 'other';
+}
+
+interface ConvEntry {
+  conv: ConversationSummary;
+  items: TaskView[];
+  latest: string;
+}
+
+const newest = (a: string, b: string): number => b.localeCompare(a);
+
+/** 按父对话归组；对话之间、对话内部都是最新的在前。 */
+function convEntries(tasks: TaskView[]): ConvEntry[] {
+  const byGroup = new Map<string, TaskView[]>();
+  for (const t of tasks) {
+    const gid = t.owner_group || 'grp_unknown';
+    byGroup.set(gid, [...(byGroup.get(gid) ?? []), t]);
+  }
+  const out = [...byGroup].map(([gid, items]) => {
+    items.sort((a, b) => newest(a.last_activity_at, b.last_activity_at));
+    const first = items[0]!;
+    const conv = S.conversations.find((c) => c.group_id === gid) ?? {
+      group_id: gid,
+      title: first.conversation_title || (first.conversation_id ? `对话 ${first.conversation_id.slice(0, 8)}` : '未命名对话'),
+      conversation_id: first.conversation_id ?? null,
+      count: items.length,
+      latest_at: first.last_activity_at,
+    };
+    return { conv, items, latest: first.last_activity_at };
+  });
+  return out.sort((a, b) => newest(a.latest, b.latest));
+}
+
+function convNode({ conv, items }: ConvEntry, isOpen: boolean): HTMLElement {
+  const node = el('div', isOpen ? 'tree-node open' : 'tree-node');
+  const headRow = el('div', 'tree-head-row');
+  const toggle = el('button', 'tree-toggle');
+  toggle.title = conv.title;
+  toggle.setAttribute('aria-expanded', String(isOpen));
+  toggle.append(icon('chevron', 'turn-chev'), el('span', 'tree-title ellipsis', conv.title), el('span', 'list-count', String(items.length)));
+  toggle.onclick = () => {
+    convOpenState.set(conv.group_id, !isOpen);
+    render();
+  };
+  headRow.append(toggle);
+  if (conv.conversation_id) {
+    const cid = conv.conversation_id;
+    const copied = S.copiedConvId === cid;
+    const copyBtn = el('button', copied ? 'tree-copy copied' : 'tree-copy');
+    copyBtn.title = copied ? '已复制对话 ID' : `复制对话 ID：${cid}`;
+    copyBtn.setAttribute('aria-label', '复制对话 ID');
+    copyBtn.append(icon(copied ? 'check' : 'copy'));
+    copyBtn.onclick = (e) => {
+      e.stopPropagation();
+      copyConversationId(cid);
+    };
+    headRow.append(copyBtn);
+  }
+  node.append(headRow);
+  if (isOpen) {
+    const children = el('div', 'tree-children');
+    children.append(...items.map(rowNode));
+    node.append(children);
+  }
+  return node;
+}
+
+function masterNode(key: string, label: string, count: number, isOpen: boolean, children: Node[]): HTMLElement {
+  const node = el('div', isOpen ? 'master open' : 'master');
+  const head = el('button', 'master-toggle');
+  head.setAttribute('aria-expanded', String(isOpen));
+  head.disabled = count === 0;
+  head.append(icon('chevron', 'turn-chev'), brandIcon(key), el('span', 'master-name ellipsis', label), el('span', 'list-count', String(count)));
+  head.onclick = () => {
+    convOpenState.set(`master:${key}`, !isOpen);
+    render();
+  };
+  node.append(head);
+  if (isOpen) {
+    const body = el('div', 'master-body');
+    body.append(...children);
+    node.append(body);
+  }
+  return node;
+}
+
+/** 让指定任务所在的主控分区展开（别处点“打开面板”跳过来时用）。 */
+export function openMasterOf(t: TaskView): void {
+  convOpenState.set(`master:${masterOf(t)}`, true);
+}
+
 export function renderList(): void {
   const archived = S.tasks.filter((t) => t.archived);
-  const activeCount = S.tasks.length - archived.length;
+  const activeTasks = S.tasks.filter((t) => !t.archived);
+  const activeCount = activeTasks.length;
   const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.harness, t.state, t.stalled_warning, ago(t.last_activity_at), t.owner_group ?? ''];
+  const own = MASTERS.find((m) => m.host === S.hostName);
+
+  const listHead = (title: string, withGear: boolean): HTMLElement => {
+    const top = el('div', 'list-head');
+    if (own) top.append(brandIcon(own.key));
+    else if (S.panelMode !== 'conversation') top.append(appIcon());
+    top.append(el('span', 'list-title', title));
+    if (activeCount > 0 && !own) top.append(el('span', 'list-count', String(activeCount)));
+    if (withGear) {
+      const gear = el('button', 'gear');
+      gear.title = '设置';
+      gear.setAttribute('aria-label', '设置');
+      gear.append(icon('gear'));
+      gear.onclick = () => void openSettings();
+      top.append(gear);
+    }
+    return top;
+  };
+  const tail = (): Node[] => [
+    ...(archived.length > 0 ? [archivedSection(archived)] : []),
+    ...(S.tasks.length === 0 && !S.daemonError ? [el('div', 'list-empty', '暂无子代理')] : []),
+  ];
 
   if (S.panelMode === 'conversation') {
     const live = GROUPS.map((g) => ({ g, items: S.tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
-    const key = JSON.stringify(['conversation', S.selected, S.showArchived, activeCount, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+    const key = JSON.stringify(['conversation', S.hostName, S.selected, S.showArchived, activeCount, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
     paint(listEl, key, () => {
-      const out: Node[] = [];
-      const top = el('div', 'list-head');
-      top.append(el('span', 'list-title ellipsis', '本对话的子代理'));
-      if (activeCount > 0) top.append(el('span', 'list-count', String(activeCount)));
-      out.push(top);
-      for (const { g, items } of live) {
+      const groups = live.map(({ g, items }) => {
         const group = el('div', 'group');
         group.append(el('div', 'group-label', g), ...items.map(rowNode));
-        out.push(group);
-      }
-      if (archived.length > 0) out.push(archivedSection(archived));
-      if (S.tasks.length === 0 && !S.daemonError) out.push(el('div', 'list-empty', '暂无子代理'));
-      return out;
+        return group;
+      });
+      return [listHead('本对话的子代理', false), ...groups, ...tail()];
     });
     return;
   }
 
-  const activeTasks = S.tasks.filter((t) => !t.archived);
-  const byGroup = new Map<string, TaskView[]>();
-  for (const t of activeTasks) {
-    const gid = t.owner_group || 'grp_unknown';
-    let list = byGroup.get(gid);
-    if (!list) {
-      list = [];
-      byGroup.set(gid, list);
-    }
-    list.push(t);
-  }
-  const treeEntries: Array<{ conv: ConversationSummary; items: TaskView[] }> = [];
-  const seenGroups = new Set<string>();
-  for (const conv of S.conversations) {
-    const items = byGroup.get(conv.group_id);
-    if (!items || items.length === 0) continue;
-    seenGroups.add(conv.group_id);
-    items.sort((a, b) => groupRank(a) - groupRank(b));
-    treeEntries.push({ conv, items });
-  }
-  for (const [gid, items] of byGroup) {
-    if (seenGroups.has(gid)) continue;
-    items.sort((a, b) => groupRank(a) - groupRank(b));
-    const first = items[0]!;
-    treeEntries.push({
-      conv: {
-        group_id: gid,
-        title: first.conversation_title || (first.conversation_id ? `对话 ${first.conversation_id.slice(0, 8)}` : '未命名对话'),
-        conversation_id: first.conversation_id ?? null,
-        count: items.length,
-        latest_at: first.last_activity_at,
-      },
-      items,
-    });
-  }
-
   const selectedTask = activeTasks.find((t) => t.task_id === S.selected);
   const selectedGroup = selectedTask ? selectedTask.owner_group || 'grp_unknown' : null;
-  const openFlags = treeEntries.map(({ conv }, idx) =>
-    convOpenState.has(conv.group_id) ? convOpenState.get(conv.group_id)! : selectedGroup ? conv.group_id === selectedGroup : idx === 0,
-  );
+  const entries = convEntries(activeTasks);
+  const isOpen = (e: ConvEntry, idx: number): boolean =>
+    convOpenState.get(e.conv.group_id) ?? (selectedGroup ? e.conv.group_id === selectedGroup : idx === 0);
 
+  // 主页：按主控分区，最近用过的排前面，没派过活的垫底
+  const sections = own
+    ? []
+    : [...MASTERS, { key: 'other', host: '', label: '其他' }]
+        .map((m) => {
+          const tasks = activeTasks.filter((t) => masterOf(t) === m.key);
+          return { ...m, count: tasks.length, entries: convEntries(tasks), open: convOpenState.get(`master:${m.key}`) ?? false };
+        })
+        .filter((s) => s.key !== 'other' || s.count > 0)
+        .sort((a, b) => Number(a.key === 'other') - Number(b.key === 'other') || newest(a.entries[0]?.latest ?? '', b.entries[0]?.latest ?? ''));
+
+  const shape = (list: ConvEntry[]): unknown[] => list.map((e, i) => [e.conv.group_id, e.conv.title, e.conv.conversation_id, isOpen(e, i), e.items.map(brief)]);
   const key = JSON.stringify([
     'host_tree',
     S.hostName,
@@ -162,61 +257,17 @@ export function renderList(): void {
     S.showArchived,
     S.copiedConvId,
     activeCount,
-    treeEntries.map(({ conv, items }, idx) => [conv.group_id, conv.title, conv.conversation_id, openFlags[idx], items.map(brief)]),
+    own ? shape(entries) : sections.map((s) => [s.key, s.open, shape(s.entries)]),
     archived.map(brief),
   ]);
 
   paint(listEl, key, () => {
-    const out: Node[] = [];
-    const top = el('div', 'list-head');
-    top.append(el('span', 'list-title ellipsis', `${S.hostName} 的对话`));
-    if (activeCount > 0) top.append(el('span', 'list-count', String(activeCount)));
-    const gear = el('button', 'gear');
-    gear.title = '设置';
-    gear.setAttribute('aria-label', '设置');
-    gear.append(icon('gear'));
-    gear.onclick = () => void openSettings();
-    top.append(gear);
-    out.push(top);
-
-    treeEntries.forEach(({ conv, items }, idx) => {
-      const isOpen = openFlags[idx] === true;
-      const node = el('div', isOpen ? 'tree-node open' : 'tree-node');
-      const headRow = el('div', 'tree-head-row');
-      const toggle = el('button', 'tree-toggle');
-      toggle.title = conv.title;
-      toggle.setAttribute('aria-expanded', String(isOpen));
-      toggle.append(icon('chevron', 'turn-chev'), el('span', 'tree-title ellipsis', conv.title), el('span', 'list-count', String(items.length)));
-      toggle.onclick = () => {
-        convOpenState.set(conv.group_id, !isOpen);
-        render();
-      };
-      headRow.append(toggle);
-      if (conv.conversation_id) {
-        const cid = conv.conversation_id;
-        const copied = S.copiedConvId === cid;
-        const copyBtn = el('button', copied ? 'tree-copy copied' : 'tree-copy');
-        copyBtn.title = copied ? '已复制对话 ID' : `复制对话 ID：${cid}`;
-        copyBtn.setAttribute('aria-label', '复制对话 ID');
-        copyBtn.append(icon(copied ? 'check' : 'copy'));
-        copyBtn.onclick = (e) => {
-          e.stopPropagation();
-          copyConversationId(cid);
-        };
-        headRow.append(copyBtn);
-      }
-      node.append(headRow);
-      if (isOpen) {
-        const children = el('div', 'tree-children');
-        children.append(...items.map(rowNode));
-        node.append(children);
-      }
-      out.push(node);
-    });
-
-    if (archived.length > 0) out.push(archivedSection(archived));
-    if (S.tasks.length === 0 && !S.daemonError) out.push(el('div', 'list-empty', '暂无子代理'));
-    return out;
+    const nodes = (list: ConvEntry[]): Node[] => list.map((e, i) => convNode(e, isOpen(e, i)));
+    if (own) return [listHead(`${own.label} 发起的子代理会话`, true), ...nodes(entries), ...tail()];
+    const logos = el('div', 'hub-logos');
+    logos.setAttribute('aria-hidden', 'true');
+    logos.append(...MASTERS.map((m) => brandIcon(m.key)));
+    return [logos, listHead('让我看看 · 全部对话', true), ...sections.map((s) => masterNode(s.key, s.label, s.count, s.open, nodes(s.entries))), ...tail()];
   });
 }
 
@@ -265,7 +316,7 @@ function confirmDelete(t: TaskView): void {
   const native =
     h === 'codex' || h === 'agy' || h === 'antigravity'
       ? `也会同步删除 ${harnessName(t.harness)} 原生 CLI 里的这段会话。`
-      : `${harnessName(t.harness)} CLI 不支持单会话删除：这里只会从 AgentHub 移除，原生会话文件仍保留在本机。`;
+      : `${harnessName(t.harness)} CLI 不支持单会话删除：这里只会从「让我看看」移除，原生会话文件仍保留在本机。`;
   const card = el('div', 'dialog');
   card.setAttribute('role', 'alertdialog');
   card.setAttribute('aria-modal', 'true');

@@ -1,4 +1,4 @@
-/* AgentHub × Antigravity 原生观感：大留白、少线条、柔和圆角，明暗跟随宿主注入的 --color-* / --font-sans，这里只给兜底。 */
+/* 让我看看（let-me-see-see）× Antigravity 原生观感：大留白、少线条、柔和圆角，明暗跟随宿主注入的 --color-* / --font-sans，这里只给兜底。 */
 :root {
   color-scheme: light dark;
   --bg: var(--color-background-primary, light-dark(#ffffff, #1b1c1e));
@@ -12,9 +12,6 @@
   --warn: var(--color-text-warning, light-dark(#b45309, #f6b44b));
   --danger: var(--color-text-danger, light-dark(#c5221f, #f28b82));
   --ok: var(--color-text-success, light-dark(#188038, #81c995));
-  --brand-claude: #D97757;
-  --brand-gemini: light-dark(#4285F4, #8AB4F8);
-  --brand-deepseek: light-dark(#4D6BFE, #8EA2FF);
   --hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --press: color-mix(in srgb, var(--fg) 8%, transparent);
   --shadow: 0 8px 28px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.3));
@@ -34,11 +31,9 @@ button:disabled { cursor: default; }
 
 .icon { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .brand-icon { flex: none; width: 15px; height: 15px; display: block; }
-.brand-icon.claude { color: var(--brand-claude); fill: currentColor; stroke: currentColor; stroke-width: 2.05; stroke-linecap: round; }
-.brand-icon.claude circle { stroke: none; }
-.brand-icon.codex { color: var(--fg); fill: currentColor; stroke: none; opacity: 0.88; }
-.brand-icon.agy { color: var(--brand-gemini); fill: currentColor; stroke: none; }
-.brand-icon.dsh { color: var(--brand-deepseek); fill: currentColor; stroke: none; }
+/* OpenAI 标是纯黑单色（currentColor 进不了 <img>），深色主题下反白 */
+:root[data-theme=dark] .brand-icon.codex { filter: invert(1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .brand-icon.codex { filter: invert(1); } }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* 状态点 */
@@ -114,6 +109,8 @@ body.panel > #root { display: grid; grid-template-columns: minmax(0, 1fr) 236px;
 .empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 32px 24px; text-align: center; }
 .empty-mark { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 6px; border-radius: 14px; background: var(--bg-soft); color: var(--fg-muted); }
 .empty-mark .icon { width: 20px; height: 20px; }
+.empty-mark .app-icon { width: 32px; height: 32px; border-radius: 8px; }
+.app-icon { flex: none; width: 16px; height: 16px; border-radius: 4px; display: block; }
 .empty-title { font-size: 14px; font-weight: 600; }
 .empty-sub { max-width: 320px; color: var(--fg-muted); font-size: 12.5px; }
 
@@ -309,6 +306,16 @@ body.panel > #root { display: grid; grid-template-columns: minmax(0, 1fr) 236px;
 .group-toggle { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 6px; border-radius: 7px; color: var(--fg-faint); font-size: 11.5px; font-weight: 500; text-align: left; }
 .group-toggle:hover { background: var(--hover); color: var(--fg-muted); }
 .group.archived .row { opacity: 0.78; }
+.hub-logos { display: flex; justify-content: center; gap: 18px; margin: 0 4px 8px; padding: 10px 0; border-radius: 10px; background: var(--bg-soft); }
+.hub-logos .brand-icon { width: 20px; height: 20px; }
+.master { margin-top: 4px; }
+.master-toggle { display: flex; align-items: center; gap: 7px; width: 100%; height: 32px; padding: 0 6px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
+.master-toggle:hover:enabled { background: var(--hover); }
+.master-toggle:disabled { opacity: 0.45; }
+.master-toggle .turn-chev { flex: none; }
+.master.open > .master-toggle .turn-chev { transform: rotate(90deg); }
+.master-name { flex: 1; }
+.master-body { margin-left: 12px; }
 .tree-node { margin-top: 4px; }
 .tree-head-row { position: relative; display: flex; align-items: center; gap: 2px; border-radius: 8px; transition: background 0.12s; }
 .tree-head-row:hover { background: var(--hover); }
@@ -399,7 +406,9 @@ body.panel > #root { display: grid; grid-template-columns: minmax(0, 1fr) 236px;
   .list::-webkit-scrollbar { display: none; }
   .list-head { flex: none; padding: 0 4px 0 2px; }
   .group-label, .tree-head-row { display: none; }
-  .group, .tree-node, .tree-children { display: contents; }
+  .group, .master, .master-body, .tree-node, .tree-children { display: contents; }
+  .hub-logos { display: none; }
+  .master-toggle { flex: none; width: auto; height: 28px; padding: 0 10px; border-radius: 999px; }
   .row, .group-toggle { flex: none; width: auto; max-width: 180px; height: 28px; padding: 0 10px; border-radius: 999px; }
   .row { box-shadow: inset 0 0 0 1px var(--line); }
   .row.selected { box-shadow: none; }
