@@ -10,7 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
-const NOT_RUNNING = '「让我看看」未运行。请在自己的终端里运行 lmss start，侧栏会自动连上。';
+const NOT_RUNNING = '「让我看看」未运行。请双击打开「让我看看」(lmss.exe)，侧栏会自动连上。';
 const SIDECAR_HOST = 'antigravity';
 
 export interface DaemonTarget {
@@ -160,7 +160,7 @@ function sendWaiting(res: http.ServerResponse): void {
   });
   res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>让我看看</title>
 <style>:root{color-scheme:light dark}body{margin:0;display:grid;place-items:center;min-height:100vh;font:13px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif;color:light-dark(#6b6f76,#9aa0a6);background:transparent;text-align:center;padding:16px;box-sizing:border-box}code{padding:1px 6px;border-radius:6px;background:light-dark(#f3f4f6,#26272a)}</style>
-</head><body><p>「让我看看」未运行<br>请在自己的终端里运行 <code>lmss start</code><br>侧栏会自动连上</p></body></html>`);
+</head><body><p>「让我看看」未运行<br>请双击打开「让我看看」(lmss.exe)<br>侧栏会自动连上</p></body></html>`);
 }
 
 function isEntryPoint(): boolean {

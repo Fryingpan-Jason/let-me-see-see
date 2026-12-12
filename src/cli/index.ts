@@ -1,7 +1,7 @@
 // Layer 5：给人在终端敲的 lmss 命令。
 // 允许导入：node:child_process、node:readline/promises、ws、../shared/types.js、../shared/harnesses.js、
 //           ../shared/paths.js、../shared/protocol-utils.js、../infra/runtime-file.js、../infra/win-process.js、
-//           ../setup/setup-service.js（绝不导入 registry-store 或 adapters）。
+//           ../setup/setup-service.js、./launch.js（绝不导入 registry-store 或 adapters）。
 //
 // 第一件事先查 LMSS_CHILD=1（兼容旧 AGENTHUB_CHILD=1）：是子代理就拦下除 --version / --help 外的全部子命令。
 // S5：start / stop / ui；S6：attach / watch；安装与开关：setup / enable / disable。
@@ -33,6 +33,7 @@ import {
   type SetupReport,
   type SetupResult,
 } from '../setup/setup-service.js';
+import { runLaunch } from './launch.js';
 
 export const CLI_VERSION = '0.1.0';
 const START_WAIT_MS = 15_000;
@@ -53,7 +54,7 @@ const HELP = `让我看看（let-me-see-see / lmss）${CLI_VERSION} — 本机�
                        停用指定子代理或移除配套插件（幂等，不提问）
   lmss start           在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
   lmss stop            优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
-  lmss ui              在默认浏览器打开「让我看看」面板
+  lmss ui [--setup]    打开「让我看看」面板（--setup 打开接入与子代理向导）
   lmss attach <id>     接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   lmss watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
                        阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
@@ -106,7 +107,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo, setupOpts?: 
       case 'stop':
         return await stop(io);
       case 'ui':
-        return await ui(io);
+        return await ui(argv.slice(1), io);
+      case 'launch':
+        return await runLaunch(argv.slice(1), io);
       case 'attach':
         return await attach(argv.slice(1), io);
       case 'watch':
@@ -533,14 +536,28 @@ async function stop(io: CliIo): Promise<number> {
   return 0;
 }
 
-async function ui(io: CliIo): Promise<number> {
+async function ui(args: string[], io: CliIo): Promise<number> {
+  let isSetup = false;
+  for (const a of args) {
+    if (a === '--setup') isSetup = true;
+    else throw new CliUsageError(`未知参数：${a}`);
+  }
   const rt = await liveRuntime();
   if (!rt) {
-    io.err('「让我看看」未运行，请先执行 lmss start');
+    io.err('「让我看看」未运行，请双击打开「让我看看」(lmss.exe)（或执行 lmss start）');
     return 1;
   }
-  const how = openPanelWindow(`http://127.0.0.1:${rt.port}/`);
-  io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开「让我看看」面板：http://127.0.0.1:${rt.port}/`);
+  const url = `http://127.0.0.1:${rt.port}/${isSetup ? '?setup=1' : ''}`;
+  const openRes = (await api(rt, 'POST', '/api/panel/open', {
+    setup: isSetup,
+    open_locally: true,
+  }).catch(() => ({}))) as { result?: string };
+  if (openRes.result === 'reused') {
+    io.out(`已复用已有「让我看看」面板窗口：${url}`);
+    return 0;
+  }
+  const how = openPanelWindow(url);
+  io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开「让我看看」面板：${url}`);
   return 0;
 }
 
@@ -746,10 +763,15 @@ async function isHealthy(rt: RuntimeInfo): Promise<boolean> {
   }
 }
 
-async function api(rt: RuntimeInfo, method: 'GET' | 'POST', p: string): Promise<unknown> {
+async function api(rt: RuntimeInfo, method: 'GET' | 'POST', p: string, body?: unknown): Promise<unknown> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
   const r = await fetch(`http://127.0.0.1:${rt.port}${p}`, {
     method,
-    headers: { Authorization: `Bearer ${rt.masterToken}` },
+    headers: {
+      Authorization: `Bearer ${rt.masterToken}`,
+      ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(payload !== undefined ? { body: payload } : {}),
     signal: AbortSignal.timeout(60_000),
   });
   const json = (await r.json().catch(() => ({}))) as Record<string, unknown>;

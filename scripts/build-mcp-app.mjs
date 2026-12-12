@@ -19,10 +19,12 @@ const PANEL_CSS_MARKER = '/* ───────────── 双列面�
 //   panel/header   标题区、模型浮层、提示条
 //   panel/timeline 对话流与极简 Markdown
 //   panel/composer 输入框、同步给主控
-//   panel/settings 设置对话框
-//   panel/render   总渲染入口
-//   panel          入口：装配骨架、全局事件、宿主桥回调与启动（必须最后，顶层会立即 render() 并启动）
-const PANEL_MODULES = ['panel/state', 'panel/dom', 'panel/api', 'panel/list', 'panel/header', 'panel/timeline', 'panel/composer', 'panel/settings', 'panel/render', 'panel'];
+//   panel/settings     设置对话框
+//   panel/setup-wizard 图形化接入与子代理向导
+//   panel/guide        主页新人上手引导与帮助例句弹窗
+//   panel/render       总渲染入口
+//   panel              入口：装配骨架、全局事件、宿主桥回调与启动（必须最后，顶层会立即 render() 并启动）
+const PANEL_MODULES = ['panel/state', 'panel/dom', 'panel/api', 'panel/list', 'panel/header', 'panel/timeline', 'panel/composer', 'panel/settings', 'panel/setup-wizard', 'panel/guide', 'panel/render', 'panel'];
 const root = new URL('../', import.meta.url);
 const read = (p) => readFile(new URL(p, root), 'utf8');
 

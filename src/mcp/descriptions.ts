@@ -10,11 +10,11 @@ import { HARNESS_IDS, HARNESSES, type HarnessId } from '../shared/harnesses.js';
 import { formatModelCatalogLines } from '../shared/model-catalog.js';
 
 /**
- * Daemon 未运行时的提示：请用户在自己的独立终端里启动。
- * 实测 Antigravity 的 run_command 会在命令结束时回收 lmss start 拉起的 Daemon，主控别在受限命令框里自己起。
+ * Daemon 未运行时的提示：引导用户双击 lmss.exe 启动后台服务。
+ * 实测 Antigravity 的 run_command 会在命令结束时回收拉起的 Daemon，主控别在受限命令框里自己起。
  */
 export const NOT_RUNNING_MESSAGE =
-  '「让我看看」未运行。请让用户在自己的独立终端里执行 lmss start（不要在主控的沙箱命令框里直接启动，否则命令结束时会被系统回收）。';
+  '「让我看看」未运行。请让用户双击打开「让我看看」(lmss.exe) 启动后台服务（不要在主控的沙箱命令框里直接启动，否则命令结束时会被系统回收）。';
 export const CHILD_REFUSED_MESSAGE = '当前进程是「让我看看」子代理（LMSS_CHILD=1），禁止调用 lmss';
 export const SCOPE_EXPIRED_MESSAGE = '这个面板的对话绑定已失效，请让主控重新调用 open_panel';
 

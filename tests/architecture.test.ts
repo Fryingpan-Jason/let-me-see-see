@@ -33,16 +33,19 @@ const WHITELIST: Record<string, string[]> = {
   'src/shared/model-catalog.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts'],
   // 面板快照纯函数：MCP app_snapshot 与 Daemon /api/panel/call 共用（路线 B，2026-12-09）
   'src/shared/panel-snapshot.ts': ['src/shared/harnesses.ts'],
+  'src/shared/onboarding.ts': ['src/shared/harnesses.ts'],
   // Layer 1
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/model-cache-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/config-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/shared/harnesses.ts'],
+  'src/infra/setup-state-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/agy-plugin.ts': ['node:fs', 'node:fs/promises', 'node:os', 'node:path'],
   'src/infra/security.ts': ['node:crypto'],
   // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
+  'src/infra/win-host.ts': ['node:child_process', 'node:path', 'src/shared/harnesses.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
   // Layer 2
   'src/store/config-store.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/infra/atomic-fs.ts', 'zod'],
@@ -138,7 +141,20 @@ const WHITELIST: Record<string, string[]> = {
     'src/core/task-panel.ts',
     'src/core/task-orchestrator.ts',
   ],
-  // Layer 5：setup（三步纯数据安装与开关核心，为 CLI 与未来 Web GUI 共用）
+  // Layer 5：setup（三步纯数据安装与开关核心，为 CLI 与图形接入向导共用）
+  'src/setup/mcp-config-edit.ts': ['node:path'],
+  'src/setup/host-connect.ts': [
+    'node:crypto',
+    'node:fs/promises',
+    'node:path',
+    'src/shared/harnesses.ts',
+    'src/shared/paths.ts',
+    'src/infra/atomic-fs.ts',
+    'src/infra/win-host.ts',
+    'src/infra/win-process.ts',
+    'src/infra/agy-plugin.ts',
+    'src/setup/mcp-config-edit.ts',
+  ],
   'src/setup/setup-service.ts': [
     'node:fs/promises',
     'node:os',
@@ -147,19 +163,24 @@ const WHITELIST: Record<string, string[]> = {
     'src/shared/harnesses.ts',
     'src/shared/paths.ts',
     'src/infra/win-process.ts',
+    'src/infra/win-host.ts',
     'src/infra/runtime-file.ts',
     'src/infra/config-file.ts',
+    'src/infra/setup-state-file.ts',
     'src/infra/agy-plugin.ts',
     'src/store/config-store.ts',
+    'src/setup/host-connect.ts',
   ],
   // Layer 5：daemon（http-server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 http-server）
   'src/daemon/http-types.ts': [
     'node:http',
+    'src/shared/harnesses.ts',
     'src/infra/security.ts',
     'src/store/config-store.ts',
     'src/store/event-store.ts',
     'src/store/registry-store.ts',
     'src/core/task-manager.ts',
+    'src/setup/setup-service.ts',
   ],
   'src/daemon/http-util.ts': [
     'node:http',
@@ -180,6 +201,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/daemon/panel-actions.ts': [
     'src/shared/paths.ts',
     'src/shared/panel-snapshot.ts',
+    'src/shared/onboarding.ts',
     'src/core/task-manager.ts',
     'src/daemon/http-types.ts',
     'src/daemon/http-util.ts',
@@ -213,6 +235,14 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/panel-actions.ts',
     'src/daemon/panel-windows.ts',
   ],
+  'src/daemon/setup-routes.ts': [
+    'src/shared/harnesses.ts',
+    'src/infra/setup-state-file.ts',
+    'src/setup/setup-service.ts',
+    'src/daemon/http-types.ts',
+    'src/daemon/http-util.ts',
+    'src/daemon/panel-actions.ts',
+  ],
   'src/daemon/router.ts': [
     'node:http',
     'src/core/task-manager.ts',
@@ -232,6 +262,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/panel-actions.ts',
     'src/daemon/panel-page.ts',
     'src/daemon/api-routes.ts',
+    'src/daemon/setup-routes.ts',
     'src/daemon/router.ts',
   ],
   // src/infra/atomic-fs.ts 用于写 daemon.log
@@ -241,10 +272,13 @@ const WHITELIST: Record<string, string[]> = {
     'src/shared/harnesses.ts',
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
+    'src/infra/config-file.ts',
     'src/infra/security.ts',
     'src/infra/win-process.ts',
+    'src/infra/win-host.ts',
     ...STORES,
     'src/core/task-manager.ts',
+    'src/setup/setup-service.ts',
     'src/daemon/http-server.ts',
   ],
   // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
@@ -273,6 +307,8 @@ const WHITELIST: Record<string, string[]> = {
     'node:fs/promises',
     '@modelcontextprotocol/sdk',
     'zod',
+    'src/shared/harnesses.ts',
+    'src/shared/onboarding.ts',
     'src/shared/panel-snapshot.ts',
     'src/infra/security.ts',
     'src/mcp/daemon-client.ts',
@@ -298,6 +334,12 @@ const WHITELIST: Record<string, string[]> = {
   ],
   // 路线 B：Antigravity 侧栏 sidecar（薄转发到 Daemon 的唯一面板），2026-12-09
   'src/sidecar/agy-sidecar.ts': ['node:http', 'node:crypto', 'src/infra/runtime-file.ts'],
+  'src/cli/launch.ts': [
+    'src/shared/types.ts',
+    'src/shared/paths.ts',
+    'src/infra/runtime-file.ts',
+    'src/infra/win-process.ts',
+  ],
   // src/shared/protocol-utils.ts 供 attach（用 buildCleanChildEnv 构造原生 CLI 环境）
   'src/cli/index.ts': [
     'node:child_process',
@@ -310,6 +352,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/infra/runtime-file.ts',
     'src/infra/win-process.ts',
     'src/setup/setup-service.ts',
+    'src/cli/launch.ts',
   ],
 };
 

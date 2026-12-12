@@ -21,6 +21,8 @@ type UpgradeSocket = Parameters<WebSocketServer['handleUpgrade']>[1];
 export interface WsHub {
   /** 当前连着的浏览器状态页数（spawn 自动弹窗判断用）。 */
   uiClientCount(): number;
+  /** 向所有已连接的独立面板广播一条控制或脱敏消息（如 { kind: 'open_setup' }）。 */
+  broadcastUi(payload: Record<string, unknown>): void;
   /** 挂到 http.Server 的 'upgrade' 事件上。 */
   onUpgrade(req: http.IncomingMessage, socket: UpgradeSocket, head: Buffer): void;
   closeWebSockets(): void;
@@ -33,10 +35,15 @@ export function createWsHub(deps: Pick<HttpServerDeps, 'guard' | 'log' | 'tm'>, 
   const attachWsMap = new Map<string, WebSocket>(); // connId -> WebSocket（核心层只认 connId）
   let stopping = false;
 
+  const broadcastUi = (payload: Record<string, unknown>): void => {
+    if (uiClients.size === 0) return;
+    const text = JSON.stringify(payload);
+    for (const ws of uiClients) if (ws.readyState === ws.OPEN) ws.send(text);
+  };
+
   tm.setUiBroadcast((msg) => {
     if (uiClients.size === 0) return;
-    const text = JSON.stringify(uiView(msg));
-    for (const ws of uiClients) if (ws.readyState === ws.OPEN) ws.send(text);
+    broadcastUi(uiView(msg));
   });
   tm.setDisconnectAttachConn((connId) => attachWsMap.get(connId)?.close(4000, 'disconnected by daemon'));
 
@@ -113,6 +120,7 @@ export function createWsHub(deps: Pick<HttpServerDeps, 'guard' | 'log' | 'tm'>, 
 
   return {
     uiClientCount: () => uiClients.size,
+    broadcastUi,
     onUpgrade(req, socket, head) {
       socket.on('error', () => socket.destroy()); // 升级前的异步校验期间对端复位，不能让异常冒泡
       void handleUpgrade(req, socket, head).catch((err: Error) => {

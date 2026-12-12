@@ -1,6 +1,6 @@
 // Layer 5：面板动作——REST 路由与 POST /api/panel/call 共用的同一份实现（返回对外 snake_case JSON）。
-// 允许导入：../shared/paths.js、../shared/panel-snapshot.js、./http-types.js、./http-util.js、./http-views.js、./panel-windows.js、
-//           ../core/task-manager.js（仅类型）。
+// 允许导入：../shared/paths.js、../shared/panel-snapshot.js、../shared/onboarding.js、./http-types.js、./http-util.js、
+//           ./http-views.js、./panel-windows.js、../core/task-manager.js（仅类型）。
 //
 // - ops：对 TaskManager 的薄封装（详情、接手、交还、归档、删除、换模型……）；任何状态变更一律经 TaskManager。
 // - panelSnapshot：独立网页面板的快照，与 MCP 侧 app_snapshot 的 host_tree 模式同形；没有 MCP 进程，也就没有 scope 绑定。
@@ -9,6 +9,7 @@
 
 import { normalizeTaskId } from '../shared/paths.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
+import { buildOnboardingSnapshot } from '../shared/onboarding.js';
 import type { KnownTurns, TaskManager } from '../core/task-manager.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, optBool, optStr, str, type Body } from './http-util.js';
@@ -184,11 +185,23 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
       if (tasks.some((t) => t.task_id === wanted)) target = wanted;
     }
     let picked: string | null = null;
-    const pending = pendingSelect.get(hostKey(a.host));
+    const key = hostKey(a.host);
+    const pending = pendingSelect.get(key);
     if (pending && tasks.some((t) => t.task_id === pending)) {
       picked = target = pending;
-      pendingSelect.delete(hostKey(a.host));
+      pendingSelect.delete(key);
     }
+    const summary = deps.getSetupSummary
+      ? await deps.getSetupSummary()
+      : { wizardDone: false, connectedHosts: [] };
+    const onboarding = buildOnboardingSnapshot({
+      wizardDone: summary.wizardDone,
+      connectedHosts: summary.connectedHosts,
+      hasTasks: page.tasks.length > 0,
+      enabledHarnesses: enabled,
+      containerHost: host,
+    });
+    const pendingOpenSetup = key === '' && windows.consumePendingOpenSetup();
     return {
       daemon_ok: true,
       mode: 'host_tree',
@@ -202,7 +215,9 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
       latest_seq: events.getLatestSeq(),
       status_url: statusUrl(deps.port),
       selected_detail: target ? await ops.detail(target, knownTurnsFrom((k) => a[k])).catch(() => null) : null,
+      onboarding,
       ...(picked ? { pending_select_task_id: picked } : {}),
+      ...(pendingOpenSetup ? { pending_open_setup: true } : {}),
     };
   };
 
@@ -234,6 +249,7 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
     ['app_set_model', (a) => ops.setModel(tid(a), a)],
     ['app_config', async () => pickSettings(config.get())],
     ['app_set_config', async (a) => pickSettings((await patchConfig(pickSettings(a))) as Body)],
+    ['app_open_setup_window', async () => ({ result: windows.openPanelWindow(null, undefined, { setup: true }) })],
   ]);
 
   return { ops, panelSnapshot, panelCalls, patchConfig };

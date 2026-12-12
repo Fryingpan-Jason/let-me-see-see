@@ -188,7 +188,7 @@ export function formatModelCatalogLines(
 ): string {
   const enabled = [...new Set(enabledHarnesses.filter(isHarnessId))];
   if (enabled.length === 0) {
-    return 'Available models now: (no harnesses enabled — run `lmss setup` or `lmss enable <id>`)';
+    return 'Available models now: (no harnesses enabled — open let-me-see-see Settings → Setup to enable one)';
   }
   const pick = (h: HarnessType): readonly ModelOption[] => (catalog?.[h] && catalog[h]!.length > 0 ? catalog[h]! : BUILTIN_MODELS[h]);
   return ['Available models now:', ...enabled.map((h) => HARNESS_CATALOG_FORMATTERS[h](pick(h)))].join('\n');

@@ -1,6 +1,6 @@
 // Layer 5：MCP Apps 面板界面——ui:// 资源、open_panel、以及只给面板 UI 调用的 app_* 隐藏工具。
-// 允许导入：node:fs/promises、@modelcontextprotocol/sdk、zod、../shared/panel-snapshot.js、../infra/security.js、
-//           ./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
+// 允许导入：node:fs/promises、@modelcontextprotocol/sdk、zod、../shared/harnesses.js、../shared/onboarding.js、../shared/panel-snapshot.js、
+//           ../infra/security.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
 //
 // - 全部先注册、默认禁用（资源能力必须在连接前注册，而客户端能力要到 initialize 才知道）；返回的数组由 server.ts 在 oninitialized 里按宿主打开。
 // - app_* 工具 visibility 仅 app：模型看不到；带 scope_id 的调用要核对绑定未过期且任务严格属于该 owner_token，防止跨对话误操作。
@@ -10,6 +10,8 @@
 import { readFile } from 'node:fs/promises';
 import type { McpServer, RegisteredResource, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { HARNESS_IDS, isHarnessId, isHostId } from '../shared/harnesses.js';
+import { buildOnboardingSnapshot } from '../shared/onboarding.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
 import { deriveConversationOwnerToken } from '../infra/security.js';
 import { DaemonNotRunning, callDaemon, panelPageUrl, query } from './daemon-client.js';
@@ -198,6 +200,30 @@ export function registerAppSurface(
   const act = (a: ById, action: string, body: unknown = {}) =>
     appRun(async () => callDaemon('POST', `/api/tasks/${await authorize(a)}/${action}`, body));
 
+  interface SetupSummaryPayload {
+    wizard_done?: unknown;
+    has_tasks?: unknown;
+    enabled_harnesses?: unknown;
+    hosts_connected?: unknown;
+  }
+
+  const toOnboarding = (
+    summary: SetupSummaryPayload,
+    fallbackHasTasks: boolean,
+    containerHost: string | undefined,
+  ) =>
+    buildOnboardingSnapshot({
+      wizardDone: Boolean(summary.wizard_done),
+      hasTasks: typeof summary.has_tasks === 'boolean' ? summary.has_tasks : fallbackHasTasks,
+      enabledHarnesses: Array.isArray(summary.enabled_harnesses)
+        ? summary.enabled_harnesses.filter((x): x is typeof HARNESS_IDS[number] => typeof x === 'string' && isHarnessId(x))
+        : HARNESS_IDS,
+      connectedHosts: Array.isArray(summary.hosts_connected)
+        ? summary.hosts_connected.filter((x) => typeof x === 'string' && isHostId(x))
+        : [],
+      containerHost,
+    });
+
   items.push(
     server.registerTool(
       'app_snapshot',
@@ -217,11 +243,13 @@ export function registerAppSurface(
               return { daemon_ok: true, mode: 'conversation', scope: 'expired', host_name: hostName, error: SCOPE_EXPIRED_MESSAGE, tasks: [] };
             }
             try {
-              const [list, health] = (await Promise.all([
+              const [list, health, summary] = (await Promise.all([
                 callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_token: entry.ownerToken })}`),
                 callDaemon('GET', '/api/health'),
-              ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json];
+                callDaemon('GET', '/api/setup/summary').catch((): SetupSummaryPayload => ({})),
+              ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload];
               const tasks = list.tasks ?? [];
+              const onboarding = toOnboarding(summary, tasks.length > 0, currentHost);
 
               let pendingSelect: string | null = null;
               if (pendingSelectTaskId !== null && tasks.some((t) => t.task_id === pendingSelectTaskId)) {
@@ -253,6 +281,7 @@ export function registerAppSurface(
                 latest_seq: list.latest_seq,
                 status_url: list.status_url,
                 selected_detail: selectedDetail,
+                onboarding,
                 ...(pendingSelect ? { pending_select_task_id: pendingSelect } : {}),
               };
             } catch (err) {
@@ -262,12 +291,15 @@ export function registerAppSurface(
           }
 
           try {
-            const [allList, health] = (await Promise.all([
+            const [allList, health, summary] = (await Promise.all([
               callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT })}`),
               callDaemon('GET', '/api/health'),
-            ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json];
-            const tasks = (allList.tasks ?? []).filter((t) => belongsToHost(t, currentHost));
+              callDaemon('GET', '/api/setup/summary').catch((): SetupSummaryPayload => ({})),
+            ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload];
+            const allTasks = allList.tasks ?? [];
+            const tasks = allTasks.filter((t) => belongsToHost(t, currentHost));
             const conversations = buildConversations(tasks);
+            const onboarding = toOnboarding(summary, allTasks.length > 0, currentHost);
 
             let pendingSelect: string | null = null;
             if (pendingSelectTaskId !== null && tasks.some((t) => t.task_id === pendingSelectTaskId)) {
@@ -300,6 +332,7 @@ export function registerAppSurface(
               latest_seq: allList.latest_seq,
               status_url: allList.status_url,
               selected_detail: selectedDetail,
+              onboarding,
               ...(pendingSelect ? { pending_select_task_id: pendingSelect } : {}),
             };
           } catch (err) {
@@ -366,6 +399,9 @@ export function registerAppSurface(
         },
       },
       (a) => appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_set_config', args: a })),
+    ),
+    server.registerTool('app_open_setup_window', { ...appOnly, inputSchema: {} }, () =>
+      appRun(async () => callDaemon('POST', '/api/panel/open', { setup: true })),
     ),
   );
 

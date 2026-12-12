@@ -3,9 +3,9 @@
  * 编译：pwsh -NoProfile -File scripts\build-job-guard.ps1 -Only tray
  *
  * 用法（由 Daemon 拉起，见 src/infra/win-process.ts launchTrayIcon）：
- *   lmss-tray.exe --parent-pid <daemonPid> --port <port> --node <node.exe> --cli <dist\cli\index.js> [--no-icon]
+ *   lmss-tray.exe --parent-pid <daemonPid> --port <port> --node <node.exe> --cli <dist\cli\index.js> [--data-dir <absDirPath>] [--no-icon]
  *
- * - 悬停提示 / 左键双击打开状态页 / 右键菜单仅两项：打开状态页、退出「让我看看」。
+ * - 悬停提示 / 左键双击打开（或前置激活已有）面板窗口 / 右键菜单：打开「让我看看」、接入与子代理…、退出「让我看看」。
  * - 退出前必须经 MessageBoxW 确认（默认焦点在“取消”）；确认后运行 `node <cli> stop`。
  *   主令牌绝不出现在命令行里：CLI 自己读 runtime.json。
  * - 监视父 Daemon：父进程一退出就删图标并退出，不留幽灵图标。
@@ -29,6 +29,8 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "lmss-window.h"
+
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -45,6 +47,7 @@
 #define WM_APP_PARENT_GONE (WM_APP + 2)
 #define ID_OPEN 101
 #define ID_EXIT 102
+#define ID_SETUP 103
 #define TRAY_UID 1
 /* 开机自启时任务栏可能还没就绪：挂图标失败就隔 2 秒再试。 */
 #define TIMER_ADD_ICON 1
@@ -68,6 +71,7 @@ static HICON g_icon;
 static int g_port;
 static const wchar_t *g_node;
 static const wchar_t *g_cli;
+static const wchar_t *g_dataDir;
 static int g_noIcon;
 static int g_iconAdded;
 static int g_dialogOpen;
@@ -123,14 +127,13 @@ static __declspec(noreturn) void quit_now(void)
 
 /* ---------------- 动作 ---------------- */
 
-/* 打开面板：运行 `"<node>" "<cli>" ui`（按用户默认浏览器开独立小窗，Firefox 等则普通打开），不等它结束；
- * 起不来时退回用默认浏览器打开面板地址。 */
-static void open_status_page(void)
+/* 运行 `"<node>" "<cli>" ui[ --setup]`，不等它结束；起不来时退回用默认浏览器打开面板地址。 */
+static void launch_cli_ui(const wchar_t *extraArgs, const wchar_t *fallbackPath)
 {
-    size_t cap = wcslen(g_node) + wcslen(g_cli) + 16;
+    size_t cap = wcslen(g_node) + wcslen(g_cli) + wcslen(extraArgs) + 16;
     wchar_t *cmd = (wchar_t *)malloc(cap * sizeof(wchar_t));
     if (cmd != NULL) {
-        swprintf_s(cmd, cap, L"\"%ls\" \"%ls\" ui", g_node, g_cli);
+        swprintf_s(cmd, cap, L"\"%ls\" \"%ls\" ui%ls", g_node, g_cli, extraArgs);
         STARTUPINFOW si;
         ZeroMemory(&si, sizeof(si));
         si.cb = sizeof(si);
@@ -144,9 +147,28 @@ static void open_status_page(void)
             return;
         }
     }
-    wchar_t url[64];
-    swprintf_s(url, ARRAYSIZE(url), L"http://127.0.0.1:%d/", g_port);
+    wchar_t url[96];
+    swprintf_s(url, ARRAYSIZE(url), L"http://127.0.0.1:%d%ls", g_port, fallbackPath);
     ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static void open_status_page(void)
+{
+    HWND existing = find_lmss_browser_window();
+    if (existing != NULL) {
+        focus_lmss_window(existing);
+        return;
+    }
+    launch_cli_ui(L"", L"/");
+}
+
+static void open_setup_wizard(void)
+{
+    HWND existing = find_lmss_browser_window();
+    if (existing != NULL) {
+        focus_lmss_window(existing);
+    }
+    launch_cli_ui(L" --setup", L"/?setup=1");
 }
 
 /* 运行 `"<node>" "<cli>" stop` 并等它结束；返回其退出码，起不来或超时返回 -1。 */
@@ -204,8 +226,22 @@ static void confirm_and_exit(void)
 
     g_quitting = 0;
     set_status(L"运行中");
-    MessageBoxW(g_hwnd, L"没能停止「让我看看」。请在终端运行 lmss stop 查看原因。", APP_TITLE,
-                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    if (g_dataDir != NULL) {
+        int openLogs = MessageBoxW(
+            g_hwnd,
+            L"没能正常停止「让我看看」，请稍后再试或在任务管理器中结束进程。\n\n是否打开日志文件夹查看原因？",
+            APP_TITLE,
+            MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+        if (openLogs == IDYES) {
+            ShellExecuteW(NULL, L"open", g_dataDir, NULL, NULL, SW_SHOWNORMAL);
+        }
+    } else {
+        MessageBoxW(
+            g_hwnd,
+            L"没能正常停止「让我看看」，请稍后再试或在任务管理器中结束进程。",
+            APP_TITLE,
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    }
     g_dialogOpen = 0;
 }
 
@@ -214,7 +250,9 @@ static void show_menu(void)
     if (g_dialogOpen) return;
     HMENU menu = CreatePopupMenu();
     if (menu == NULL) return;
-    AppendMenuW(menu, MF_STRING, ID_OPEN, L"打开状态页");
+    AppendMenuW(menu, MF_STRING, ID_OPEN, L"打开「让我看看」");
+    AppendMenuW(menu, MF_STRING, ID_SETUP, L"接入与子代理…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出「让我看看」");
     SetMenuDefaultItem(menu, ID_OPEN, FALSE);
     POINT pt;
@@ -241,6 +279,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == ID_OPEN) open_status_page();
+        else if (LOWORD(wp) == ID_SETUP) open_setup_wizard();
         else if (LOWORD(wp) == ID_EXIT) confirm_and_exit();
         return 0;
     case WM_APP_PARENT_GONE:
@@ -291,6 +330,18 @@ static int is_plain_file_path(const wchar_t *path)
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* 绝对路径的现存目录，不含引号。 */
+static int is_plain_dir_path(const wchar_t *path)
+{
+    if (path == NULL) return 0;
+    size_t n = wcslen(path);
+    int absolute = (n >= 3 && iswalpha(path[0]) && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) ||
+                   (n >= 2 && path[0] == L'\\' && path[1] == L'\\');
+    if (!absolute || wcschr(path, L'"') != NULL) return 0;
+    DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static int parse_args(int argc, wchar_t **argv, DWORD *parentPid)
 {
     unsigned long long pid = 0, port = 0;
@@ -310,6 +361,9 @@ static int parse_args(int argc, wchar_t **argv, DWORD *parentPid)
             g_node = v;
         } else if (wcscmp(a, L"--cli") == 0) {
             g_cli = v;
+        } else if (wcscmp(a, L"--data-dir") == 0) {
+            if (!is_plain_dir_path(v)) return 0;
+            g_dataDir = v;
         } else {
             return 0;
         }

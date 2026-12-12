@@ -38,6 +38,23 @@ test('launchTrayIcon：detached 拉起，命令行只有 PID / 端口 / 安装�
   onError!(new Error('EACCES'));
   assert.deepEqual(errors, ['EACCES']);
   assert.equal(resolveInstallLayout(CLI).trayExe, TRAY);
+
+  // 传了真实存在的 dataDir 时追加 --data-dir；不存在的目录自动忽略不破坏启动
+  assert.equal(launchTrayIcon({ ...opts, dataDir: dir }, (e) => errors.push(e.message), fakeSpawn), true);
+  assert.deepEqual(calls[1]!.args, [
+    '--parent-pid',
+    '42',
+    '--port',
+    '43900',
+    '--node',
+    'C:\\node\\node.exe',
+    '--cli',
+    'D:\\let-me-see-see\\dist\\cli\\index.js',
+    '--data-dir',
+    dir,
+  ]);
+  assert.equal(launchTrayIcon({ ...opts, dataDir: path.join(dir, 'missing-dir') }, (e) => errors.push(e.message), fakeSpawn), true);
+  assert.equal(calls[2]!.args.includes('--data-dir'), false);
 });
 
 const trayArgs = (parentPid: number | string, extra: string[] = []): string[] => [
@@ -80,13 +97,17 @@ test('lmss-tray.exe：父进程活着就常驻，父进程一退出立刻跟着�
   assert.equal(await Promise.race([done, timeout]), 0);
 });
 
-test('退出守卫：只有确认框点了“确定”才执行 stop；默认焦点在“取消”；菜单仅两项；文案写清影响', () => {
+test('退出守卫：只有确认框点了“确定”才执行 stop；默认焦点在“取消”；菜单三项；文案写清影响', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'native', 'lmss-tray.c'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(src, /MB_OKCANCEL \| MB_ICONWARNING \| MB_DEFBUTTON2/);
   assert.match(src, /if \(answer != IDOK\) \{\n\s+g_dialogOpen = 0;\n\s+return;\n\s+\}/);
   assert.equal(src.match(/run_lmss_stop\(\)/g)!.length, 1, 'stop 只有确认之后这一个调用点');
   assert.ok(src.indexOf('if (answer != IDOK)') < src.indexOf('run_lmss_stop()'));
-  assert.deepEqual([...src.matchAll(/AppendMenuW\(menu, MF_STRING, \w+, L"([^"]+)"\)/g)].map((m) => m[1]), ['打开状态页', '退出「让我看看」']);
+  assert.deepEqual([...src.matchAll(/AppendMenuW\(menu, MF_STRING, \w+, L"([^"]+)"\)/g)].map((m) => m[1]), [
+    '打开「让我看看」',
+    '接入与子代理…',
+    '退出「让我看看」',
+  ]);
   const text = /CONFIRM_TEXT\[\] =([\s\S]*?);\n/.exec(src)![1]!.replace(/"\s*\n\s*L"/g, '');
   for (const s of ['优雅关闭', '会中断', '续聊', '启动失败', '点开亲自聊的原生 CLI 终端窗口完全独立', '不会关闭', '无法收到新的子代理回报']) {
     assert.ok(text.includes(s), `确认框应写明：${s}`);

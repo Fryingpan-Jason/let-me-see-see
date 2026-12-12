@@ -26,7 +26,7 @@
 - Windows
 - Node.js 22.15 或更高
 - PowerShell 7
-- Visual Studio 或 Build Tools，带 C++（MSVC x64）组件，用来编译两个小的辅助程序
+- Visual Studio 或 Build Tools，带 C++（MSVC x64）组件，用来编译辅助程序
 - 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI
 
 ## 安装
@@ -38,28 +38,28 @@ npm ci --omit=optional --ignore-scripts
 ```
 
 ```powershell
-pwsh -NoProfile -File scripts\build-job-guard.ps1
+npm run build:native
 ```
 
 ```powershell
 npm run build
 ```
 
+构建完成后，直接双击仓库根目录的黄脸图标 `lmss.exe` 即可：
+
+- **首次使用**：后台进托盘并打开图形化接入向导，勾选你使用的聊天主控（Claude Code / Codex / Antigravity 及侧栏面板）与要启用的子代理，按提示一键完成接入（修改主控配置前会自动备份）。
+- **日常使用**：双击 `lmss.exe` 拉起后台进托盘并打开（或前置激活已有的）面板窗口；右下角托盘菜单也可随时打开面板、重开「接入与子代理…」或退出服务。
+
+进阶命令行用户也可以继续使用 `.\bin\lmss.cmd`（把仓库的 `bin` 目录加进 `PATH` 后直接敲 `lmss`），与双击 `lmss.exe` 零冲突：
+
 ```powershell
 .\bin\lmss.cmd setup
-```
-
-`setup` 会自动探测本机已安装的 Harness 按需启用、按需安装 Antigravity 侧栏插件，并列出各主控的 MCP 接入命令（不改动用户各家主控配置文件）。
-
-```powershell
 .\bin\lmss.cmd start
 ```
 
-启动后右下角出现托盘图标，双击打开面板。想直接敲 `lmss`，把仓库的 `bin` 目录加进 `PATH`。
-
 ## 接到主控上
 
-MCP 服务名固定为 `lmss`，入口是 `dist\mcp\server.js`。把下面的 `C:\path\to\let-me-see-see` 换成你的仓库位置。
+推荐直接通过 `lmss.exe` 打开的图形化「接入与子代理」向导自动接入；如果你想手动配置主控，MCP 服务名固定为 `lmss`，入口是 `dist\mcp\server.js`。把下面的 `C:\path\to\let-me-see-see` 换成你的仓库位置。
 
 **Claude Code**
 
@@ -94,7 +94,7 @@ env_vars = ["LMSS_CHILD"]
 
 | 命令 | 作用 |
 | --- | --- |
-| `lmss setup` | 探测本机 Harness、按需启用并配置侧栏插件，给出 MCP 接入指引 |
+| `lmss setup` | 探测本机 Harness、按需启用并配置侧栏插件；不传主控参数时只读输出 MCP 接入指引 |
 | `lmss enable <目标>` / `disable <目标>` | 启用或停用子代理（`claude` / `codex` / `agy`）或侧栏插件（`agy-panel`） |
 | `lmss start` / `stop` | 启动 / 停止后台服务 |
 | `lmss ui` | 打开面板 |
@@ -108,4 +108,4 @@ env_vars = ["LMSS_CHILD"]
 npm test
 ```
 
-测试前需要先编译过上面的辅助程序。改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。
+`npm test` 会自动编译原生辅助程序、主代码并运行全部测试（需已安装 MSVC x64 工具链）。改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。

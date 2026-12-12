@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
 import { createHttpServer, type LmssHttpServer } from '../src/daemon/http-server.js';
+import type { SetupOptions } from '../src/setup/setup-service.js';
 import { LocalAuthGuard } from '../src/infra/security.js';
 import { writeRuntimeInfo } from '../src/infra/runtime-file.js';
 import { TaskManager } from '../src/core/task-manager.js';
@@ -49,7 +50,16 @@ export interface TestServer {
   settle(id: string): Promise<void>;
 }
 
-export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: string) => void; setLaunchAtLogin?: (enabled: boolean) => Promise<void>; openDirectory?: (dir: string) => void } = {}): Promise<TestServer> {
+export async function startTestServer(
+  t: TestContext,
+  opts: {
+    openUiUrl?: (url: string) => void;
+    setLaunchAtLogin?: (enabled: boolean) => Promise<void>;
+    openDirectory?: (dir: string) => void;
+    setupOpts?: SetupOptions;
+    childGuard?: { isChildConnection(remotePort: number | undefined): Promise<boolean> };
+  } = {},
+): Promise<TestServer> {
   const dataDir = await makeDataDir(t);
   const config = new ConfigStore(path.join(dataDir, 'config.json'));
   await config.load();
@@ -79,10 +89,13 @@ export async function startTestServer(t: TestContext, opts: { openUiUrl?: (url: 
     registry,
     events,
     config,
+    dataDir,
     appRoot: path.join(REPO_ROOT, 'dist', 'mcp-app'), // npm test 先 build，真实状态页产物在这里
     onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
     onStopResponded: () => undefined,
     log: () => undefined,
+    ...(opts.setupOpts ? { setupOpts: opts.setupOpts } : {}),
+    ...(opts.childGuard ? { childGuard: opts.childGuard } : {}),
     ...(opts.openUiUrl ? { openUiUrl: opts.openUiUrl } : {}),
     ...(opts.openDirectory ? { openDirectory: opts.openDirectory } : {}),
     ...(opts.setLaunchAtLogin ? { setLaunchAtLogin: opts.setLaunchAtLogin } : {}),

@@ -79,11 +79,19 @@ export const HARNESSES: Readonly<Record<HarnessId, HarnessMeta>> = {
 export const HOST_IDS = ['claude', 'codex', 'antigravity'] as const;
 export type HostId = (typeof HOST_IDS)[number];
 
+const HOST_ID_SET: ReadonlySet<string> = new Set(HOST_IDS);
+
+export function isHostId(v: unknown): v is HostId {
+  return typeof v === 'string' && HOST_ID_SET.has(v);
+}
+
 export interface HostMeta {
   id: HostId;
   displayName: string;
   shortLabel: string;
+  setupLabel: string;
   brand: BrandKey;
+  family: HarnessId;
 }
 
 export const HOSTS: Readonly<Record<HostId, HostMeta>> = {
@@ -91,18 +99,24 @@ export const HOSTS: Readonly<Record<HostId, HostMeta>> = {
     id: 'claude',
     displayName: 'Claude',
     shortLabel: 'Claude',
+    setupLabel: 'Claude Code',
     brand: 'claude',
+    family: 'claude',
   },
   codex: {
     id: 'codex',
     displayName: 'Codex',
     shortLabel: 'Codex',
+    setupLabel: 'Codex',
     brand: 'codex',
+    family: 'codex',
   },
   antigravity: {
     id: 'antigravity',
     displayName: 'Antigravity',
     shortLabel: 'Antigravity',
+    setupLabel: 'Antigravity',
     brand: 'agy',
+    family: 'agy',
   },
 };

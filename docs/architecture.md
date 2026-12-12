@@ -6,7 +6,7 @@
 
 一个本机常驻的 Daemon 托管所有子代理进程；主控经 MCP（`src/mcp/`）走本地 HTTP 调它；用户在面板（Daemon 托管的网页，也可嵌进宿主侧栏）里看和接手。只支持 Windows。
 
-TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、前端框架和数据库。`native/` 下两个纯 C 小程序用 MSVC 编译。依赖精确锁版本，用 `npm ci --omit=optional --ignore-scripts` 安装（所以不能引入靠 optionalDependencies 下载二进制的包，TypeScript 锁在 6.x）。
+TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、前端框架和数据库。`native/` 下三个纯 C 程序用 MSVC 编译（根目录 `lmss.exe`、`bin/lmss-tray.exe`、`bin/job-guard.exe`）。依赖精确锁版本，用 `npm ci --omit=optional --ignore-scripts` 安装（所以不能引入靠 optionalDependencies 下载二进制的包，TypeScript 锁在 6.x）。
 
 ## 分层
 
@@ -14,12 +14,12 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| L0 | `src/shared/` | 类型、路径、协议工具、内建 Harness 与宿主元数据（`src/shared/harnesses.ts`）、模型清单、面板快照纯函数 |
-| L1 | `src/infra/` | 原子写盘、runtime.json、只读开关（`src/infra/config-file.ts`）、鉴权、Job Object、Windows 进程与桌面操作、Antigravity 侧栏插件（`src/infra/agy-plugin.ts`）、git 差量 |
+| L0 | `src/shared/` | 类型、路径（含 `setup-state.json`、`backups/host-config/`）、协议工具、内建 Harness 与宿主元数据（`src/shared/harnesses.ts`）、模型清单、面板快照与新人引导纯函数（`src/shared/onboarding.ts`） |
+| L1 | `src/infra/` | 原子写盘、runtime.json、只读开关与端口解析（`src/infra/config-file.ts`）、向导状态文件（`src/infra/setup-state-file.ts`）、鉴权、Job Object、Windows 进程与桌面操作（`src/infra/win-process.ts`）、注册表 PATH 现读与宿主进程探测（`src/infra/win-host.ts`）、Antigravity 侧栏插件（`src/infra/agy-plugin.ts`）、git 差量 |
 | L2 | `src/store/` | 配置、任务登记表、事件日志 |
 | L3 | `src/adapters/` | 每家一个文件，只跟官方 CLI 对话，经回调上报；不碰 store 和 core |
 | L4 | `src/core/` | 状态机与任务编排；不碰 HTTP 和 WebSocket，只认字符串连接号 |
-| L5 | `src/setup/` `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口与安装核心（`src/setup/setup-service.ts`）。不直接导入 adapters；mcp 只经 HTTP 与只读配置调 Daemon，cli 任务操作走 HTTP |
+| L5 | `src/setup/` `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口与安装核心（`src/setup/setup-service.ts`、`src/setup/host-connect.ts`、`src/setup/mcp-config-edit.ts`）。不直接导入 adapters；mcp 只经 HTTP 与只读配置调 Daemon，cli 任务操作走 HTTP |
 
 `core/` 内部：`task-manager`（唯一对外门面）→ `task-orchestrator` / `task-panel` → `task-process` → `task-handoff` → `task-native` / `task-turns` → `task-context` → `task-input`。
 
@@ -69,22 +69,33 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 - `registry.json`：任务卡片。
 - `events.jsonl` + `events-meta.json`：全局递增 `seq` 的事件日志。先落盘再唤醒等待者；裁剪时先写 meta 再重写 jsonl；读取不删除，游标过旧返回 `cursor_expired`。
 - `runtime.json`：运行中 Daemon 的 pid、端口、主令牌。
+- `setup-state.json`：图形接入向导完成状态与手动主控标记（`wizardCompletedAt`、`manualHosts`、`migratedFrom`）。
+- `backups/host-config/`：写入 Antigravity / Codex 主控 MCP 配置前保留的原文件备份（按宿主子目录保存，每家保留最近 10 份）。
 - `models-cache.json`：各已启用 Harness 的可用模型本地缓存（Daemon 后台异步刷新 `agy models`、同步 Codex `models_cache.json`；供 `GET /api/models`、面板换模型与 MCP 动态拼接 `spawn` 描述毫秒级读取，零冷启动阻塞）。
 
 写盘统一走 `infra/atomic-fs.ts`（串行队列 + 临时文件改名）。队列回调里不能再调同一队列的公开写函数，否则自锁。
 
 ## 进程与安全
 
-`native/job-guard.c` 一个程序几种模式：
+`native/` 下三个纯 C 程序（`lmss.c` 与 `lmss-tray.c` 共用 `native/lmss-window.h` 找窗并前置激活独立浏览器窗口）：
 
-- 默认：把子代理关进命名 Job Object，父进程一死整棵树销毁。
-- `--detach-launch`：脱离调用者启动 Daemon。
-- `--conn-guard`：查一条回环连接是不是来自子代理进程组（查完即关句柄，长期持有会让强杀失效）。
+- `lmss.exe`（`native/lmss.c` + `native/lmss.rc`，输出至仓库根目录）：无控制台 GUI 启动器。单实例互斥防连点；按 `LMSS_NODE` → `lmss.ini`（构建生成的 UTF-16LE BOM 配置）→ `PATH`（含 Scoop `.shim` 解包）→ 注册表 → 常见目录定位 Node.js ≥ 22.15（直接读 `VS_FIXEDFILEINFO`，零子进程开销）；检测已有「让我看看」独立浏览器窗口并执行 `node dist/cli/index.js launch`（支持 `--background` / `--setup` / `--dry-run`）。
+- `bin/lmss-tray.exe`（`native/lmss-tray.c` + `native/lmss-tray.rc`）：系统托盘常驻进程，右键菜单提供「打开「让我看看」」「接入与子代理…」「退出「让我看看」」，支持激活已有窗口或打开向导/日志目录。
+- `bin/job-guard.exe`（`native/job-guard.c`）：
+  - 默认：把子代理关进命名 Job Object，父进程一死整棵树销毁。
+  - `--detach-launch`：脱离调用者启动 Daemon。
+  - `--conn-guard`：查一条回环连接是不是来自子代理进程组（查完即关句柄，长期持有会让强杀失效）。
+  - `--list-processes`：输出进程快照 `<pid>\t<ppid>\t<exeName>`，供 `src/infra/win-host.ts` 探测运行中的主控进程并排除 Daemon 后代。
+
+Daemon 启动防双开竞态（`startDaemon`）：
+
+- 先调用零写盘 `readConfiguredPort` 解析端口，直接 `httpServer.listen(port, '127.0.0.1')` 抢占端口；若遇 `EADDRINUSE` 再读取 `runtime.json` 并探活 `/api/health`，确认已有 Daemon 在线则直接复用，消除双击并发启动时的写盘与双开竞态；监听成功后才加载 `ConfigStore` 并写入 `runtime.json`。
 
 访问控制：
 
 - 只监听 `127.0.0.1`，所有请求校验 `Host`。
 - 程序通道用 Bearer 主令牌；浏览器通道免登录，但非 GET 和 WebSocket 要求同源 `Origin`。每条路由的类别在 `daemon/api-routes.ts`。
+- `/api/setup/*`（`GET /api/setup/state`、`POST /api/setup/plan`、`POST /api/setup/apply`）只允许独立面板页的浏览器通道访问；`agy-sidecar` 与 MCP Apps 不暴露、不转发 setup 写接口。
 - 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
 - 子代理另带 `LMSS_CHILD=1`（过渡期同时兼容检测旧 `AGENTHUB_CHILD=1`）：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
 - 对外视图不含 `owner_token`。
@@ -109,13 +120,14 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 ## 安装与开关（`src/setup/`）
 
-- `src/setup/setup-service.ts` 提供 `inspectSetup` → `planSetup` → `applySetup` 三步纯数据接口（均带 `schema: 1`），CLI（`lmss setup` / `enable` / `disable`，支持 `--json`）与后续图形化安装向导共用同一套核心。
-- `lmss setup` 只修改 lmss 自身的 `config.json` 与配套插件（`agy-panel`）；各家主控的 MCP 配置只做只读检测并输出官方接入指引。
+- `src/setup/setup-service.ts` 提供 `inspectSetup` → `planSetup` → `applySetup` 三步纯数据接口（均带 `schema: 1` 与状态指纹 `fingerprint`），独立面板图形接入向导（`/api/setup/*`）与 CLI（`lmss setup` / `enable` / `disable`，支持 `--json`）共用同一套核心。
+- `src/setup/host-connect.ts` 与 `src/setup/mcp-config-edit.ts` 负责三家主控 MCP 配置的无损探测与可选接入/更新/移除（仅在用户显式勾选并确认后执行，CLI 不传主控参数时保持只读）：Claude Code 只走官方 `claude mcp` CLI（不改 `~/.claude.json`）；Antigravity 优先调 `agy mcp` CLI，不可用时对 `~/.gemini/config/mcp_config.json` 保格式原子写；Codex 在 `~/.codex/config.toml` 只维护 `# >>> lmss managed` / `# <<< lmss managed` 标记段（段外字节零改动）。修改主控配置前先备份至 `backups/host-config/`，写回前校验原文件 SHA256 防并发覆盖。
+- 探测环境时，Daemon 与向导可通过 `readFreshLookupEnv`（`src/infra/win-host.ts`）现读注册表 `HKLM` / `HKCU` 的 `Path` 与当前环境去重合并（不修改 `process.env`），使新装 CLI 点击「重新检测」后立即生效。
 - 子代理开关（`enabledHarnesses`）与侧栏配套插件（`agy-panel`）分开管理；已停用 Harness 的历史任务保留在面板中供只读查看与本地删除，不可续聊或起原生进程。
 
 ## 面板与交给主控
 
-- 面板是唯一界面，同一份页面跑在两种容器里：MCP Apps iframe，和 Daemon 的 `GET /`（经同源 `POST /api/panel/call` 调用）。
+- 面板是唯一界面，跑在独立面板页（`GET /`，含图形接入向导与主页新人上手引导）、MCP Apps iframe 以及 Antigravity 侧栏转发页里；其中接入向导只在独立窗口内调用 `/api/setup/*`，侧栏与 MCP Apps 通过工具请求 Daemon 拉起或前置独立向导窗口。
 - 面板按主控对话归组：宿主传 `conversation_id` 时由它确定性推导 `owner_token`，对外只露不可逆摘要。
 - 运行中不能插话，先停下再聊。人类回合不计无人值守轮数，过程不推给主控的 `wait`。
 - 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。

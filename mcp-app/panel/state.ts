@@ -75,6 +75,14 @@ export interface ConversationSummary {
   latest_at: string;
 }
 
+export interface OnboardingSnapshot {
+  wizard_done: boolean;
+  has_tasks: boolean;
+  master: { id: string; label: string } | null;
+  helpers: Array<{ id: string; label: string }>;
+  hosts_connected: string[];
+}
+
 export interface Snapshot {
   daemon_ok: boolean;
   mode?: 'conversation' | 'host_tree';
@@ -86,6 +94,8 @@ export interface Snapshot {
   tasks?: TaskView[];
   selected_detail?: Detail | null;
   pending_select_task_id?: string;
+  onboarding?: OnboardingSnapshot;
+  pending_open_setup?: boolean;
 }
 
 export const POLL_ACTIVE_MS = 2000;
@@ -154,6 +164,11 @@ export interface PanelState {
   modelPopAnchor: HTMLElement | null;
   modelPopData: ModelOptions | null;
   modelPopBusy: boolean;
+  onboarding: OnboardingSnapshot | null;
+  guideHelper: string;
+  guideExpanded: boolean;
+  setupBootChecked: boolean;
+  wizardOpen: boolean;
 }
 
 export const S: PanelState = {
@@ -189,6 +204,11 @@ export const S: PanelState = {
   modelPopAnchor: null,
   modelPopData: null,
   modelPopBusy: false,
+  onboarding: null,
+  guideHelper: '',
+  guideExpanded: false,
+  setupBootChecked: false,
+  wizardOpen: false,
 };
 
 export const GROUPS = ['需关注', '干活中', '待命'] as const;

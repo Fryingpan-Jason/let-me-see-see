@@ -1,23 +1,26 @@
-// Layer 5：Daemon 启动开关——装好所有组件、恢复断电前状态、写 runtime.json、听关闭信号体面收尾。
-// 允许导入：../shared/harnesses.js、../shared/paths.js、../infra/runtime-file.js、../infra/security.js、../infra/win-process.js、../store/*、
-//           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、
-//           ../infra/job-object.js（入站连接进程组守卫）。
+// Layer 5：Daemon 启动开关——零写盘抢占端口防双开竞态、装好所有组件、恢复断电前状态、老用户向导状态无感迁移、写 runtime.json、听关闭信号体面收尾。
+// 允许导入：../shared/harnesses.js、../shared/paths.js、../infra/runtime-file.js、../infra/config-file.js、../infra/security.js、
+//           ../infra/win-process.js、../infra/win-host.js、../store/*、../core/task-manager.js、../setup/setup-service.js、
+//           ./http-server.js、../infra/atomic-fs.js（写 daemon.log）、../infra/job-object.js（入站连接进程组守卫）。
 //
-// 由 `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
+// 由 `lmss.exe` / `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
 // 端口：config.json 的 port，可用 LMSS_PORT 覆写（只读 process.env，绝不修改）。
 
 import { HARNESS_IDS, type HarnessId } from '../shared/harnesses.js';
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
+import { readConfiguredPort } from '../infra/config-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
 import { detectHarnessExe, launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
+import { readFreshLookupEnv } from '../infra/win-host.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
 import { EventStore } from '../store/event-store.js';
 import { RegistryStore } from '../store/registry-store.js';
 import { TaskManager, type StopReport } from '../core/task-manager.js';
-import { createHttpServer, statusUrl } from './http-server.js';
+import { ensureLegacySetupState, type SetupOptions } from '../setup/setup-service.js';
+import { attachHttpServer, createPlaceholderHttpServer, createSetupSummaryCache, statusUrl, type LmssHttpServer } from './http-server.js';
 
 export interface DaemonHandle {
   port: number;
@@ -45,6 +48,8 @@ export interface StartDaemonOptions {
   refreshModels?: boolean;
   /** 首次启动且配置未显式指定 enabledHarnesses 时是否自动探测本机已装的子代理；默认仅真实桌面 Daemon（desktop === 'system'）开启。 */
   detectHarnesses?: boolean | (() => HarnessId[]);
+  /** 可选：测试注入的 SetupOptions（隔离 homeDir / env / cliRunner / processLister，避免单测扫真实宿主机）。 */
+  setupOpts?: SetupOptions;
 }
 
 export async function startDaemon(opts: StartDaemonOptions = {}): Promise<DaemonHandle> {
@@ -61,127 +66,180 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     throw new Error(`「让我看看」已在运行（pid ${existing.pid}，端口 ${existing.port}）`);
   }
 
-  const config = new ConfigStore(files.config);
-  await config.load();
-  const shouldDetect = opts.detectHarnesses ?? opts.desktop === 'system';
-  if (!config.hasExplicitEnabledHarnesses() && Boolean(shouldDetect)) {
-    const detected =
-      typeof opts.detectHarnesses === 'function'
-        ? opts.detectHarnesses()
-        : HARNESS_IDS.filter((id) => detectHarnessExe(id).found);
-    await config.patch({ enabledHarnesses: detected });
-    log(`首次启动自动探测已安装子代理：[${detected.join(', ')}]`);
-  }
-  const registry = new RegistryStore(files.registry);
-  await registry.load();
-  const events = new EventStore({
-    eventsPath: files.events,
-    metaPath: files.eventsMeta,
-    retention: () => {
-      const c = config.get();
-      return { maxTotal: c.eventRetentionMaxTotal, days: c.eventRetentionDays };
-    },
-  });
-  await events.load();
-
-  const layout = resolveInstallLayout(process.argv[1]);
-  const desktop = opts.desktop === 'system' ? realDesktop(layout, log) : (opts.desktop ?? null);
-
-  const tm = new TaskManager({ registry, events, config, log, modelsCachePath: files.modelsCache });
-  await tm.recoverAfterRestart();
-
-  const port = parsePort(process.env.LMSS_PORT) ?? config.get().port;
-  const guard = new LocalAuthGuard(port);
-  const startedAt = new Date().toISOString();
-  // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
-  const childGuard = new ProcessGroupGuard({ port, log });
-  const unobserveJobs = observeJobs(childGuard);
-
-  let stopping: Promise<StopReport> | null = null;
-  const stopTasks = (): Promise<StopReport> => (stopping ??= tm.gracefulStopAll());
-
-  const server = createHttpServer({
-    port,
-    startedAt,
-    guard,
-    tm,
-    registry,
-    events,
-    config,
-    childGuard,
-    appRoot: opts.appRoot ?? layout.appRoot,
-    onStopRequested: async () => {
-      log('收到 lmss stop，开始优雅停机');
-      return stopTasks();
-    },
-    ...(desktop
-      ? {
-          openUiUrl: (url: string) => desktop.openUiUrl(url),
-          setLaunchAtLogin: (on: boolean) => desktop.setLaunchAtLogin(on),
-          ...(desktop.openDirectory ? { openDirectory: (dir: string) => desktop.openDirectory!(dir) } : {}),
-        }
-      : {}),
-    onStopResponded: () => {
-      void finalize().then(() => exit(0));
-    },
-    log,
-  });
-
+  // 零写盘先占端口：抢不到端口（如并发双开遇 EADDRINUSE）时绝不写 config.json / registry.json / events.jsonl
+  const port = await readConfiguredPort(dataDir, process.env);
+  const rawServer = createPlaceholderHttpServer();
   await new Promise<void>((resolve, reject) => {
-    const onListenError = (err: Error): void => {
-      unobserveJobs();
-      childGuard.close();
-      reject(err);
+    const onListenError = (err: NodeJS.ErrnoException): void => {
+      const msg =
+        err.code === 'EADDRINUSE'
+          ? `端口 ${port} 已被占用，Daemon 退出`
+          : `端口 ${port} 监听失败（${err.code ?? err.message}），Daemon 退出`;
+      void writeLog(msg).finally(() => reject(err));
     };
-    server.once('error', onListenError);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', onListenError);
+    rawServer.once('error', onListenError);
+    rawServer.listen(port, '127.0.0.1', () => {
+      rawServer.off('error', onListenError);
       resolve();
     });
   });
-  await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt }, dataDir);
-  log(`let-me-see-see Daemon 已启动：${statusUrl(port)}（数据目录 ${dataDir}）`);
 
-  // 后台刷新模型清单缓存（如 `agy models` 需 ~7s），绝不阻塞 Daemon 启动与 MCP 冷启动
-  if (opts.refreshModels ?? opts.desktop === 'system') {
-    void tm.refreshModelCatalog().catch((err: Error) => log(`后台刷新模型清单失败（不影响使用）：${err.message}`));
-  }
+  let tm: TaskManager | undefined;
+  let childGuard: ProcessGroupGuard | undefined;
+  let unobserveJobs: (() => void) | undefined;
+  let server: LmssHttpServer | undefined;
 
-  // runtime.json 已写好，托盘的「退出」才能经 lmss stop 找到本进程；托盘失败绝不影响 Daemon
   try {
-    desktop?.launchTray({ parentPid: process.pid, port });
-  } catch (err) {
-    log(`系统托盘启动失败（不影响使用）：${(err as Error).message}`);
-  }
+    const config = new ConfigStore(files.config);
+    await config.load();
+    const hadExplicitBeforeBoot = config.hasExplicitEnabledHarnesses();
+    const shouldDetect = opts.detectHarnesses ?? opts.desktop === 'system';
+    if (!hadExplicitBeforeBoot && Boolean(shouldDetect)) {
+      const detected =
+        typeof opts.detectHarnesses === 'function'
+          ? opts.detectHarnesses()
+          : (() => {
+              const freshEnv = readFreshLookupEnv(process.env);
+              return HARNESS_IDS.filter((id) => detectHarnessExe(id, freshEnv).found);
+            })();
+      await config.patch({ enabledHarnesses: detected });
+      log(`首次启动自动探测已安装子代理：[${detected.join(', ')}]`);
+    }
 
-  let finalized: Promise<void> | null = null;
-  function finalize(): Promise<void> {
-    return (finalized ??= (async () => {
-      await stopTasks();
-      server.closeWebSockets(); // attach 端收到 1001 后在后台重连、不打扰原生 CLI；状态页显示“已断开”
-      await new Promise<void>((r) => {
-        server.close(() => r());
-        server.closeAllConnections();
+    const registry = new RegistryStore(files.registry);
+    await registry.load();
+    const events = new EventStore({
+      eventsPath: files.events,
+      metaPath: files.eventsMeta,
+      retention: () => {
+        const c = config.get();
+        return { maxTotal: c.eventRetentionMaxTotal, days: c.eventRetentionDays };
+      },
+    });
+    await events.load();
+
+    const layout = resolveInstallLayout(process.argv[1]);
+    const desktop = opts.desktop === 'system' ? realDesktop(layout, dataDir, log) : (opts.desktop ?? null);
+
+    tm = new TaskManager({ registry, events, config, log, modelsCachePath: files.modelsCache });
+    await tm.recoverAfterRestart();
+
+    // 老用户无感迁移：已有任务或启动前已显式写过 enabledHarnesses 时回填 setup-state.json（空 dataDir 单测零外部探测）
+    const hasTasks = registry.listTasks({ limit: 1 }).tasks.length > 0;
+    if (hasTasks || hadExplicitBeforeBoot) {
+      await ensureLegacySetupState({
+        dataDir,
+        ...opts.setupOpts,
+        hasTasks,
+        useFreshPath:
+          opts.setupOpts?.useFreshPath ?? (opts.setupOpts?.env === undefined && opts.desktop === 'system'),
       });
-      unobserveJobs();
-      childGuard.close();
-      await clearRuntimeInfo(dataDir);
-      await writeLog('let-me-see-see Daemon 已停止'); // 退出前必须真正落盘
-    })());
-  }
+    }
 
-  return {
-    port,
-    pid: process.pid,
-    async stop() {
-      const report = await stopTasks();
-      await finalize();
-      return report;
-    },
-  };
+    const summaryCache = createSetupSummaryCache({
+      dataDir,
+      ...(opts.setupOpts ? { setupOpts: opts.setupOpts } : {}),
+      scanHosts: opts.desktop === 'system' || opts.setupOpts !== undefined,
+    });
+
+    const guard = new LocalAuthGuard(port);
+    const startedAt = new Date().toISOString();
+    // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
+    childGuard = new ProcessGroupGuard({ port, log });
+    unobserveJobs = observeJobs(childGuard);
+
+    let stopping: Promise<StopReport> | null = null;
+    const activeTm = tm;
+    const stopTasks = (): Promise<StopReport> => (stopping ??= activeTm.gracefulStopAll());
+
+    let finalized: Promise<void> | null = null;
+    const activeGuard = childGuard;
+    const activeUnobserve = unobserveJobs;
+    const finalize = (): Promise<void> =>
+      (finalized ??= (async () => {
+        await stopTasks();
+        server?.closeWebSockets(); // attach 端收到 1001 后在后台重连、不打扰原生 CLI；状态页显示“已断开”
+        await new Promise<void>((r) => {
+          rawServer.close(() => r());
+          rawServer.closeAllConnections();
+        });
+        activeUnobserve();
+        activeGuard.close();
+        await clearRuntimeInfo(dataDir);
+        await writeLog('let-me-see-see Daemon 已停止'); // 退出前必须真正落盘
+      })());
+
+    server = attachHttpServer(rawServer, {
+      port,
+      startedAt,
+      guard,
+      tm,
+      registry,
+      events,
+      config,
+      dataDir,
+      ...(opts.setupOpts ? { setupOpts: opts.setupOpts } : {}),
+      getSetupSummary: () => summaryCache.get(),
+      onSetupReport: (report) => summaryCache.updateFromReport(report),
+      childGuard,
+      appRoot: opts.appRoot ?? layout.appRoot,
+      onStopRequested: async () => {
+        log('收到 lmss stop，开始优雅停机');
+        return stopTasks();
+      },
+      ...(desktop
+        ? {
+            openUiUrl: (url: string) => desktop.openUiUrl(url),
+            setLaunchAtLogin: (on: boolean) => desktop.setLaunchAtLogin(on),
+            ...(desktop.openDirectory ? { openDirectory: (dir: string) => desktop.openDirectory!(dir) } : {}),
+          }
+        : {}),
+      onStopResponded: () => {
+        void finalize().then(() => exit(0));
+      },
+      log,
+    });
+
+    await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt }, dataDir);
+    log(`let-me-see-see Daemon 已启动：${statusUrl(port)}（数据目录 ${dataDir}）`);
+
+    // 后台刷新模型清单缓存（如 `agy models` 需 ~7s），绝不阻塞 Daemon 启动与 MCP 冷启动
+    if (opts.refreshModels ?? opts.desktop === 'system') {
+      void tm.refreshModelCatalog().catch((err: Error) => log(`后台刷新模型清单失败（不影响使用）：${err.message}`));
+    }
+
+    // runtime.json 已写好，托盘的「退出」才能经 lmss stop 找到本进程；托盘失败绝不影响 Daemon
+    try {
+      desktop?.launchTray({ parentPid: process.pid, port });
+    } catch (err) {
+      log(`系统托盘启动失败（不影响使用）：${(err as Error).message}`);
+    }
+
+    return {
+      port,
+      pid: process.pid,
+      async stop() {
+        const report = await stopTasks();
+        await finalize();
+        return report;
+      },
+    };
+  } catch (err) {
+    tm?.clearAllTimers();
+    server?.closeWebSockets();
+    unobserveJobs?.();
+    childGuard?.close();
+    rawServer.closeAllConnections();
+    await new Promise<void>((r) => rawServer.close(() => r()));
+    throw err;
+  }
 }
 
-function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (message: string) => void): DesktopIntegration {
+function realDesktop(
+  layout: ReturnType<typeof resolveInstallLayout>,
+  dataDir: string,
+  log: (message: string) => void,
+): DesktopIntegration {
   const trayFailed = (why: string): void => log(`系统托盘启动失败（不影响使用）：${why}`);
   return {
     openUiUrl: (url) => void openPanelWindow(url),
@@ -189,19 +247,12 @@ function realDesktop(layout: ReturnType<typeof resolveInstallLayout>, log: (mess
     setLaunchAtLogin: (enabled) => setLaunchAtLogin(enabled, layout),
     launchTray: ({ parentPid, port }) => {
       const started = launchTrayIcon(
-        { trayExe: layout.trayExe, parentPid, port, nodeExe: layout.nodeExe, cliEntryJs: layout.cliEntryJs },
+        { trayExe: layout.trayExe, parentPid, port, nodeExe: layout.nodeExe, cliEntryJs: layout.cliEntryJs, dataDir },
         (err) => trayFailed(err.message),
       );
       if (!started) trayFailed(`缺少 ${layout.trayExe}（运行 scripts/build-job-guard.ps1 编译）`);
     },
   };
-}
-
-function parsePort(raw: string | undefined): number | null {
-  if (raw === undefined || raw.trim() === '') return null;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error(`LMSS_PORT 必须是 1024–65535 的整数：${raw}`);
-  return n;
 }
 
 async function isHealthy(port: number, token: string): Promise<boolean> {

@@ -46,7 +46,10 @@ export function assertHarnessEnabled(raw: string, enabled: readonly HarnessType[
     throw new TaskError('harness_unavailable', `不支持的子代理类型：${JSON.stringify(raw)}`);
   }
   if (!enabled.includes(raw)) {
-    throw new TaskError('harness_unavailable', `子代理 ${raw} 当前未启用，请运行 lmss enable ${raw}`);
+    throw new TaskError(
+      'harness_unavailable',
+      `子代理 ${raw} 当前未启用，请在「让我看看」设置 →「接入与子代理」中开启（或运行 lmss enable ${raw}）`,
+    );
   }
   return raw;
 }

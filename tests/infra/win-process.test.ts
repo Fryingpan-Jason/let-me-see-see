@@ -152,3 +152,24 @@ test('detectHarnessExe：找到返回 found=true 与 exe；找不到返回 found
   assert.equal(miss.found, false);
   if (!miss.found) assert.match(miss.error, /agy\.exe/);
 });
+
+test('resolveRealExe：首次未找到时可经注册表 HKLM/HKCU Environment\\Path 展开 %VAR% 重试找到新装 CLI，且绝不改动 process.env', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const newBin = path.join(dir, 'fresh-cli');
+  fs.mkdirSync(newBin, { recursive: true });
+  const agyExe = path.join(newBin, 'agy.exe');
+  fs.writeFileSync(agyExe, '');
+
+  const envPathBefore = process.env.PATH;
+  const fakeReg = (args: string[]): string => {
+    const key = args[1] ?? '';
+    if (key.startsWith('HKCU\\')) {
+      return `HKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\fresh-cli\r\n`;
+    }
+    return `HKEY_LOCAL_MACHINE\\...\r\n    Path    REG_SZ    C:\\nowhere\r\n`;
+  };
+
+  const found = resolveRealExe('agy', { PATH: '', USERPROFILE: dir }, fakeReg);
+  assert.equal(found, agyExe);
+  assert.equal(process.env.PATH, envPathBefore, '绝不修改 process.env.PATH');
+});

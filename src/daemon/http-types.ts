@@ -1,14 +1,22 @@
 // Layer 5：Daemon HTTP 门面的公共类型与地址工具（依赖注入入参、服务器返回类型、状态页地址）。
-// 允许导入：node:http（仅类型）、../infra/security.js（仅类型）、../store/*（仅类型）、../core/task-manager.js（仅类型）。
+// 允许导入：node:http（仅类型）、../shared/harnesses.js（仅类型）、../infra/security.js（仅类型）、../store/*（仅类型）、
+//           ../core/task-manager.js（仅类型）、../setup/setup-service.js（仅类型）。
 //
 // - 只放类型与 statusUrl：不含任何运行时状态，所有 daemon 内部模块都可以放心导入，不会形成环。
 
 import type http from 'node:http';
+import type { HostId } from '../shared/harnesses.js';
 import type { LocalAuthGuard } from '../infra/security.js';
 import type { ConfigStore } from '../store/config-store.js';
 import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
 import type { StopReport, TaskManager } from '../core/task-manager.js';
+import type { SetupOptions, SetupReport } from '../setup/setup-service.js';
+
+export interface SetupSummary {
+  wizardDone: boolean;
+  connectedHosts: HostId[];
+}
 
 export interface HttpServerDeps {
   port: number;
@@ -20,6 +28,14 @@ export interface HttpServerDeps {
   config: ConfigStore;
   /** 面板构建产物目录（dist/mcp-app）；首页 / 与 /panel 读其中的 panel.html。 */
   appRoot: string;
+  /** 数据目录（供 /api/setup/* 与向导状态读取）。 */
+  dataDir?: string;
+  /** 可选：测试注入的 SetupOptions（隔离 homeDir / env / cliRunner / processLister，绝不碰宿主机真实配置）。 */
+  setupOpts?: SetupOptions;
+  /** 可选：读取向导完成态与已接入主控摘要（main 注入 60s TTL 缓存）。 */
+  getSetupSummary?: () => Promise<SetupSummary>;
+  /** 可选：/api/setup/state 或 /api/setup/apply 拿到最新 SetupReport 后立即同步刷新摘要缓存。 */
+  onSetupReport?: (report: SetupReport) => void;
   /** POST /api/daemon/stop：执行优雅停机并返回统计（不关 HTTP 服务）。 */
   onStopRequested: () => Promise<StopReport>;
   /** stop 的响应发完之后调用：关服务、清 runtime.json、退出进程。 */

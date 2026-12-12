@@ -35,7 +35,24 @@ const CODEX_NATIVE_SUBPATH = [
   'codex.exe',
 ];
 
-export function resolveRealExe(harness: HarnessType, env: ExeLookupEnv = process.env): string {
+export function resolveRealExe(
+  harness: HarnessType,
+  env: ExeLookupEnv = process.env,
+  regQuery?: RegQuery,
+): string {
+  try {
+    return resolveRealExeOnce(harness, env);
+  } catch (err) {
+    if (!(err instanceof ExeNotFoundError) || (env !== process.env && regQuery === undefined)) {
+      throw err;
+    }
+    const freshEnv = buildFreshExeLookupEnv(env, regQuery ?? defaultRegQuery);
+    if (!freshEnv) throw err;
+    return resolveRealExeOnce(harness, freshEnv);
+  }
+}
+
+function resolveRealExeOnce(harness: HarnessType, env: ExeLookupEnv): string {
   switch (harness) {
     case 'claude': {
       const onPath = findOnPath(['claude.exe'], env);
@@ -106,6 +123,7 @@ export function unwrapScoopShim(exe: string): string {
 /** 安装布局：由任一编译后的入口文件（dist/<层>/<文件>.js）反推出仓库根与各入口。 */
 export interface InstallLayout {
   root: string;
+  launcherExe: string;
   nodeExe: string;
   cliEntryJs: string;
   daemonEntryJs: string;
@@ -122,6 +140,7 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
   const root = path.dirname(distDir);
   return {
     root,
+    launcherExe: path.join(root, 'lmss.exe'),
     nodeExe: process.execPath,
     cliEntryJs: path.join(distDir, 'cli', 'index.js'),
     daemonEntryJs: path.join(distDir, 'daemon', 'main.js'),
@@ -185,6 +204,62 @@ type RegQuery = (args: string[]) => string;
 const defaultRegQuery: RegQuery = (args) =>
   execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe'), args, { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
 
+const REG_MACHINE_ENV = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment';
+const REG_USER_ENV = 'HKCU\\Environment';
+
+function readRegEnvironmentPath(key: string, regQuery: RegQuery): string | null {
+  try {
+    const out = regQuery(['query', key, '/v', 'Path']);
+    const m = /^\s*path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im.exec(out);
+    return m?.[1]?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function expandEnvPercentVars(raw: string, baseEnv: ExeLookupEnv): string {
+  const lower = new Map<string, string>();
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === 'string') lower.set(k.toLowerCase(), v);
+  }
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (typeof v === 'string') lower.set(k.toLowerCase(), v);
+  }
+  return raw.replace(/%([^%]+)%/g, (full, name: string) => lower.get(name.toLowerCase()) ?? full);
+}
+
+/** 现读一次 HKLM + HKCU 的 Environment\Path，展开 %VAR% 合并进临时 ExeLookupEnv（绝不修改 process.env）。 */
+function buildFreshExeLookupEnv(baseEnv: ExeLookupEnv, regQuery: RegQuery): ExeLookupEnv | null {
+  const machineRaw = readRegEnvironmentPath(REG_MACHINE_ENV, regQuery);
+  const userRaw = readRegEnvironmentPath(REG_USER_ENV, regQuery);
+  if (machineRaw === null && userRaw === null) return null;
+
+  const existingPath = baseEnv.PATH ?? baseEnv.Path ?? '';
+  const parts: string[] = [];
+  if (machineRaw) parts.push(expandEnvPercentVars(machineRaw, baseEnv));
+  if (userRaw) parts.push(expandEnvPercentVars(userRaw, baseEnv));
+  if (existingPath) parts.push(existingPath);
+
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const seg of parts.join(';').split(';')) {
+    const dir = seg.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    const norm = path.win32.normalize(dir);
+    const root = path.win32.parse(norm).root;
+    const key = (norm.length > root.length ? norm.replace(/\\+$/, '') : norm).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(dir);
+  }
+
+  return {
+    PATH: merged.join(';'),
+    USERPROFILE: baseEnv.USERPROFILE,
+    LOCALAPPDATA: baseEnv.LOCALAPPDATA,
+  };
+}
+
 /**
  * 读用户自己设的默认浏览器可执行文件路径；读不到返回 null。
  * 新版 Windows 记在 UrlAssociations\https\UserChoiceLatest\ProgId，旧位置 UserChoice 可能残留旧值，所以先新后旧。
@@ -239,6 +314,7 @@ export interface TrayLaunchOptions {
   port: number;
   nodeExe: string;
   cliEntryJs: string;
+  dataDir?: string;
 }
 
 /**
@@ -250,6 +326,9 @@ export interface TrayLaunchOptions {
 export function launchTrayIcon(opts: TrayLaunchOptions, onError: (err: Error) => void, spawnFn: typeof spawn = spawn): boolean {
   if (!isFile(opts.trayExe)) return false;
   const args = ['--parent-pid', String(opts.parentPid), '--port', String(opts.port), '--node', opts.nodeExe, '--cli', opts.cliEntryJs];
+  if (opts.dataDir && path.win32.isAbsolute(opts.dataDir) && !opts.dataDir.includes('"') && isDirectory(opts.dataDir)) {
+    args.push('--data-dir', opts.dataDir);
+  }
   const child = spawnFn(opts.trayExe, args, { detached: true, stdio: 'ignore' });
   child.on('error', onError);
   child.unref();
@@ -273,12 +352,12 @@ const runRegExe: RegRunner = (args) =>
   });
 
 /**
- * 写 / 删当前用户的开机自启项。命令经 job-guard --detach-launch 静默拉起 Daemon（job-guard 的清单声明了
- * 不自动分配控制台，Windows 11 24H2 起开机不闪黑框）。参数数组直接交给 reg.exe，绝不经 cmd.exe。
+ * 写 / 删当前用户的开机自启项。优先写无黑框启动器 `"<launcherExe>" --background`；
+ * 未编译 launcherExe 时回落 `job-guard --detach-launch`。参数数组直接交给 reg.exe，绝不经 cmd.exe。
  */
 export async function setLaunchAtLogin(
   enabled: boolean,
-  layout: Pick<InstallLayout, 'jobGuardExe' | 'nodeExe' | 'daemonEntryJs'>,
+  layout: Pick<InstallLayout, 'jobGuardExe' | 'nodeExe' | 'daemonEntryJs'> & { launcherExe?: string },
   runReg: RegRunner = runRegExe,
 ): Promise<void> {
   if (!enabled) {
@@ -287,10 +366,15 @@ export async function setLaunchAtLogin(
     if ((await runReg(['query', RUN_KEY, '/v', RUN_VALUE])) === 0) throw new Error('删除开机自启项失败');
     return;
   }
-  const paths = [layout.jobGuardExe, layout.nodeExe, layout.daemonEntryJs];
-  const missing = paths.find((p) => !isFile(p));
-  if (missing) throw new Error(`找不到 ${missing}（先编译再打开开机自启）`);
-  const command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
+  let command: string;
+  if (layout.launcherExe && isFile(layout.launcherExe)) {
+    command = `"${layout.launcherExe}" --background`;
+  } else {
+    const paths = [layout.jobGuardExe, layout.nodeExe, layout.daemonEntryJs];
+    const missing = paths.find((p) => !isFile(p));
+    if (missing) throw new Error(`找不到 ${missing}（先编译再打开开机自启）`);
+    command = `"${layout.jobGuardExe}" --detach-launch -- "${layout.nodeExe}" "${layout.daemonEntryJs}"`;
+  }
   if (command.length > RUN_COMMAND_MAX) throw new Error(`启动命令超过 ${RUN_COMMAND_MAX} 字符，请把 let-me-see-see 放到更短的目录`);
   if ((await runReg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', command, '/f'])) !== 0) {
     throw new Error('写入开机自启项失败');
@@ -379,6 +463,14 @@ function pathDirs(env: ExeLookupEnv): string[] {
 function isFile(p: string): boolean {
   try {
     return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
   } catch {
     return false;
   }

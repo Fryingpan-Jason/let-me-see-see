@@ -351,7 +351,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         sendJson(res, 200, await fn(args));
       },
     },
-    // 主控 open_panel（Claude 等）：开面板小窗或让已开的小窗选中任务。只认主令牌。
+    // 主控 open_panel（Claude 等）及 CLI / 托盘打开面板与向导：开面板小窗或让已开的小窗选中任务 / 弹向导。只认主令牌。
     {
       method: 'POST',
       pattern: /^\/api\/panel\/open$/,
@@ -361,7 +361,14 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const raw = b.task_id;
         const task = typeof raw === 'string' || typeof raw === 'number' ? normalizeTaskId(String(raw)) : null;
         const host = typeof b.host === 'string' ? b.host : undefined;
-        sendJson(res, 200, { result: windows.openPanelWindow(task, host) });
+        const setup = optBool(b, 'setup');
+        const openLocally = optBool(b, 'open_locally');
+        sendJson(res, 200, {
+          result: windows.openPanelWindow(task, host, {
+            ...(setup !== undefined ? { setup } : {}),
+            ...(openLocally !== undefined ? { openLocally } : {}),
+          }),
+        });
       },
     },
     {

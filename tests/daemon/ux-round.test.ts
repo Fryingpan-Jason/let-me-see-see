@@ -158,7 +158,7 @@ test('MCP 文案：spawn 带实时模型清单、三档难度选型与“禁止�
   assert.doesNotMatch(spawn, /deepseek-flash|\bdsh\b/i, 'spawn 文案不含已移除的 DSH');
   const wait = TOOL_DESCRIPTIONS.wait;
   for (const s of ['defaults to 45', '50 seconds or less', '`still_running`', 'same `after_seq`']) assert.ok(wait.includes(s), `wait 描述应含 ${s}`);
-  assert.match(NOT_RUNNING_MESSAGE, /用户在自己的独立终端里执行 lmss start/);
+  assert.match(NOT_RUNNING_MESSAGE, /请让用户双击打开「让我看看」\(lmss\.exe\) 启动后台服务/);
   assert.match(NOT_RUNNING_MESSAGE, /不要在主控的沙箱命令框里直接启动/);
 });
 

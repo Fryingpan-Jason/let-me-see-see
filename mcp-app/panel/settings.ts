@@ -4,6 +4,7 @@ import { el } from '../common.js';
 import { closeMenu } from './list.js';
 import { call } from './api.js';
 import { dialogEl, toast } from './dom.js';
+import { requestOpenSetupWizard } from './setup-wizard.js';
 
 export interface Settings {
   authWrapperPrompt: string;
@@ -31,11 +32,31 @@ export async function openSettings(): Promise<void> {
   } catch (err) {
     return toast((err as Error).message, 'error');
   }
+  const close = (): void => {
+    dialogEl.hidden = true;
+    dialogEl.replaceChildren();
+    dialogEl.onclick = null;
+  };
   const card = el('div', 'dialog settings');
   card.setAttribute('role', 'dialog');
   card.setAttribute('aria-modal', 'true');
   card.setAttribute('aria-label', '设置');
   card.append(el('div', 'dialog-title', '设置'));
+
+  const banner = el('div', 'setup-banner');
+  const bannerInfo = el('div', 'setup-banner-info');
+  bannerInfo.append(
+    el('div', 'setup-banner-title', '接入与子代理'),
+    el('div', 'setup-banner-sub', '管理在哪儿聊天接入 lmss、启用哪些干活帮手'),
+  );
+  const setupBtn = el('button', 'btn small', '配置…');
+  setupBtn.type = 'button';
+  setupBtn.onclick = () => {
+    close();
+    requestOpenSetupWizard();
+  };
+  banner.append(bannerInfo, setupBtn);
+  card.append(banner);
   const inputs = new Map<keyof Settings, HTMLInputElement | HTMLTextAreaElement>();
   for (const [key, label, kind, max] of SETTING_FIELDS) {
     const row = el('label', kind === 'bool' ? 'setting check' : 'setting');
@@ -69,10 +90,6 @@ export async function openSettings(): Promise<void> {
   card.append(msg, actions);
   dialogEl.replaceChildren(card);
   dialogEl.hidden = false;
-  const close = (): void => {
-    dialogEl.hidden = true;
-    dialogEl.replaceChildren();
-  };
   dialogEl.onclick = (e) => e.target === dialogEl && close();
   cancel.onclick = close;
   save.onclick = async () => {

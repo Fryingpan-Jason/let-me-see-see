@@ -6,6 +6,7 @@ import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, S, convOp
 import { closeMenu, openMasterOf, select } from './list.js';
 import { render } from './render.js';
 import { toast } from './dom.js';
+import { requestOpenSetupWizard } from './setup-wizard.js';
 
 export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.0', autoResize: false, displayModes: ['inline', 'fullscreen'] });
 
@@ -29,7 +30,7 @@ const transport: PanelTransport = DIRECT
           if (sidecarToken) headers['X-Sidecar-Token'] = sidecarToken;
           r = await fetch('/api/panel/call', { method: 'POST', headers, body: JSON.stringify({ name, args }) });
         } catch {
-          throw new Error('连不上「让我看看」。请在独立终端运行 lmss start。');
+          throw new Error('连不上「让我看看」。请双击打开 lmss.exe 启动，页面会自动连上。');
         }
         const body = (await r.json().catch(() => ({}))) as { error?: string };
         if (!r.ok) throw new Error(body.error || `操作失败（${r.status}）`);
@@ -107,11 +108,12 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
   if (snap.host_name) S.hostName = snap.host_name;
   S.conversations = Array.isArray(snap.conversations) ? snap.conversations : [];
   S.daemonError = !snap.daemon_ok
-    ? '连不上「让我看看」。请在独立终端运行 lmss start。'
+    ? '连不上「让我看看」。请双击打开 lmss.exe 启动，页面会自动连上。'
     : snap.scope === 'expired'
       ? (snap.error ?? '这个面板绑定的对话已失效。')
       : '';
   if (S.daemonError) return render();
+  if (snap.onboarding !== undefined) S.onboarding = snap.onboarding;
 
   S.tasks = snap.tasks ?? [];
   if (snap.pending_select_task_id && S.tasks.some((t) => t.task_id === snap.pending_select_task_id)) {
@@ -138,6 +140,21 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
   }
   render();
   applyFollow();
+  if (DIRECT && !sidecarToken) {
+    let shouldOpenSetup = snap.pending_open_setup === true;
+    if (!S.setupBootChecked) {
+      S.setupBootChecked = true;
+      const params = new URLSearchParams(location.search);
+      const fromUrl = params.get('setup') === '1';
+      if (fromUrl) {
+        params.delete('setup');
+        const qs = params.toString();
+        window.history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);
+      }
+      if (fromUrl || snap.onboarding?.wizard_done === false) shouldOpenSetup = true;
+    }
+    if (shouldOpenSetup) requestOpenSetupWizard();
+  }
 }
 
 export async function poll(): Promise<void> {

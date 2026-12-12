@@ -14,6 +14,13 @@ const MANUAL_OPEN_INTERVAL_MS = 3_000;
 /** spawn 时自动打开状态页的最小间隔：防主控连着两次 spawn 弹出两个标签页。 */
 const AUTO_OPEN_UI_INTERVAL_MS = 10_000;
 
+export interface OpenPanelWindowOptions {
+  setup?: boolean;
+  openLocally?: boolean;
+}
+
+export type OpenPanelWindowResult = 'reused' | 'opened' | 'need_open' | 'throttled' | 'unavailable';
+
 export interface PanelWindows {
   /** 宿主名归一：trim + 小写，非字符串 = ''（不分宿主）。 */
   hostKey(h: unknown): string;
@@ -23,11 +30,13 @@ export interface PanelWindows {
   touchPanelActivity(): void;
   /** 宿主 → 下一次快照要选中的任务 id。 */
   pendingSelect: Map<string, string>;
+  /** 消费并清空待打开接入向导标志（专供总面板 hostKey === ''）。 */
+  consumePendingOpenSetup(): boolean;
   /**
-   * 打开面板小窗：该宿主的面板还开着（20 秒内刷新过）就不再开新的，只让它选中任务；
-   * 否则开小窗（3 秒内只开一次，防连点 / 外部页面刷窗）。
+   * 打开面板小窗：该宿主的面板还开着（20 秒内刷新过）就不再开新的，只让它选中任务（或弹向导）；
+   * openLocally=true 时若不在线则返回 'need_open' 交由持有前台权的调用方自开；否则由 Daemon 开小窗（3 秒节流）。
    */
-  openPanelWindow(task: string | null, host: string | undefined): 'reused' | 'opened' | 'throttled' | 'unavailable';
+  openPanelWindow(task: string | null, host: string | undefined, opts?: OpenPanelWindowOptions): OpenPanelWindowResult;
   /**
    * spawn 成功后：开关打开（默认关）、当前没有浏览器连着状态页、距上次自动弹窗超过 10 秒，就打开状态页。
    * 失败只记日志，绝不影响调用方。
@@ -38,18 +47,25 @@ export interface PanelWindows {
 export function createPanelWindows(
   deps: Pick<HttpServerDeps, 'port' | 'config' | 'log' | 'openUiUrl'>,
   uiClientCount: () => number,
+  broadcastUi?: (payload: Record<string, unknown>) => void,
 ): PanelWindows {
   const { config } = deps;
   let lastAutoOpenAt = -Infinity;
   let lastPanelSeenAt = -Infinity;
   const panelSeenByHost = new Map<string, number>();
   const pendingSelect = new Map<string, string>();
+  let pendingOpenSetup = false;
   let lastManualOpenAt = -Infinity;
   const hostKey = (h: unknown): string => (typeof h === 'string' ? h.trim().toLowerCase() : '');
 
   return {
     hostKey,
     pendingSelect,
+    consumePendingOpenSetup() {
+      if (!pendingOpenSetup) return false;
+      pendingOpenSetup = false;
+      return true;
+    },
     markPanelSeen(h) {
       lastPanelSeenAt = Date.now();
       panelSeenByHost.set(hostKey(h), lastPanelSeenAt);
@@ -58,13 +74,28 @@ export function createPanelWindows(
       lastPanelSeenAt = Date.now();
     },
 
-    openPanelWindow(task, host) {
+    openPanelWindow(task, host, opts) {
+      const now = Date.now();
+      if (opts?.setup === true) {
+        if (now - (panelSeenByHost.get('') ?? -Infinity) < PANEL_ALIVE_MS) {
+          pendingOpenSetup = true;
+          broadcastUi?.({ kind: 'open_setup' });
+          return 'reused';
+        }
+        if (opts.openLocally === true) return 'need_open';
+        if (!deps.openUiUrl) return 'unavailable';
+        if (now - lastManualOpenAt < MANUAL_OPEN_INTERVAL_MS) return 'throttled';
+        lastManualOpenAt = now;
+        deps.openUiUrl(statusUrl(deps.port) + '?setup=1');
+        return 'opened';
+      }
+
       const key = hostKey(host);
       // 不分宿主的总面板（托盘 / lmss ui 打开的）也算：开着就让它选中，不再开新窗
       const keys = key ? [key, ''] : [''];
       if (task) for (const k of keys) pendingSelect.set(k, task);
-      const now = Date.now();
       if (keys.some((k) => now - (panelSeenByHost.get(k) ?? -Infinity) < PANEL_ALIVE_MS)) return 'reused';
+      if (opts?.openLocally === true) return 'need_open';
       if (!deps.openUiUrl) return 'unavailable';
       if (now - lastManualOpenAt < MANUAL_OPEN_INTERVAL_MS) return 'throttled';
       lastManualOpenAt = now;

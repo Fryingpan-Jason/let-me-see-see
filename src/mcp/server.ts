@@ -7,7 +7,7 @@
 // - 本文件只做组装、initialize 后的能力协商与入口启动；原有对外导出（常量 / 文案 / detectMasterHost 等）沿用原路径，具体实现见各子模块：
 //   descriptions（文案）、daemon-client（Daemon 客户端）、tool-util（结果外壳）、host-detect（宿主识别）、scopes（对话作用域）、tools（7 个标准工具）、apps（面板界面）。
 // - LMSS_CHILD=1（或过渡期旧 AGENTHUB_CHILD=1，自己是子代理）：返回空工具列表，拒绝一切调用。
-// - Daemon 没开：所有工具直接返回“「让我看看」未运行，请执行 lmss start”，绝不暗中拉起。
+// - Daemon 没开：所有工具直接返回引导用户双击打开「让我看看」(lmss.exe) 的提示，绝不暗中拉起。
 // - 每次调用现读 runtime.json，Daemon 重启换了端口 / 令牌也能自动跟上。
 // - 工具描述见 descriptions.ts。
 // - 客户端没声明 MCP Apps 能力时只有 7 个纯文本工具：UI 工具与资源默认禁用、spawn 不带 _meta，

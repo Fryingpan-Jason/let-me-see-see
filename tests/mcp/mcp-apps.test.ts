@@ -20,6 +20,7 @@ const APP_TOOLS = [
   'app_set_config',
   'app_model_options',
   'app_open_folder',
+  'app_open_setup_window',
   'app_recycle_idle',
   'app_select_task',
   'app_set_model',

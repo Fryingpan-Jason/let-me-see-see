@@ -7,6 +7,7 @@ import { render } from './render.js';
 import { act, call, poll, run } from './api.js';
 import { copyText, dialogEl, listEl, menuEl, paint, toast } from './dom.js';
 import { openSettings } from './settings.js';
+import { openGuideDialog } from './guide.js';
 
 function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
@@ -33,6 +34,7 @@ export function select(id: string): void {
   S.selected = id;
   S.detail = null;
   S.wantComposerFocus = false;
+  S.guideExpanded = false;
   closeMenu();
   closeModelPop();
   render();
@@ -197,14 +199,24 @@ export function renderList(): void {
     else if (S.panelMode !== 'conversation') top.append(appIcon());
     top.append(el('span', 'list-title', title));
     if (activeCount > 0 && !own) top.append(el('span', 'list-count', String(activeCount)));
+    const headActions = el('div', 'list-head-actions');
+    const helpBtn = el('button', 'gear');
+    helpBtn.type = 'button';
+    helpBtn.title = '怎么派新任务？';
+    helpBtn.setAttribute('aria-label', '怎么派新任务？');
+    helpBtn.append(icon('help'));
+    helpBtn.onclick = () => openGuideDialog();
+    headActions.append(helpBtn);
     if (withGear) {
       const gear = el('button', 'gear');
+      gear.type = 'button';
       gear.title = '设置';
       gear.setAttribute('aria-label', '设置');
       gear.append(icon('gear'));
       gear.onclick = () => void openSettings();
-      top.append(gear);
+      headActions.append(gear);
     }
+    top.append(headActions);
     return top;
   };
   const tail = (): Node[] => [

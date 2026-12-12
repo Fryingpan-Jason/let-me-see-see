@@ -6,4 +6,6 @@ dist/
 dist-tests/
 bin/job-guard.exe
 bin/lmss-tray.exe
+/lmss.exe
+/lmss.ini
 .claude/

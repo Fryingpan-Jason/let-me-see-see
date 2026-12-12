@@ -128,7 +128,7 @@ test('summarizeEfforts 与 formatModelCatalogLines：按 enabledHarnesses 裁剪
 
   assert.equal(
     formatModelCatalogLines(undefined, []),
-    'Available models now: (no harnesses enabled — run `lmss setup` or `lmss enable <id>`)',
+    'Available models now: (no harnesses enabled — open let-me-see-see Settings → Setup to enable one)',
   );
 });
 

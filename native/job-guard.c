@@ -37,6 +37,11 @@
  *   出错回 ERR <原因>。stdin EOF 时退出（父进程一死管道即断，不留僵尸）。
  *   已知死角：经 WMI / 计划任务等由系统服务代为启动的进程不在 Job 内，拦不住。
  *
+ * 模式五（进程快照枚举，替代慢速 PowerShell/WMI 查询）：
+ *   job-guard.exe --list-processes
+ *   经 CreateToolhelp32Snapshot 遍历当前系统进程表，每行向 stdout 输出 UTF-8：
+ *     <pid>\t<ppid>\t<exeName>\n
+ *
  * job-guard 自身出错：向 stderr 输出一行 "job-guard: ..." 并以 125 退出。
  */
 
@@ -51,6 +56,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -544,15 +550,61 @@ static int run_conn_guard(const wchar_t *portArg)
     return 0;
 }
 
+/* ---------------- 模式五：进程快照枚举 ---------------- */
+
+static int run_list_processes(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        die("CreateToolhelp32Snapshot failed", GetLastError());
+    }
+
+    PROCESSENTRY32W pe;
+    ZeroMemory(&pe, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if (!Process32FirstW(snap, &pe)) {
+        DWORD err = GetLastError();
+        CloseHandle(snap);
+        if (err == ERROR_NO_MORE_FILES) {
+            fflush(stdout);
+            return 0;
+        }
+        die("Process32FirstW failed", err);
+    }
+
+    do {
+        char exeUtf8[MAX_PATH * 4];
+        int n = WideCharToMultiByte(CP_UTF8, 0, pe.szExeFile, -1, exeUtf8, (int)sizeof(exeUtf8), NULL, NULL);
+        if (n <= 0) {
+            exeUtf8[0] = '\0';
+        }
+        printf("%lu\t%lu\t%s\n",
+               (unsigned long)pe.th32ProcessID,
+               (unsigned long)pe.th32ParentProcessID,
+               exeUtf8);
+    } while (Process32NextW(snap, &pe));
+
+    DWORD lastErr = GetLastError();
+    CloseHandle(snap);
+    if (lastErr != ERROR_NO_MORE_FILES && lastErr != NO_ERROR) {
+        die("Process32NextW failed", lastErr);
+    }
+    fflush(stdout);
+    return 0;
+}
+
 /* ---------------- 入口 ---------------- */
 
 static __declspec(noreturn) void usage(void)
 {
-    die("usage: job-guard.exe --parent-pid <pid> [--job-name <name>] -- <real.exe> [args...]  |  job-guard.exe --conn-guard <port>  |  job-guard.exe --detach-launch -- <real.exe> [args...]  |  job-guard.exe --new-console [--hidden] -- <real.exe> [args...]", 0);
+    die("usage: job-guard.exe --parent-pid <pid> [--job-name <name>] -- <real.exe> [args...]  |  job-guard.exe --conn-guard <port>  |  job-guard.exe --detach-launch -- <real.exe> [args...]  |  job-guard.exe --new-console [--hidden] -- <real.exe> [args...]  |  job-guard.exe --list-processes", 0);
 }
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc == 2 && wcscmp(argv[1], L"--list-processes") == 0) {
+        return run_list_processes();
+    }
     if (argc >= 4 && wcscmp(argv[1], L"--detach-launch") == 0 && wcscmp(argv[2], L"--") == 0) {
         return run_detached(argv + 3, argc - 3);
     }

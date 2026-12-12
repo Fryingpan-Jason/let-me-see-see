@@ -8,7 +8,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { runCli, type CliIo } from '../../src/cli/index.js';
-import { applySetup, inspectSetup, planSetup, type SetupOptions } from '../../src/setup/setup-service.js';
+import {
+  SetupConflictError,
+  applySetup,
+  ensureLegacySetupState,
+  inspectSetup,
+  planSetup,
+  type SetupOptions,
+} from '../../src/setup/setup-service.js';
 import { startDaemon } from '../../src/daemon/main.js';
 import { readEnabledHarnesses } from '../../src/infra/config-file.js';
 import type { InstallLayout } from '../../src/infra/win-process.js';
@@ -52,6 +59,7 @@ async function makeFixture(
   }
   const layout: InstallLayout = {
     root: REPO_ROOT,
+    launcherExe: path.join(REPO_ROOT, 'lmss.exe'),
     nodeExe: process.execPath,
     cliEntryJs: path.join(REPO_ROOT, 'dist', 'cli', 'index.js'),
     daemonEntryJs: path.join(REPO_ROOT, 'dist', 'daemon', 'main.js'),
@@ -325,10 +333,11 @@ test('配置单写者：Daemon 在线时 applySetup 经 PATCH /api/config 生效
   const tasksRes = await s.req('GET', `/api/tasks?task_id=${taskId}`);
   assert.equal(tasksRes.status, 200);
   assert.equal(tasksRes.body.tasks[0].available, false);
-  assert.match(tasksRes.body.tasks[0].unavailable_reason, /lmss enable claude/);
+  assert.match(tasksRes.body.tasks[0].unavailable_reason, /接入与子代理/);
 
   const spawnBlocked = await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:\\work', prompt: 'x' } });
   assert.equal(spawnBlocked.status, 409);
+  assert.match(spawnBlocked.body.error, /接入与子代理/);
   assert.match(spawnBlocked.body.error, /lmss enable claude/);
 });
 
@@ -375,4 +384,158 @@ test('Daemon 首次启动 detectHarnesses：未显式配置时自动探测落盘
   } finally {
     await d2.stop();
   }
+});
+
+test('图形向导扩展：主控接入 plan/touches/blockers、指纹并发 409、运行中主控重开提示、单项失败容错与完成态落盘', async (t) => {
+  const fx = await makeFixture(t, { exes: ['claude.exe'], withGemini: true, withCodexDir: true });
+  let configuredByWriter: string[] | null = null;
+
+  const opts: SetupOptions = {
+    ...fx.setupOpts,
+    processLister: async () => ['codex', 'antigravity'],
+    configWriter: async (harnesses) => {
+      configuredByWriter = [...harnesses];
+      await fs.writeFile(
+        path.join(fx.dataDir, 'config.json'),
+        JSON.stringify({ enabledHarnesses: harnesses }, null, 2),
+        'utf8',
+      );
+      return 'daemon';
+    },
+    cliRunner: async (_exe, args) => {
+      if (args[1] === 'add') {
+        await fs.writeFile(
+          path.join(fx.homeDir, '.claude.json'),
+          JSON.stringify({ mcpServers: { lmss: { command: args[6], args: [args[7]] } } }),
+          'utf8',
+        );
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+
+  const report = await inspectSetup(opts);
+  assert.equal(report.wizard.completed, false);
+  assert.ok(report.fingerprint.length >= 16);
+  assert.deepEqual(report.runningHosts, ['codex', 'antigravity']);
+
+  // 1. 阻塞校验：未选帮手 & 未选主控（且未开 manualHosts）
+  const blockedPlan = planSetup(report, {
+    harnesses: [],
+    hosts: { claude: false, codex: false, antigravity: false },
+    companions: { 'agy-panel': false },
+    manualHosts: false,
+    markCompleted: true,
+  });
+  assert.equal(blockedPlan.blockers.length, 2);
+  assert.match(blockedPlan.blockers[0]!, /至少勾选 1 个干活帮手/);
+  assert.match(blockedPlan.blockers[1]!, /至少勾选 1 个聊天软件/);
+  await assert.rejects(() => applySetup(blockedPlan, opts), /至少勾选 1 个干活帮手/);
+
+  // 2. 开启 manualHosts 后无需自动接入任何主控即可无阻塞通过
+  const manualPlan = planSetup(report, {
+    harnesses: ['claude'],
+    hosts: {},
+    companions: { 'agy-panel': false },
+    manualHosts: true,
+    markCompleted: true,
+  });
+  assert.deepEqual(manualPlan.blockers, []);
+  assert.deepEqual(manualPlan.hostActions, []);
+
+  // 3. 正式接入 claude + codex + antigravity（连同 agy-panel），检阅 touches、restartRequired 与 wizard.completed
+  const fullPlan = planSetup(report, {
+    harnesses: ['claude'],
+    hosts: { claude: true, codex: true, antigravity: true },
+    companions: { 'agy-panel': true },
+    manualHosts: false,
+    markCompleted: true,
+  });
+  assert.deepEqual(fullPlan.blockers, []);
+  assert.equal(fullPlan.touches.length, 5); // 3 hosts + enabledHarnesses + agy-panel
+
+  // 指纹不一致必须抛 SetupConflictError (FINGERPRINT_MISMATCH)
+  await assert.rejects(
+    () => applySetup(fullPlan, { ...opts, expectedFingerprint: 'stale-fingerprint' }),
+    (err: unknown) =>
+      err instanceof SetupConflictError && err.code === 'FINGERPRINT_MISMATCH',
+  );
+
+  const applied = await applySetup(fullPlan, {
+    ...opts,
+    expectedFingerprint: report.fingerprint,
+  });
+  assert.deepEqual(configuredByWriter, ['claude']);
+  assert.equal(applied.hostResults.length, 3);
+  assert.ok(applied.hostResults.every((r) => r.ok));
+  assert.deepEqual(applied.restartRequired, [
+    { host: 'codex', label: 'Codex' },
+    { host: 'antigravity', label: 'Antigravity' },
+  ]);
+  assert.equal(applied.report.wizard.completed, true);
+  assert.ok(applied.report.wizard.completedAt);
+
+  // 4. 单项主控失败不中断其余主控应用
+  const failClaudeOpts: SetupOptions = {
+    ...opts,
+    cliRunner: async () => ({ code: 1, stdout: '', stderr: 'claude cli failed' }),
+  };
+  const rAfter = await inspectSetup(failClaudeOpts);
+  // 弄旧 codex 触发 update，同时移除 claude（假 CLI 报错）
+  await fs.writeFile(
+    path.join(fx.homeDir, '.codex', 'config.toml'),
+    '# >>> lmss managed\n[mcp_servers.lmss]\ncommand = "node"\nargs = ["D:/old/dist/mcp/server.js"]\n# <<< lmss managed\n',
+    'utf8',
+  );
+  const rMixed = await inspectSetup(failClaudeOpts);
+  const mixedPlan = planSetup(rMixed, {
+    harnesses: 'keep',
+    hosts: { claude: false, codex: true },
+    companions: { 'agy-panel': true },
+  });
+  const mixedRes = await applySetup(mixedPlan, failClaudeOpts);
+  const claudeRes = mixedRes.hostResults.find((h) => h.host === 'claude')!;
+  const codexRes = mixedRes.hostResults.find((h) => h.host === 'codex')!;
+  assert.equal(claudeRes.ok, false);
+  assert.match(claudeRes.error ?? '', /claude cli failed/);
+  assert.equal(codexRes.ok, true);
+  assert.equal(
+    mixedRes.report.hosts.find((h) => h.id === 'codex')!.status,
+    'connected',
+    'claude 单项失败不得中断 codex 更新',
+  );
+  void rAfter;
+});
+
+test('ensureLegacySetupState：全新用户保持未完成，有任务或已显式配置且接入主控的老用户自动迁移为 legacy 完成态', async (t) => {
+  const fx = await makeFixture(t, { exes: ['claude.exe'], withCodexDir: true });
+
+  // 全新空白环境：不回填完成态
+  const s0 = await ensureLegacySetupState({ ...fx.setupOpts, hasTasks: false });
+  assert.equal(s0.wizardCompletedAt, null);
+
+  // 显式写过 config.json + Codex 有手写 [mcp_servers.lmss] → 识别为老用户自动回填
+  await fs.writeFile(
+    path.join(fx.dataDir, 'config.json'),
+    JSON.stringify({ enabledHarnesses: ['claude'] }),
+    'utf8',
+  );
+  await fs.writeFile(
+    path.join(fx.homeDir, '.codex', 'config.toml'),
+    '[mcp_servers.lmss]\ncommand = "node"\n',
+    'utf8',
+  );
+  const s1 = await ensureLegacySetupState({ ...fx.setupOpts, hasTasks: false });
+  assert.ok(s1.wizardCompletedAt !== null);
+  assert.equal(s1.migratedFrom, 'legacy');
+
+  // 再次调用幂等保留原时间戳
+  const s2 = await ensureLegacySetupState({ ...fx.setupOpts, hasTasks: true });
+  assert.equal(s2.wizardCompletedAt, s1.wizardCompletedAt);
+
+  // 另一全新目录但 hasTasks=true → 直接回填 legacy
+  const fxTasks = await makeFixture(t);
+  const sTasks = await ensureLegacySetupState({ ...fxTasks.setupOpts, hasTasks: true });
+  assert.ok(sTasks.wizardCompletedAt !== null);
+  assert.equal(sTasks.migratedFrom, 'legacy');
 });

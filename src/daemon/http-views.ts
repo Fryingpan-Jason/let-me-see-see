@@ -27,7 +27,7 @@ export function taskView(
     unavailableReason = `不支持的子代理类型：${t.harness}`;
   } else if (enabledHarnesses && !enabledHarnesses.includes(t.harness)) {
     available = false;
-    unavailableReason = `${HARNESSES[t.harness].displayName} 当前未启用（运行 lmss enable ${t.harness} 开启）`;
+    unavailableReason = `${HARNESSES[t.harness].displayName} 当前未启用（在设置 →「接入与子代理」中开启）`;
   }
   return {
     task_id: t.id,

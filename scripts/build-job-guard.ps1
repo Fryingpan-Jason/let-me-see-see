@@ -3,6 +3,7 @@
   用本机 Visual Studio（MSVC）编译：
     native\job-guard.c                  -> bin\job-guard.exe（不进 Git）
     native\lmss-tray.c + lmss-tray.rc   -> bin\lmss-tray.exe（系统托盘图标，不进 Git）
+    native\lmss.c + lmss.rc             -> lmss.exe（仓库根目录无黑框 GUI 启动器，不进 Git）
     tests\native\print-argv.c           -> .local\build\test-bin\print-argv.exe（测试辅助，不进 Git）
   中间产物放 .local\build\obj\。
 
@@ -10,11 +11,12 @@
   不改当前会话、用户或系统环境变量。用法：pwsh -NoProfile -File scripts\build-job-guard.ps1
   只编托盘（服务正在运行、job-guard.exe 被占用时用）：加 -Only tray
   只编看门人与测试辅助（托盘正在运行时用）：加 -Only guard
+  只编根目录启动器：加 -Only launcher
   exe 正在运行时不会去结束它：旧文件改名挪到 .local\build\old\（运行中的进程不受影响），再链接新的。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'tray', 'guard')]
+    [ValidateSet('all', 'tray', 'guard', 'launcher')]
     [string]$Only = 'all',
     [switch]$InChild
 )
@@ -65,7 +67,7 @@ function Move-IfLocked([string]$ExePath, [string]$Stem) {
     }
 }
 
-if ($Only -ne 'tray') {
+if ($Only -in 'all', 'guard') {
     $guardExe = Join-Path $binDir 'job-guard.exe'
     Move-IfLocked $guardExe 'job-guard'
     # 清单声明“被资源管理器启动时不自动分配控制台”，开机自启才不闪黑框（Windows 11 24H2 起生效，旧系统忽略）
@@ -73,11 +75,23 @@ if ($Only -ne 'tray') {
     Invoke-Cl (Join-Path $repo 'native\job-guard.c') $guardExe @('/SUBSYSTEM:CONSOLE', '/MANIFEST:EMBED', "/MANIFESTINPUT:$guardManifest", 'iphlpapi.lib', 'ws2_32.lib')
     Invoke-Cl (Join-Path $repo 'tests\native\print-argv.c') (Join-Path $testBin 'print-argv.exe')
 }
-if ($Only -eq 'guard') { return }
-$trayExe = Join-Path $binDir 'lmss-tray.exe'
-Move-IfLocked $trayExe 'lmss-tray'
-$trayRc = Join-Path $repo 'native\lmss-tray.rc'
-$trayRes = Join-Path $objDir 'lmss-tray.res'
-& rc.exe /nologo /i (Join-Path $repo 'assets') /fo $trayRes $trayRc
-if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$trayRc" }
-Invoke-Cl (Join-Path $repo 'native\lmss-tray.c') $trayExe @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED') @($trayRes)
+
+if ($Only -in 'all', 'tray') {
+    $trayExe = Join-Path $binDir 'lmss-tray.exe'
+    Move-IfLocked $trayExe 'lmss-tray'
+    $trayRc = Join-Path $repo 'native\lmss-tray.rc'
+    $trayRes = Join-Path $objDir 'lmss-tray.res'
+    & rc.exe /nologo /i (Join-Path $repo 'assets') /fo $trayRes $trayRc
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$trayRc" }
+    Invoke-Cl (Join-Path $repo 'native\lmss-tray.c') $trayExe @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED') @($trayRes)
+}
+
+if ($Only -in 'all', 'launcher') {
+    $launcherExe = Join-Path $repo 'lmss.exe'
+    Move-IfLocked $launcherExe 'lmss'
+    $launcherRc = Join-Path $repo 'native\lmss.rc'
+    $launcherRes = Join-Path $objDir 'lmss.res'
+    & rc.exe /nologo /i (Join-Path $repo 'assets') /fo $launcherRes $launcherRc
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$launcherRc" }
+    Invoke-Cl (Join-Path $repo 'native\lmss.c') $launcherExe @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED', 'version.lib', 'advapi32.lib') @($launcherRes)
+}

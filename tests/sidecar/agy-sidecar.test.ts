@@ -81,11 +81,11 @@ test('Daemon 未运行：页面给自动刷新的等待页，按钮返回 503', 
   const sc = await startSidecar(t, async () => null);
   const page = await sc.req('GET', '/');
   assert.equal(page.status, 200);
-  assert.match(page.text, /lmss start/);
+  assert.match(page.text, /请双击打开「让我看看」\(lmss\.exe\)/);
   assert.match(page.text, /http-equiv="refresh"/);
   const r = await sc.req('POST', '/api/panel/call', { body: { name: 'app_snapshot' }, headers: { 'X-Sidecar-Token': 'tok-123' } });
   assert.equal(r.status, 503);
-  assert.match(r.body.error, /lmss start/);
+  assert.match(r.body.error, /请双击打开「让我看看」\(lmss\.exe\)/);
 });
 
 test('isLoopbackHost：回环主机名任意端口放行（Antigravity 代理），外站域名一律拒绝', () => {

@@ -99,6 +99,8 @@ export interface DataFiles {
   runtime: string;
   modelsCache: string;
   daemonLog: string;
+  setupState: string;
+  hostBackupsDir: string;
 }
 
 export function resolveDataFiles(dataDir: string): DataFiles {
@@ -110,6 +112,8 @@ export function resolveDataFiles(dataDir: string): DataFiles {
     runtime: path.join(dataDir, 'runtime.json'),
     modelsCache: path.join(dataDir, 'models-cache.json'),
     daemonLog: path.join(dataDir, 'daemon.log'),
+    setupState: path.join(dataDir, 'setup-state.json'),
+    hostBackupsDir: path.join(dataDir, 'backups', 'host-config'),
   };
 }
 
