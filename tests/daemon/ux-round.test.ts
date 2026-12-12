@@ -132,7 +132,7 @@ test('resolveDefaultBrowserExe：先读 UserChoiceLatest（新版 Windows）再�
   assert.equal(resolveDefaultBrowserExe(() => { throw new Error('x'); }), null);
 });
 
-test('MCP 文案：spawn 带实时模型清单、三档难度选型与“禁止联网查”；wait 写明默认 45 秒、单次 ≤ 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {
+test('MCP 文案：spawn 带实时模型清单、三档难度选型与“禁止联网查”，不再要求模型传 conversation_id；保底 wait 写明默认 45 秒、上限 50 秒、still_running 原样重调；未运行提示要求用户在独立终端启动', () => {
   const spawn = TOOL_DESCRIPTIONS.spawn;
   for (const s of [
     '- claude',
@@ -149,15 +149,15 @@ test('MCP 文案：spawn 带实时模型清单、三档难度选型与“禁止�
     'gpt-6-luna',
     'gemini-4-hydrogen-',
     'gemini-4-carbon-',
-    '`conversation_id`',
     'fix-login-bug',
     '55 minutes',
   ]) {
     assert.ok(spawn.includes(s), `spawn 描述应含 ${s}`);
   }
   assert.doesNotMatch(spawn, /deepseek-flash|\bdsh\b/i, 'spawn 文案不含已移除的 DSH');
+  assert.doesNotMatch(spawn, /conversation_id/, '对话号由宿主 _meta 自动带来，不再要求模型传');
   const wait = TOOL_DESCRIPTIONS.wait;
-  for (const s of ['defaults to 45', '50 seconds or less', '`still_running`', 'same `after_seq`']) assert.ok(wait.includes(s), `wait 描述应含 ${s}`);
+  for (const s of ['defaults to 45 (max 50)', '`still_running`', 'same `after_seq`']) assert.ok(wait.includes(s), `wait 描述应含 ${s}`);
   assert.match(NOT_RUNNING_MESSAGE, /请让用户双击打开「让我看看」\(lmss\.exe\) 启动后台服务/);
   assert.match(NOT_RUNNING_MESSAGE, /不要在主控的沙箱命令框里直接启动/);
 });

@@ -4,17 +4,69 @@
 // - 描述文案取自 descriptions.ts；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。
 // - spawn 成功后把返回的 owner_token 绑进 scopes；声明了 MCP Apps 能力的客户端另得到内联卡片（structuredContent），卡片只取白名单字段，绝不带归属令牌。
 // - 注册顺序即 tools/list 顺序：spawn、wait、reply、status、cancel、transcript、claim。
+// - wait：秒数按宿主策略（默认 / 上限，见 host-detect 的 WaitProfile）；宿主带 progressToken 时挂起期间发心跳（withWaitHeartbeat），结束一律清定时器。
 
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { HARNESS_IDS } from '../shared/harnesses.js';
 import { FETCH_TIMEOUT_GRACE_MS, callDaemon, daemonOrigin, panelPageUrl, query } from './daemon-client.js';
 import { TOOL_DESCRIPTIONS } from './descriptions.js';
-import { codexThreadId, type PanelMode } from './host-detect.js';
+import { FALLBACK_WAIT_PROFILE, hostConversationId, type PanelMode, type WaitProfile } from './host-detect.js';
 import type { Scopes } from './scopes.js';
 import { clip, idOf, run, taskIdSchema, type Json } from './tool-util.js';
 
 const PREVIEW_CHARS = 120;
+
+/** wait 挂起期间发 notifications/progress 的间隔。 */
+export const WAIT_HEARTBEAT_MS = 15_000;
+
+/** 心跳只用到工具调用上下文里的这三样（结构上兼容 SDK 的 RequestHandlerExtra）。 */
+export interface HeartbeatExtra {
+  _meta?: { progressToken?: string | number } | undefined;
+  signal: AbortSignal;
+  sendNotification(notification: { method: 'notifications/progress'; params: { progressToken: string | number; progress: number } }): Promise<void>;
+}
+
+/**
+ * 宿主带了 progressToken 时按间隔发进度通知（只在宿主与本进程之间传，不进模型上下文、不耗 Token），
+ * 给「进度可重置单次工具超时」的宿主当保底续命。实测 Claude Code / Codex / Antigravity 都不靠它（见 host-detect 的 WaitProfile）。
+ * 发送失败一律吞掉；返回停止函数，宿主取消（signal abort）时也自动停。
+ */
+export function startWaitHeartbeat(extra: HeartbeatExtra, intervalMs = WAIT_HEARTBEAT_MS): () => void {
+  const token = extra._meta?.progressToken;
+  if (token === undefined || extra.signal.aborted) return () => undefined;
+  let progress = 0;
+  const timer = setInterval(() => {
+    progress += 1;
+    try {
+      extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress } }).catch(() => undefined);
+    } catch {
+      /* 心跳只是保底，失败不影响 wait */
+    }
+  }, intervalMs);
+  timer.unref?.();
+  const stop = (): void => {
+    clearInterval(timer);
+    extra.signal.removeEventListener('abort', stop);
+  };
+  extra.signal.addEventListener('abort', stop, { once: true });
+  return stop;
+}
+
+/** 在心跳陪同下执行 fn；无论正常返回、抛错还是取消，结束时都清掉定时器。 */
+export async function withWaitHeartbeat<T>(extra: HeartbeatExtra, fn: () => Promise<T>, intervalMs = WAIT_HEARTBEAT_MS): Promise<T> {
+  const stop = startWaitHeartbeat(extra, intervalMs);
+  try {
+    return await fn();
+  } finally {
+    stop();
+  }
+}
+
+/** 按宿主策略定本次 wait 秒数：没传用默认，传了也不超过上限（避免撞上宿主的硬超时）。 */
+export function resolveWaitSeconds(requested: number | undefined, profile: WaitProfile): number {
+  return Math.min(requested ?? profile.defaultSec, profile.maxSec);
+}
 
 /** 标准工具需要从连接状态里读的几样东西（initialize 之后才确定，所以都是取值函数）。 */
 export interface ToolHostState {
@@ -24,6 +76,8 @@ export interface ToolHostState {
   /** 客户端是否声明了 MCP Apps 能力（决定 spawn 是否带内联卡片）。 */
   uiEnabled(): boolean;
   panelMode(): PanelMode;
+  /** 当前宿主的等待策略（initialize 之后才确定）；缺省按未知宿主保底。 */
+  waitProfile?(): WaitProfile;
   /** 动态渲染好的 spawn 工具描述；缺省退回静态内建描述。 */
   spawnDescription?: string;
   /** 某次 spawn 成功后通知 server 异步检查模型缓存是否更新（绝不阻塞工具返回）。 */
@@ -63,8 +117,8 @@ async function spawnCard(spawned: Json, args: Json, panelHost: string | null): P
   };
 }
 
-/** 注册 7 个标准工具；返回 spawn（initialize 之后按能力给它挂卡片 _meta）。 */
-export function registerStandardTools(server: McpServer, scopes: Scopes, state: ToolHostState): RegisteredTool {
+/** 注册 7 个标准工具；返回 spawn（initialize 之后按能力给它挂卡片 _meta）与 wait（initialize 之后按宿主改写描述）。 */
+export function registerStandardTools(server: McpServer, scopes: Scopes, state: ToolHostState): { spawn: RegisteredTool; wait: RegisteredTool } {
   const { getHost, masterHost } = state;
 
   const spawn = server.registerTool(
@@ -75,7 +129,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         harness: z.enum(HARNESS_IDS as unknown as [string, ...string[]]),
         cwd: z.string().describe('Absolute working directory'),
         prompt: z.string(),
-        conversation_id: z.string().optional().describe('Your host\'s conversation ID'),
+        conversation_id: z.string().optional().describe('Usually omit: detected automatically'),
         conversation_title: z.string().optional().describe('Short title of this conversation'),
         owner_token: z.string().optional(),
         name: z.string().optional(),
@@ -87,8 +141,8 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       },
     },
     async (a, extra) => {
-      // Codex 主控拿不到自己的对话号，宿主随调用带来：补上，同一对话的子代理归一组
-      const threadId = a.owner_token ? undefined : codexThreadId(getHost(), extra._meta);
+      // Codex / Antigravity 的对话号由宿主随调用带来（不靠模型传）：以它为准，同一对话的子代理归一组
+      const threadId = a.owner_token ? undefined : hostConversationId(getHost(), extra._meta);
       const input = threadId ? { ...a, conversation_id: threadId } : a;
       const r = await run(() => callDaemon('POST', '/api/tasks', { ...input, ...masterHost() }));
       if (r.isError) return r;
@@ -107,7 +161,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
     },
   );
 
-  server.registerTool(
+  const wait = server.registerTool(
     'wait',
     {
       description: TOOL_DESCRIPTIONS.wait,
@@ -118,22 +172,25 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         timeout_seconds: z.number().min(0).max(600).optional(),
       },
     },
-    (a, extra) =>
-      run(() => {
-        const timeoutMs = (a.timeout_seconds ?? 600) * 1000 + FETCH_TIMEOUT_GRACE_MS;
-        return callDaemon(
-          'GET',
-          `/api/events/wait${query({
-            owner_token: a.owner_token,
-            task_ids: a.task_ids?.map(idOf).join(','),
-            after_seq: a.after_seq ?? 0,
-            timeout_seconds: a.timeout_seconds,
-          })}`,
-          undefined,
-          timeoutMs,
-          extra.signal,
-        );
-      }),
+    (a, extra) => {
+      const seconds = resolveWaitSeconds(a.timeout_seconds, state.waitProfile?.() ?? FALLBACK_WAIT_PROFILE);
+      return withWaitHeartbeat(extra, () =>
+        run(() =>
+          callDaemon(
+            'GET',
+            `/api/events/wait${query({
+              owner_token: a.owner_token,
+              task_ids: a.task_ids?.map(idOf).join(','),
+              after_seq: a.after_seq ?? 0,
+              timeout_seconds: seconds,
+            })}`,
+            undefined,
+            seconds * 1000 + FETCH_TIMEOUT_GRACE_MS,
+            extra.signal,
+          ),
+        ),
+      );
+    },
   );
 
   server.registerTool(
@@ -210,5 +267,5 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       ),
   );
 
-  return spawn;
+  return { spawn, wait };
 }

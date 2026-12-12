@@ -23,6 +23,8 @@
 - agy 防递归靠环境变量加进程组守卫，不关它的默认自定义配置（关了会连带去掉用户的其他配置）。已知缺口：原生接手终端只靠环境变量，agy 是否把它传给 MCP 进程没验证过。
 - Codex 默认不用 priority 档（有加价），用户要求时才开；派活运行时绝不改用户的 `config.toml`（唯一写入例外是用户在接入向导显式勾选 Codex 作为主控时，维护 `# >>> lmss managed` 标记段内的 `[mcp_servers.lmss]`）。
 - 主控在用户未指定模型时，按任务难度主动传 `model` 与 `effort`（轻量降级、常规均衡、困难上旗舰）；各已启用 Harness 的当前可用模型由 Daemon 后台刷新并持久化缓存到 `models-cache.json`，MCP 毫秒级动态注入 `spawn` 描述，不在冷启动路径里起慢进程。
+- 主控等长任务要少耗 Token：能「后台命令退出即唤醒」的宿主（Claude Code、Antigravity）长任务挂后台 `lmss watch`，整段只唤醒一次；其余照常 `wait`，但单次秒数按宿主实测的工具超时放宽（Claude 540、Codex 270、Antigravity 150，未知宿主保底 45），不再一刀切 45 秒。进度心跳实测不能给三家续命，只作保底保留（不耗 Token）。
+- 主控对话号只从宿主随调用带来的 `_meta` 取（Codex、Antigravity），不要求模型传 `conversation_id`：靠模型守规矩会漏传导致分组散掉。
 - 只能派给已启用的 Harness；未启用时直接报错并提示在「让我看看」面板设置 →「接入与子代理」中开启（兼容 `lmss enable <id>`），不自动启用也不静默换家。
 
 ## 护栏

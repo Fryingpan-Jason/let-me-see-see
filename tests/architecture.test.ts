@@ -332,6 +332,7 @@ const WHITELIST: Record<string, string[]> = {
   ],
   'src/mcp/server.ts': [
     'node:fs',
+    'node:url',
     '@modelcontextprotocol/sdk',
     'src/shared/types.ts',
     'src/shared/harnesses.ts',

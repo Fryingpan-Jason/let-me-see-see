@@ -131,11 +131,24 @@ Daemon 启动防双开竞态（`startDaemon`）：
 ## 面板与交给主控
 
 - 面板是唯一界面，跑在独立面板页（`GET /`，含图形接入向导与主页新人上手引导）、MCP Apps iframe 以及 Antigravity 侧栏转发页里；其中接入向导只在独立窗口内调用 `/api/setup/*`，侧栏与 MCP Apps 通过工具请求 Daemon 拉起或前置独立向导窗口。
-- 面板按主控对话归组：宿主传 `conversation_id` 时由它确定性推导 `owner_token`，对外只露不可逆摘要。
+- 面板按主控对话归组：有对话号时由它确定性推导 `owner_token`，对外只露不可逆摘要。对话号由 MCP 从宿主随调用带来的 `_meta` 自己取（Codex `threadId`、Antigravity `antigravity.google/conversation_id`，见 `mcp/host-detect.ts` 的 `hostConversationId`），以宿主为准，不靠模型传；其余宿主靠主控在后续 `spawn` 传回第一个 `owner_token`。
 - 运行中不能插话，先停下再聊。人类回合不计无人值守轮数，过程不推给主控的 `wait`。
 - 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。
 - 详情支持增量拉取：面板报上已持有的回合前缀，后端只回尾部。
 
 ## MCP
 
-标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`；`spawn` 描述在启动与派发后毫秒级读取 Daemon `GET /api/models`（或本地 `models-cache.json`）动态渲染各家当前主力模型。`wait` 单次不超过 50 秒，避开各宿主的工具超时。Daemon 没开时工具只返回提示，绝不自动拉起。
+标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`；`spawn` 描述在启动与派发后毫秒级读取 Daemon `GET /api/models`（或本地 `models-cache.json`）动态渲染各家当前主力模型。Daemon 没开时工具只返回提示，绝不自动拉起。
+
+主控等子代理（`mcp/host-detect.ts` 的 `WaitProfile`，数值来自本机实测，各家 app 与 cli 一致）：
+
+| 宿主（clientInfo） | `wait` 默认 / 上限 | 宿主单次工具调用上限 | 后台命令退出唤醒 | 描述里附 `watch` |
+| --- | --- | --- | --- | --- |
+| Claude Code（`claude-code`，含 Claude app 的 Code 会话） | 540 / 600 秒 | 660 秒仍正常 | 能 | 是（Bash 写法） |
+| Codex（`codex-mcp-client`） | 270 / 280 秒 | 300 秒硬上限 | 不能 | 否 |
+| Antigravity（`antigravity-client`） | 150 / 160 秒 | 180 秒硬上限 | 能 | 是（PowerShell 写法） |
+| 其余（含 Claude app 普通聊天 `claude-ai`） | 45 / 50 秒 | 未测 | 未测 | 否 |
+
+- `wait` 一有事件立刻返回，超时只决定空等时多久醒一次；没传 `timeout_seconds` 用默认，传了也收紧到上限。描述在 `initialize` 之后按宿主改写（`tools/list` 在其后才来）。
+- 宿主带 `progressToken` 时，`wait` 挂起期间每 15 秒发 `notifications/progress`（只在宿主与 MCP 进程间传，不进模型上下文）。实测三家的进度通知都不重置超时，所以只是保底；发送失败吞掉，结束（返回 / 抛错 / 取消）一律清定时器。
+- 长任务在能唤醒的宿主上走 `lmss watch`：描述里给出 `"<node 绝对路径>" "<dist\cli\index.js 绝对路径>" watch --owner … --after-seq … --timeout 3600`。不用根目录 `lmss.exe`（无控制台 GUI 启动器，拿不到 stdout）也不用 `bin\lmss.cmd`（依赖 PATH 上有 node）。`watch` 每条退出路径都在 stdout 打一行 JSON（事件 0、游标过期 3、未运行 / 出错 1、超时 124 带 `last_seq`），连上过之后 Daemon 短暂失联在 30 秒宽限期内自动重连。描述让主控以 JSON 的 `status` 为准而非退出码（实测 Antigravity 把 124 转述成 1）；Claude Code 在 Windows 上 Bash / PowerShell 工具都会用，所以给 Bash 写法并提示 PowerShell 加 `& `。两家的后台 `watch` → 退出唤醒 → 读 JSON 已在本机端到端跑通。

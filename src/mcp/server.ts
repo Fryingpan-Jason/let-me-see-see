@@ -1,5 +1,5 @@
 // Layer 5：插在主控上的 MCP 插座（stdio，服务名固定 lmss）——组合根，把标准工具、面板界面与宿主识别接成一个 MCP Server。
-// 允许导入：node:fs、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/harnesses.js（仅类型）、../shared/protocol-utils.js、
+// 允许导入：node:fs、node:url、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/harnesses.js（仅类型）、../shared/protocol-utils.js、
 //           ./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js、./tools.js、./apps.js、./tool-util.js（仅类型）、
 //           ../shared/panel-snapshot.js（仅再导出 formatHostName）。
 // （绝不导入 registry-store 或 adapters；与 Daemon 只经 HTTP 对话，见 daemon-client.ts。）
@@ -14,6 +14,7 @@
 //   initialize 声明了能力才打开。
 
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -22,8 +23,17 @@ import type { ModelCatalogSnapshot } from '../shared/types.js';
 import type { HarnessId } from '../shared/harnesses.js';
 import { isChildProcess } from '../shared/protocol-utils.js';
 import { loadSpawnCatalogState } from './daemon-client.js';
-import { CHILD_REFUSED_MESSAGE, serverInstructions, spawnDescription } from './descriptions.js';
-import { AGY_UI_EXTENSION, agySidecarInstalled, detectMasterHost, detectUiSupport, type PanelMode } from './host-detect.js';
+import { CHILD_REFUSED_MESSAGE, serverInstructions, spawnDescription, waitDescription, watchCommand } from './descriptions.js';
+import {
+  AGY_UI_EXTENSION,
+  FALLBACK_WAIT_PROFILE,
+  agySidecarInstalled,
+  detectMasterHost,
+  detectUiSupport,
+  waitProfileFor,
+  type PanelMode,
+  type WaitProfile,
+} from './host-detect.js';
 import { createScopes } from './scopes.js';
 import { registerStandardTools } from './tools.js';
 import { CARD_URI, CODEX_PANEL_META, PANEL_URI, registerAppSurface } from './apps.js';
@@ -34,7 +44,17 @@ export const SERVER_TITLE = '让我看看';
 export const SERVER_VERSION = '0.1.0';
 
 export { formatHostName } from '../shared/panel-snapshot.js';
-export { APP_TOOL_DESCRIPTIONS, CHILD_REFUSED_MESSAGE, NOT_RUNNING_MESSAGE, SCOPE_EXPIRED_MESSAGE, TOOL_DESCRIPTIONS, serverInstructions, spawnDescription } from './descriptions.js';
+export {
+  APP_TOOL_DESCRIPTIONS,
+  CHILD_REFUSED_MESSAGE,
+  NOT_RUNNING_MESSAGE,
+  SCOPE_EXPIRED_MESSAGE,
+  TOOL_DESCRIPTIONS,
+  serverInstructions,
+  spawnDescription,
+  waitDescription,
+  watchCommand,
+} from './descriptions.js';
 export { AGY_UI_EXTENSION, UI_EXTENSION, detectMasterHost, detectUiSupport } from './host-detect.js';
 export { APP_MIME, CARD_URI, PANEL_URI } from './apps.js';
 
@@ -51,6 +71,9 @@ function loadServerIcons(): Array<{ src: string; mimeType: string; sizes: string
 }
 
 const SERVER_ICONS = loadServerIcons();
+
+/** 主控后台跑 lmss watch 用的 CLI 入口（与本文件同在 dist 下；仓库与安装器两种形态一致）。 */
+const CLI_ENTRY_JS = fileURLToPath(new URL('../cli/index.js', import.meta.url));
 
 function serverInfo() {
   return {
@@ -69,6 +92,7 @@ export function buildLmssServer(
   const scopes = createScopes();
   let ui = false;
   let panelMode: PanelMode = 'window';
+  let waitProfile: WaitProfile = FALLBACK_WAIT_PROFILE;
   const getHost = (): string | undefined => detectMasterHost(server.server.getClientVersion()?.name);
   const masterHost = (): Json => {
     const host = getHost();
@@ -90,11 +114,12 @@ export function buildLmssServer(
       });
   };
 
-  const spawn = registerStandardTools(server, scopes, {
+  const { spawn, wait } = registerStandardTools(server, scopes, {
     getHost,
     masterHost,
     uiEnabled: () => ui,
     panelMode: () => panelMode,
+    waitProfile: () => waitProfile,
     spawnDescription: spawnDescription(initialCatalog, initialEnabled),
     onCatalogMaybeChanged: refreshSpawnDescription,
   });
@@ -102,6 +127,13 @@ export function buildLmssServer(
   const appSurface = registerAppSurface(server, scopes, getHost);
   // 能力要到 initialize 才知道，而资源能力必须在连接前注册：所以先全部注册、默认禁用，这里再按客户端打开
   server.server.oninitialized = () => {
+    // wait：按宿主实测给默认 / 上限秒数；能用后台命令唤醒的宿主附上可直接跑的 watch 命令（tools/list 在 initialized 之后才来，直接改字段即可）
+    waitProfile = waitProfileFor(server.server.getClientVersion()?.name);
+    wait.description = waitDescription(
+      waitProfile,
+      waitProfile.watchShell ? watchCommand(waitProfile.watchShell, process.execPath, CLI_ENTRY_JS) : undefined,
+      waitProfile.watchShell ?? undefined,
+    );
     const support = detectUiSupport(server.server.getClientCapabilities());
     ui = support.supportsMcpApps;
     const codex = getHost() === 'codex';

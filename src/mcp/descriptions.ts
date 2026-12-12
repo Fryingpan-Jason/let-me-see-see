@@ -4,6 +4,7 @@
 // - 工具描述会直接影响主控的行为，改动时同步 tests/mcp 的断言。
 // - 主控每开一个新对话都要读这些文字，宁短勿长：用得少的参数说明不写进来。
 // - spawn 描述里的模型目录由 Daemon / 本地缓存与启用开关动态拼装，避免硬编码版本号或暴露未启用子代理。
+// - wait 描述在 initialize 之后按宿主改写（waitDescription + watchCommand）；TOOL_DESCRIPTIONS.wait 是未知宿主的保底版。
 
 import type { ModelCatalogSnapshot } from '../shared/types.js';
 import { HARNESS_IDS, HARNESSES, type HarnessId } from '../shared/harnesses.js';
@@ -20,7 +21,7 @@ export const SCOPE_EXPIRED_MESSAGE = '这个面板的对话绑定已失效，请
 
 const SPAWN_INTRO =
   'Start a subagent. Returns immediately with `task_id`, `owner_token`, `latest_seq`; then call `wait`. ' +
-  'Pass `conversation_id` if your host gives you one. Name it by the task (`fix-login-bug`). ' +
+  'Name it by the task (`fix-login-bug`). ' +
   'For new independent work, or a session idle over 55 minutes, `spawn` afresh instead of `reply`.';
 
 function buildModelTierPolicy(enabledHarnesses: readonly HarnessId[]): string {
@@ -65,16 +66,55 @@ export function serverInstructions(agySidebar: boolean): string {
     (agySidebar ? '- Antigravity: nothing to do, the sidebar panel follows your conversation. Do not call `open_panel`.\n' : '') +
     '- If you have a built-in browser (e.g. Claude desktop): navigate it to `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the let-me-see-see tab.\n' +
     '- Codex / ChatGPT, or no built-in browser: call `open_panel`.\n' +
-    'If your host gives you no conversation ID, pass the first `owner_token` on every later `spawn` so they stay in one group.'
+    'Pass the first `owner_token` on every later `spawn` so they stay in one group (Codex and Antigravity conversations are grouped automatically).\n' +
+    'For long subagent tasks, read the `wait` description: some hosts can sleep on a background command instead of repeated `wait` calls.'
+  );
+}
+
+/** wait 描述要的等待策略（结构同 host-detect 的 WaitProfile；本文件只认 shared，所以不直接导入）。 */
+export interface WaitDescriptionProfile {
+  defaultSec: number;
+  maxSec: number;
+}
+
+/**
+ * 主控在后台终端跑的 lmss watch 命令：node 绝对路径 + dist/cli/index.js 绝对路径（仓库与安装器两种形态都成立；
+ * 根目录 lmss.exe 是无控制台 GUI 启动器拿不到 stdout，bin/lmss.cmd 依赖 PATH 上有 node，都不用）。
+ * bash 用正斜杠 + 双引号；PowerShell 引号开头的命令要加调用符 &。
+ */
+export function watchCommand(shell: 'bash' | 'powershell', nodeExe: string, cliEntryJs: string): string {
+  const args = 'watch --owner <owner_token> --after-seq <latest_seq> --timeout 3600';
+  if (shell === 'bash') {
+    const fwd = (p: string): string => p.replace(/\\/g, '/');
+    return `"${fwd(nodeExe)}" "${fwd(cliEntryJs)}" ${args}`;
+  }
+  return `& "${nodeExe}" "${cliEntryJs}" ${args}`;
+}
+
+/**
+ * wait 工具描述：按宿主实测给出默认 / 上限秒数；能用后台命令唤醒的宿主另附 watch 用法。
+ * 结果以 stdout JSON 的 status 为准：实测宿主转述的退出码不可靠（agy 把 124 报成 1）。
+ * bash 写法另提示 PowerShell 加 &：实测 Claude Code 在 Windows 上 Bash / PowerShell 两种工具都会用。
+ */
+export function waitDescription(profile: WaitDescriptionProfile, watch?: string, shell?: 'bash' | 'powershell'): string {
+  const base =
+    'Wait for your subagents to finish or need attention; returns as soon as something happens. Pass `owner_token` and `after_seq` (`latest_seq` from `spawn`, then each `last_seq`). ' +
+    `\`timeout_seconds\` defaults to ${profile.defaultSec} (max ${profile.maxSec}). On \`still_running\`, call again with the same \`after_seq\`. ` +
+    'On `user_takeover` the user is driving: do other work instead of polling. On `handback_completed`, read `handback_package`. On `cursor_expired`, call `status`.';
+  if (!watch) return base;
+  return (
+    `${base}\n` +
+    'For a task likely to take more than a few minutes, save tokens: instead of `wait`, start this as a background command, then end your turn without polling. ' +
+    'You are woken when it exits. Trust the `status` in its one-line JSON stdout (shaped like `wait`), not the exit code; on `"timeout"` start it again with the printed `last_seq`' +
+    (shell === 'bash' ? ' (in PowerShell, prefix the command with `& `)' : '') +
+    ':\n' +
+    watch
   );
 }
 
 export const TOOL_DESCRIPTIONS = {
   spawn: spawnDescription(),
-  wait:
-    'Wait for your subagents to finish or need attention. Pass `owner_token` and `after_seq` (`latest_seq` from `spawn`, then each `last_seq`). ' +
-    '`timeout_seconds` defaults to 45; keep it 50 seconds or less. On `still_running`, call again with the same `after_seq`. ' +
-    'On `user_takeover` the user is driving: do other work instead of polling. On `handback_completed`, read `handback_package`. On `cursor_expired`, call `status`.',
+  wait: waitDescription({ defaultSec: 45, maxSec: 50 }),
   reply:
     'Send a follow-up to an idle subagent, then `wait`. If the response has `unsynced_human_chat`, the user talked to it directly: read that first.',
   status: 'List recent tasks without blocking: progress, file conflict warnings, `latest_seq`.',
@@ -86,6 +126,6 @@ export const TOOL_DESCRIPTIONS = {
 
 export const APP_TOOL_DESCRIPTIONS = {
   open_panel:
-    'Show the let-me-see-see panel, where the user watches and chats with subagents. Pass `conversation_id` or `owner_token` to show only this conversation; `task_id` preselects one.',
+    'Show the let-me-see-see panel, where the user watches and chats with subagents. Pass `owner_token` to show only this conversation (automatic on Codex and Antigravity); `task_id` preselects one.',
   app: 'let-me-see-see side panel internal action. Only the panel UI calls this.',
 } as const;

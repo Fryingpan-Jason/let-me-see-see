@@ -4,8 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
-import { REPO_ROOT, makeTempDir } from '../helpers.js';
+import { REPO_ROOT, getFreePort, makeDataDir, makeTempDir } from '../helpers.js';
+import { writeRuntimeInfo } from '../../src/infra/runtime-file.js';
 import { startTestServer } from '../server-harness.js';
 
 const CLI = path.join(REPO_ROOT, 'dist', 'cli', 'index.js');
@@ -107,5 +109,43 @@ test('watch：阻塞到新事件后打印 JSON 退出 0；--timeout 到点退出
   const idle = await runCli(['watch', '--owner', ownerToken, '--after-seq', String(json.last_seq), '--timeout', '1'], { LMSS_DATA_DIR: s.dataDir }).done;
   assert.equal(idle.code, 124);
   assert.match(idle.err, /等待超时/);
+  assert.deepEqual(JSON.parse(idle.out), { status: 'timeout', last_seq: json.last_seq }, '超时也在 stdout 给 JSON，带续等游标');
   assert.equal((await runCli(['watch'], { LMSS_DATA_DIR: s.dataDir }).done).code, 2);
+});
+
+test('watch：从没连上过 Daemon 时立刻退出 1，stdout 仍是一行 JSON（主控后台命令靠它读结果）', async (t) => {
+  const dataDir = await makeDataDir(t);
+  const started = Date.now();
+  const r = await runCli(['watch', '--owner', 'own_x', '--after-seq', '5', '--timeout', '60'], { LMSS_DATA_DIR: dataDir }).done;
+  assert.equal(r.code, 1);
+  assert.deepEqual(JSON.parse(r.out), { status: 'not_running', last_seq: 5 });
+  assert.match(r.err, /未运行/);
+  assert.ok(Date.now() - started < 10_000, '没连上过就不进重连宽限期');
+});
+
+test('watch：连上过之后 Daemon 短暂断连（重启）在宽限期内自动重连续等，不误报未运行', async (t) => {
+  const dataDir = await makeDataDir(t); // LMSS_DATA_DIR 不许指向仓库 .local，所以不用 makeTempDir
+  const port = await getFreePort();
+  const seen: string[] = [];
+  let waits = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+      return;
+    }
+    waits += 1;
+    seen.push(url.searchParams.get('after_seq') ?? '');
+    if (waits === 1) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'still_running', events: [], last_seq: 9 }));
+    else if (waits === 2) req.socket.destroy(); // 模拟 Daemon 重启：连接被掐断
+    else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'ok', events: [{ type: 'turn_completed' }], last_seq: 10 }));
+  });
+  await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  await writeRuntimeInfo({ pid: process.pid, port, masterToken: 'tok', startedAt: 'x' }, dataDir);
+
+  const r = await runCli(['watch', '--owner', 'own_x', '--timeout', '25'], { LMSS_DATA_DIR: dataDir }).done;
+  assert.equal(r.code, 0, r.err);
+  assert.equal(JSON.parse(r.out).status, 'ok');
+  assert.deepEqual(seen, ['0', '9', '9'], '断连后用同一游标续等');
 });

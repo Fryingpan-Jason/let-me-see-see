@@ -42,6 +42,8 @@ const STOP_WAIT_MS = 10_000;
 const ATTACH_ACCEPT_TIMEOUT_MS = 10_000;
 const ATTACH_RECONNECT_MS = 2000;
 const WATCH_POLL_SEC = 45;
+const WATCH_RECONNECT_GRACE_MS = 30_000;
+const WATCH_RECONNECT_STEP_MS = 2000;
 
 const HELP = `让我看看（let-me-see-see / lmss）${CLI_VERSION} — 本机多 Harness 子代理底座
 
@@ -58,7 +60,8 @@ const HELP = `让我看看（let-me-see-see / lmss）${CLI_VERSION} — 本机�
   lmss ui [--setup]    打开「让我看看」面板（--setup 打开接入与子代理向导）
   lmss attach <id>     接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   lmss watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
-                       阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
+                       阻塞监听事件，退出时在 stdout 打一行 JSON（新事件 0；游标过期 3；
+                       未运行 / 出错 1；超时 124，带 last_seq 便于续等）。供主控挂后台命令等长任务
   lmss --version | --help
 
 目标分组（用于 enable / disable）：
@@ -691,7 +694,10 @@ function connectAttach(rt: RuntimeInfo, id: string): Promise<WebSocket> {
   });
 }
 
-/** lmss watch：游标长轮询，收到事件打印 JSON 后退出 0；游标过期退出 3；超出 --timeout 退出 124。 */
+/**
+ * lmss watch：游标长轮询，收到事件退出 0；游标过期 3；未运行 / 出错 1；超出 --timeout 退出 124（带 last_seq）。
+ * 每条退出路径都在 stdout 打一行 JSON（主控在后台命令里跑它，退出即被唤醒读结果）；连上过后 Daemon 短暂失联在宽限期内自动重连。
+ */
 async function watch(args: string[], io: CliIo): Promise<number> {
   let taskId: string | undefined;
   let owner: string | undefined;
@@ -714,32 +720,50 @@ async function watch(args: string[], io: CliIo): Promise<number> {
     io.err('用法：lmss watch <task_id> | --owner <token> [--after-seq <n>] [--timeout <秒>]');
     return 2;
   }
+  // 主控常把 watch 挂在后台命令里、退出时被唤醒读 stdout：所以每条退出路径都打一行 JSON（stderr 另给人看的提示）
+  const finish = (code: number, json: Record<string, unknown>, hint?: string): number => {
+    io.out(JSON.stringify(json));
+    if (hint) io.err(hint);
+    return code;
+  };
   const deadline = timeoutSec === undefined ? Infinity : Date.now() + timeoutSec * 1000;
+  let connected = false; // 连上过一次后，Daemon 重启 / 短暂失联在宽限期内重试，不立刻判死
+  let downSince: number | undefined;
   for (;;) {
+    let r: { status: string; last_seq?: number; events?: unknown[] } | undefined;
     const rt = await liveRuntime();
-    if (!rt) {
-      io.err('「让我看看」未运行，请先执行 lmss start');
-      return 1;
+    if (rt) {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      const q = new URLSearchParams({ after_seq: String(afterSeq), timeout_seconds: String(Math.min(WATCH_POLL_SEC, remaining)) });
+      if (taskId) q.set('task_ids', taskId);
+      if (owner) q.set('owner_token', owner);
+      try {
+        r = (await api(rt, 'GET', `/api/events/wait?${q.toString()}`)) as typeof r;
+      } catch (err) {
+        if (!isTransientFetchError(err)) return finish(1, { status: 'error', message: (err as Error).message }, `出错：${(err as Error).message}`);
+      }
     }
-    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    const q = new URLSearchParams({ after_seq: String(afterSeq), timeout_seconds: String(Math.min(WATCH_POLL_SEC, remaining)) });
-    if (taskId) q.set('task_ids', taskId);
-    if (owner) q.set('owner_token', owner);
-    const r = (await api(rt, 'GET', `/api/events/wait?${q.toString()}`)) as { status: string; last_seq?: number; events?: unknown[] };
-    if (r.status === 'ok') {
-      io.out(JSON.stringify(r));
-      return 0;
+    if (!r) {
+      downSince ??= Date.now();
+      if (!connected || Date.now() - downSince > WATCH_RECONNECT_GRACE_MS || Date.now() >= deadline) {
+        return finish(1, { status: 'not_running', last_seq: afterSeq }, '「让我看看」未运行，请先执行 lmss start');
+      }
+      await sleep(WATCH_RECONNECT_STEP_MS);
+      continue;
     }
-    if (r.status === 'cursor_expired') {
-      io.out(JSON.stringify(r));
-      return 3;
-    }
+    connected = true;
+    downSince = undefined;
+    if (r.status === 'ok') return finish(0, r);
+    if (r.status === 'cursor_expired') return finish(3, r);
     afterSeq = r.last_seq ?? afterSeq;
-    if (Date.now() >= deadline) {
-      io.err('等待超时，没有新事件');
-      return 124;
-    }
+    if (Date.now() >= deadline) return finish(124, { status: 'timeout', last_seq: afterSeq }, '等待超时，没有新事件');
   }
+}
+
+/** 连接层失败（Daemon 正在重启、端口暂时不通、单次请求超时）才值得重试；HTTP 4xx/5xx 是明确的拒绝。 */
+function isTransientFetchError(err: unknown): boolean {
+  const name = (err as Error | undefined)?.name;
+  return err instanceof TypeError || name === 'TimeoutError' || name === 'AbortError';
 }
 
 function nonNegInt(raw: string, name: string): number {

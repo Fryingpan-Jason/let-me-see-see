@@ -16,7 +16,7 @@ import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostNam
 import { deriveConversationOwnerToken } from '../infra/security.js';
 import { DaemonNotRunning, callDaemon, panelPageUrl, query } from './daemon-client.js';
 import { APP_TOOL_DESCRIPTIONS, NOT_RUNNING_MESSAGE, SCOPE_EXPIRED_MESSAGE } from './descriptions.js';
-import { codexThreadId, type PanelMode } from './host-detect.js';
+import { hostConversationId, type PanelMode } from './host-detect.js';
 import type { Scopes } from './scopes.js';
 import { appResult, appRun, idOf, run, taskIdSchema, type Json } from './tool-util.js';
 
@@ -144,8 +144,8 @@ export function registerAppSurface(
       }
       let convId = a.conversation_id?.trim() || undefined;
       let effectiveOwner = a.owner_token?.trim() || (convId ? deriveConversationOwnerToken(convId) : undefined);
-      // Codex 从侧栏点开时不带参数：本对话派过子代理就绑定本对话，否则看整棵对话树
-      const threadId = effectiveOwner ? undefined : codexThreadId(getHost(), extra._meta);
+      // 宿主（Codex / Antigravity）随调用带了对话号、模型没传参数：本对话派过子代理就绑定本对话，否则看整棵对话树
+      const threadId = effectiveOwner ? undefined : hostConversationId(getHost(), extra._meta);
       if (threadId && (await hasTasks(deriveConversationOwnerToken(threadId)))) {
         convId = threadId;
         effectiveOwner = deriveConversationOwnerToken(threadId);
@@ -234,7 +234,7 @@ export function registerAppSurface(
           const currentHost = getHost();
           const hostName = formatHostName(currentHost);
           // ChatGPT 重启后旧面板仍带着旧 scope_id，但调用里有对话号：认回本对话，不让用户看到“绑定已失效”
-          const threadId = reqScope && !scopes.get(reqScope) ? codexThreadId(currentHost, extra._meta) : undefined;
+          const threadId = reqScope && !scopes.get(reqScope) ? hostConversationId(currentHost, extra._meta) : undefined;
           if (reqScope && threadId) scopes.restore(reqScope, deriveConversationOwnerToken(threadId), threadId);
 
           if (reqScope) {
