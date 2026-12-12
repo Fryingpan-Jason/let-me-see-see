@@ -4,7 +4,7 @@
 //           ../setup/setup-service.js、./launch.js（绝不导入 registry-store 或 adapters）。
 //
 // 第一件事先查 LMSS_CHILD=1（兼容旧 AGENTHUB_CHILD=1）：是子代理就拦下除 --version / --help 外的全部子命令。
-// S5：start / stop / ui；S6：attach / watch；安装与开关：setup / enable / disable。
+// S5：start / stop / ui；S6：attach / watch；安装与开关：setup / enable / disable / uninstall-cleanup。
 
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
@@ -26,6 +26,7 @@ import {
   applySetup,
   inspectSetup,
   planSetup,
+  uninstallCleanup,
   type SetupAction,
   type SetupChoices,
   type SetupOptions,
@@ -114,6 +115,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo, setupOpts?: 
         return await attach(argv.slice(1), io);
       case 'watch':
         return await watch(argv.slice(1), io);
+      case 'uninstall-cleanup':
+        return await runUninstallCleanup(argv.slice(1), io, setupOpts);
       default:
         io.err(`未知命令：${cmd}\n\n${HELP}`);
         return 2;
@@ -745,9 +748,58 @@ function nonNegInt(raw: string, name: string): number {
   return n;
 }
 
+async function runUninstallCleanup(
+  args: string[],
+  io: CliIo,
+  setupOpts?: SetupOptions,
+): Promise<number> {
+  let purgeIntegration = false;
+  let purgeData = false;
+  let json = false;
+  for (const a of args) {
+    if (a === '--purge-integration') purgeIntegration = true;
+    else if (a === '--purge-data') purgeData = true;
+    else if (a === '--json') json = true;
+    else throw new CliUsageError(`未知参数：${a}`);
+  }
+
+  const runtimeDataDir =
+    setupOpts?.dataDir ??
+    (setupOpts?.env || setupOpts?.homeDir
+      ? resolveDataDir(setupOpts?.env, process.platform, setupOpts?.homeDir)
+      : undefined);
+  try {
+    const rt = await liveRuntime(runtimeDataDir);
+    if (rt) {
+      await api(rt, 'POST', '/api/daemon/stop');
+      const deadline = Date.now() + STOP_WAIT_MS;
+      while (Date.now() < deadline && (await isHealthy(rt))) {
+        await sleep(200);
+      }
+    }
+  } catch {
+    /* 停止后台服务失败不阻断后续卸载清理 */
+  }
+
+  const result = await uninstallCleanup({
+    ...setupOpts,
+    purgeIntegration,
+    purgeData,
+  });
+  if (json) {
+    io.out(JSON.stringify(result, null, 2));
+  } else {
+    io.out(
+      `卸载清理完成：开机自启=${result.loginItemRemoved ? '已清理' : '未清理'}，主控接入=${result.integrationRemoved ? '已移除' : '保留'}，本地数据=${result.dataDirRemoved ? '已删除' : '保留'}`,
+    );
+    for (const w of result.warnings) io.err(`注意：${w}`);
+  }
+  return 0;
+}
+
 /** runtime.json 存在且健康检查通过才算在运行。 */
-async function liveRuntime(): Promise<RuntimeInfo | null> {
-  const rt = await readRuntimeInfo();
+async function liveRuntime(dataDir?: string): Promise<RuntimeInfo | null> {
+  const rt = await readRuntimeInfo(dataDir);
   return rt && (await isHealthy(rt)) ? rt : null;
 }
 

@@ -6,7 +6,7 @@
 
 一个本机常驻的 Daemon 托管所有子代理进程；主控经 MCP（`src/mcp/`）走本地 HTTP 调它；用户在面板（Daemon 托管的网页，也可嵌进宿主侧栏）里看和接手。只支持 Windows。
 
-TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、前端框架和数据库。`native/` 下三个纯 C 程序用 MSVC 编译（根目录 `lmss.exe`、`bin/lmss-tray.exe`、`bin/job-guard.exe`）。依赖精确锁版本，用 `npm ci --omit=optional --ignore-scripts` 安装（所以不能引入靠 optionalDependencies 下载二进制的包，TypeScript 锁在 6.x）。
+TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、前端框架和数据库。`native/` 下纯 C 程序用 MSVC 编译（根目录 `lmss.exe`、`bin/lmss-tray.exe`、`bin/job-guard.exe`，以及单文件安装/卸载工具链 `lmss-setup` / `uninstall.exe` / `pack-lzms.exe`）。依赖精确锁版本，用 `npm ci --omit=optional --ignore-scripts` 安装（所以不能引入靠 optionalDependencies 下载二进制的包，TypeScript 锁在 6.x）。发布时开发者可用 `npm run pack:installer`（调用 `scripts/pack-installer.ps1`）在 `.local\release\` 一键构建单文件安装器 `lmss-setup-<version>-win-x64.exe`：基于 Windows 原生 `Cabinet.dll` LZMS 压缩自包含构建产物与纯净运行时依赖（剔除可选大包与开发依赖），免管理员权限（`asInvoker`）安装到 `%LOCALAPPDATA%\Programs\let-me-see-see` 或自选目录并附带标准卸载器 `uninstall.exe`，安装后自动衔接到 `lmss.exe` 的 Node 检测与「接入与子代理」按需向导。
 
 ## 分层
 
@@ -120,7 +120,7 @@ Daemon 启动防双开竞态（`startDaemon`）：
 
 ## 安装与开关（`src/setup/`）
 
-- `src/setup/setup-service.ts` 提供 `inspectSetup` → `planSetup` → `applySetup` 三步纯数据接口（均带 `schema: 1` 与状态指纹 `fingerprint`），独立面板图形接入向导（`/api/setup/*`）与 CLI（`lmss setup` / `enable` / `disable`，支持 `--json`）共用同一套核心。
+- `src/setup/setup-service.ts` 提供 `inspectSetup` → `planSetup` → `applySetup` 三步纯数据接口（均带 `schema: 1` 与状态指纹 `fingerprint`）以及 `uninstallCleanup`，独立面板图形接入向导（`/api/setup/*`）与 CLI（`lmss setup` / `enable` / `disable` / 内部子命令 `uninstall-cleanup`，均支持 `--json`）共用同一套核心。其中 `lmss uninstall-cleanup` 供 `uninstall.exe` 静默调用，负责优雅停止运行中 Daemon、清理 `HKCU\...\Run\let-me-see-see`，并按可选参数移除受管主控配置 / `agy-panel`（绝不动手写或冲突配置）或安全校验后删除本地 `dataDir`。
 - `src/setup/host-connect.ts` 与 `src/setup/mcp-config-edit.ts` 负责三家主控 MCP 配置的无损探测与可选接入/更新/移除（仅在用户显式勾选并确认后执行，CLI 不传主控参数时保持只读）：Claude Code 只走官方 `claude mcp` CLI（不改 `~/.claude.json`）；Antigravity 优先调 `agy mcp` CLI，不可用时对 `~/.gemini/config/mcp_config.json` 保格式原子写；Codex 在 `~/.codex/config.toml` 只维护 `# >>> lmss managed` / `# <<< lmss managed` 标记段（段外字节零改动）。修改主控配置前先备份至 `backups/host-config/`，写回前校验原文件 SHA256 防并发覆盖。
 - 探测环境时，Daemon 与向导可通过 `readFreshLookupEnv`（`src/infra/win-host.ts`）现读注册表 `HKLM` / `HKCU` 的 `Path` 与当前环境去重合并（不修改 `process.env`），使新装 CLI 点击「重新检测」后立即生效。
 - 子代理开关（`enabledHarnesses`）与侧栏配套插件（`agy-panel`）分开管理；已停用 Harness 的历史任务保留在面板中供只读查看与本地删除，不可续聊或起原生进程。

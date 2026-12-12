@@ -4,6 +4,9 @@
     native\job-guard.c                  -> bin\job-guard.exe（不进 Git）
     native\lmss-tray.c + lmss-tray.rc   -> bin\lmss-tray.exe（系统托盘图标，不进 Git）
     native\lmss.c + lmss.rc             -> lmss.exe（仓库根目录无黑框 GUI 启动器，不进 Git）
+    native\pack-lzms.c                  -> .local\build\installer\pack-lzms.exe（LZMS 归档打包工具，不进 Git）
+    native\lmss-uninstall.c + .rc       -> .local\build\installer\uninstall.exe（标准安全卸载器，不进 Git）
+    native\lmss-setup.c + .rc           -> .local\build\installer\lmss-setup-smoke.exe（安装器编译与烟雾验证，不进 Git）
     tests\native\print-argv.c           -> .local\build\test-bin\print-argv.exe（测试辅助，不进 Git）
   中间产物放 .local\build\obj\。
 
@@ -12,11 +15,12 @@
   只编托盘（服务正在运行、job-guard.exe 被占用时用）：加 -Only tray
   只编看门人与测试辅助（托盘正在运行时用）：加 -Only guard
   只编根目录启动器：加 -Only launcher
+  只编安装器/卸载器/打包工具：加 -Only installer
   exe 正在运行时不会去结束它：旧文件改名挪到 .local\build\old\（运行中的进程不受影响），再链接新的。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'tray', 'guard', 'launcher')]
+    [ValidateSet('all', 'tray', 'guard', 'launcher', 'installer')]
     [string]$Only = 'all',
     [switch]$InChild
 )
@@ -40,8 +44,9 @@ Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-ar
 
 $objDir = Join-Path $repo '.local\build\obj'
 $testBin = Join-Path $repo '.local\build\test-bin'
+$installerDir = Join-Path $repo '.local\build\installer'
 $binDir = Join-Path $repo 'bin'
-foreach ($d in $objDir, $testBin, $binDir) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+foreach ($d in $objDir, $testBin, $installerDir, $binDir) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
 $common = @('/nologo', '/O2', '/MT', '/W4', '/WX', '/sdl', '/utf-8', '/DUNICODE', '/D_UNICODE')
 
@@ -94,4 +99,42 @@ if ($Only -in 'all', 'launcher') {
     & rc.exe /nologo /i (Join-Path $repo 'assets') /fo $launcherRes $launcherRc
     if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$launcherRc" }
     Invoke-Cl (Join-Path $repo 'native\lmss.c') $launcherExe @('/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED', 'version.lib', 'advapi32.lib') @($launcherRes)
+}
+
+if ($Only -in 'all', 'installer') {
+    $packExe = Join-Path $installerDir 'pack-lzms.exe'
+    Move-IfLocked $packExe 'pack-lzms'
+    Invoke-Cl (Join-Path $repo 'native\pack-lzms.c') $packExe @('/SUBSYSTEM:CONSOLE', 'Cabinet.lib')
+
+    $uninstallExe = Join-Path $installerDir 'uninstall.exe'
+    Move-IfLocked $uninstallExe 'uninstall'
+    $uninstallRc = Join-Path $repo 'native\lmss-uninstall.rc'
+    $uninstallRes = Join-Path $objDir 'lmss-uninstall.res'
+    & rc.exe /nologo /i (Join-Path $repo 'assets') /fo $uninstallRes $uninstallRc
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$uninstallRc" }
+    Invoke-Cl (Join-Path $repo 'native\lmss-uninstall.c') $uninstallExe @(
+        '/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED', "/MANIFESTUAC:level='asInvoker' uiAccess='false'", '/WX',
+        'user32.lib', 'gdi32.lib', 'version.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'comctl32.lib', 'uuid.lib'
+    ) @($uninstallRes)
+
+    $smokeStage = Join-Path $installerDir 'smoke-stage'
+    if (Test-Path $smokeStage) { Remove-Item -LiteralPath $smokeStage -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $smokeStage | Out-Null
+    [IO.File]::WriteAllText((Join-Path $smokeStage 'smoke.txt'), "lmss-installer-smoke`n", [Text.UTF8Encoding]::new($false))
+
+    $smokeLzms = Join-Path $installerDir 'smoke.lzms'
+    & $packExe $smokeStage $smokeLzms
+    if ($LASTEXITCODE -ne 0) { throw "pack-lzms.exe 打包 smoke.lzms 失败" }
+
+    $setupSmokeExe = Join-Path $installerDir 'lmss-setup-smoke.exe'
+    Move-IfLocked $setupSmokeExe 'lmss-setup-smoke'
+    $setupRc = Join-Path $repo 'native\lmss-setup.rc'
+    $setupSmokeRes = Join-Path $objDir 'lmss-setup-smoke.res'
+    $smokeLzmsRcPath = $smokeLzms.Replace('\', '/')
+    & rc.exe /nologo /i (Join-Path $repo 'assets') "/dPAYLOAD_FILE=`"$smokeLzmsRcPath`"" /fo $setupSmokeRes $setupRc
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe 编译资源失败：$setupRc" }
+    Invoke-Cl (Join-Path $repo 'native\lmss-setup.c') $setupSmokeExe @(
+        '/SUBSYSTEM:WINDOWS', '/MANIFEST:EMBED', "/MANIFESTUAC:level='asInvoker' uiAccess='false'", '/WX',
+        'Cabinet.lib', 'user32.lib', 'gdi32.lib', 'version.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'comctl32.lib', 'uuid.lib'
+    ) @($setupSmokeRes)
 }

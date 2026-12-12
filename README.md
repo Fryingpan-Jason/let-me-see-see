@@ -24,12 +24,19 @@
 ## 需要什么
 
 - Windows
-- Node.js 22.15 或更高
-- PowerShell 7
-- Visual Studio 或 Build Tools，带 C++（MSVC x64）组件，用来编译辅助程序
+- Node.js 22.15 或更高（安装包会在安装后自动检查；未安装时 `lmss.exe` 会给出下载引导）
 - 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI
+- （仅从源码构建或打包时需要）PowerShell 7 与 Visual Studio / Build Tools（带 C++ MSVC x64 组件）
 
 ## 安装
+
+### 方式一：下载单文件安装器（推荐普通用户）
+
+1. 前往 GitHub Releases 下载单个黄脸图标安装程序 `lmss-setup-<version>-win-x64.exe`（基于 Windows 原生 `Cabinet.dll` LZMS 压缩自包含构建产物与纯净运行时依赖，已剔除可选大包与开发依赖）。
+2. 双击运行，**无需管理员权限**，默认安装到 `%LOCALAPPDATA%\Programs\let-me-see-see`（也可自选目录），内置桌面/开始菜单快捷方式与标准卸载器 `uninstall.exe`（可在系统「设置 → 应用」中卸载，支持保留或一并清理受管主控配置与本地任务数据）。
+3. 安装完成后自动衔接到 `lmss.exe`：自动检测本机 Node.js ≥ 22.15，并在首次启动时打开「接入与子代理」按需向导，按提示勾选要接入的 AI 软件与子代理即可开始使用。
+
+### 方式二：从源码构建（开发者）
 
 下面的命令都在仓库根目录执行。
 
@@ -108,4 +115,10 @@ env_vars = ["LMSS_CHILD"]
 npm test
 ```
 
-`npm test` 会自动编译原生辅助程序、主代码并运行全部测试（需已安装 MSVC x64 工具链）。改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。
+`npm test` 会自动编译原生辅助程序、主代码并运行全部测试（需已安装 MSVC x64 工具链）。如需在 `.local\release\` 一键生成单文件安装器 `lmss-setup-<version>-win-x64.exe`，可执行：
+
+```powershell
+npm run pack:installer
+```
+
+改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。

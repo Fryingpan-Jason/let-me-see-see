@@ -10,7 +10,7 @@
 - 文档用中文，对外接口按公开标准（MCP、ACP）设计。
 - 每家 Harness 是内建模块，按本机安装情况按需启用；不做运行时插件发现，不从外部目录加载第三方代码。
 - DeepSeek Harness 已在首个公开版前移除：其 Windows 沙箱会在工作目录留下持久低完整性标签导致目录内 exe 降权无法运行，代码封存于 `archive/dsh`；重新接入前提是官方沙箱不再留持久标记或提供可无标记运行的 ACP 模式。
-- 本阶段要求本机已有 Node.js ≥ 22.15；不打包 Node 运行时、不做安装包与代码签名、不代装各家官方 CLI。
+- 本阶段要求本机已有 Node.js ≥ 22.15；不打包 Node 运行时、不做代码签名、不代装各家官方 CLI。
 
 ## 派活
 
@@ -57,6 +57,7 @@
 
 - 图形接入向导为主入口，与 CLI 共用 `inspect → plan → apply`（带状态指纹 `fingerprint`）；**仅当用户显式勾选主控并确认后**，才在三家主控配置中新增/更新/移除 `lmss` 一项（有官方 CLI 如 `claude mcp` / `agy mcp` 优先调官方命令；无 CLI 时 JSON 保格式原子写；Codex `config.toml` 只维护 `# >>> lmss managed` 受管段，段外字节零改动；文件修改前备份到数据目录 `backups/host-config/`，只动 `lmss` 自己的配置形态）；CLI 不传主控参数时保持只读兼容。
 - 子代理开关（`enabledHarnesses`）与主控侧栏配套插件（`agy-panel`）分开管理：停用某家子代理不卸载其主控侧栏插件；CLI 统一为 `lmss setup` / `enable` / `disable`。
+- **单文件安装器发布形态**：面向普通用户，GitHub Releases 发布单个黄脸 `lmss-setup-<version>-win-x64.exe`（仍不打进 Node 运行时），基于 Windows 原生 `Cabinet.dll` LZMS 压缩自包含纯净运行时依赖（剔除可选大包与开发依赖），`asInvoker` 免管理员权限安装到 `%LOCALAPPDATA%\Programs\let-me-see-see` 或自选目录，含按释放清单精确清理的 `uninstall.exe`（经 `lmss uninstall-cleanup` 停服、清自启并可选移除受管配置与数据）；安装后自动衔接到 `lmss.exe` 的 Node.js ≥ 22.15 检测与「接入与子代理」按需向导。开发者用 `npm run pack:installer` 在 `.local\release\` 一键构建。
 
 ## 工程
 

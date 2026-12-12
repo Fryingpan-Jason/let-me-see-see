@@ -23,7 +23,13 @@ import {
   type HostId,
 } from '../shared/harnesses.js';
 import { ValidationError, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
-import { detectHarnessExe, resolveInstallLayout, type InstallLayout } from '../infra/win-process.js';
+import {
+  detectHarnessExe,
+  resolveInstallLayout,
+  setLaunchAtLogin,
+  type InstallLayout,
+  type RegRunner,
+} from '../infra/win-process.js';
 import {
   listRunningHostProcesses,
   readFreshLookupEnv,
@@ -217,6 +223,23 @@ export interface SetupResult {
   backupsDir: string;
   warnings: string[];
   report: SetupReport;
+}
+
+export interface UninstallCleanupOptions extends SetupOptions {
+  /** 为 true 时移除 lmss 受管的三家主控 MCP 配置与 agy-panel 侧栏插件。 */
+  purgeIntegration?: boolean;
+  /** 为 true 时删除 dataDir（%LOCALAPPDATA%\let-me-see-see 或 LMSS_DATA_DIR）。 */
+  purgeData?: boolean;
+  /** 供测试注入，清理开机自启项。 */
+  regRunner?: RegRunner;
+}
+
+export interface UninstallCleanupResult {
+  schema: 1;
+  loginItemRemoved: boolean;
+  integrationRemoved: boolean;
+  dataDirRemoved: boolean;
+  warnings: string[];
 }
 
 /** 步骤 1：纯只读探测本机 Harness、主控 MCP 配置、配套插件与向导完成状态。 */
@@ -681,6 +704,134 @@ export async function ensureLegacySetupState(
     wizardCompletedAt: new Date().toISOString(),
     migratedFrom: 'legacy',
   });
+}
+
+/**
+ * 卸载前清理（供 `lmss uninstall-cleanup` 与测试调用）：
+ * 1. 清理 HKCU\...\Run\let-me-see-see 开机自启项（失败记入 warnings 不抛致命错）；
+ * 2. 若 purgeIntegration=true，仅移除 lmss 受管主控配置（绝不动手写/冲突项）与已装配套插件；
+ * 3. 若 purgeData=true，经绝对路径与目录安全校验后递归删除 dataDir。
+ */
+export async function uninstallCleanup(
+  opts: UninstallCleanupOptions = {},
+): Promise<UninstallCleanupResult> {
+  const ctx = resolveContext(opts);
+  const warnings: string[] = [];
+
+  let loginItemRemoved = false;
+  // 显式注入了隔离 env 或处于安装器测试模式下（且未显式提供 regRunner）时，绝不触碰宿主机真实注册表
+  const effectiveRegRunner: RegRunner | undefined =
+    opts.regRunner ??
+    (opts.env !== undefined || ctx.env.LMSS_INSTALLER_TEST === '1'
+      ? async () => 0
+      : undefined);
+  try {
+    await setLaunchAtLogin(false, ctx.layout, effectiveRegRunner);
+    loginItemRemoved = true;
+  } catch (err) {
+    warnings.push(`清理开机自启项失败：${(err as Error).message}`);
+  }
+
+  let integrationRemoved = false;
+  if (opts.purgeIntegration) {
+    try {
+      const report = await inspectSetup(opts);
+      const hosts: Partial<Record<HostId, boolean>> = {};
+      for (const h of report.hosts) {
+        if (h.canAutoConnect && (h.status === 'connected' || h.status === 'stale')) {
+          hosts[h.id] = false;
+        }
+      }
+      const companions: Partial<Record<CompanionId, boolean>> = {};
+      for (const c of report.companions) {
+        if (c.installed) {
+          companions[c.id] = false;
+        }
+      }
+      const plan = planSetup(report, {
+        harnesses: 'keep',
+        hosts,
+        companions,
+        ...(report.wizard.manualHosts && Object.keys(hosts).length > 0 ? { manualHosts: false } : {}),
+      });
+      const applyOpts: SetupOptions = { ...opts };
+      delete applyOpts.expectedFingerprint;
+      const res = await applySetup(plan, applyOpts);
+      warnings.push(...res.warnings);
+      integrationRemoved = res.hostResults.every((r) => r.ok);
+    } catch (err) {
+      warnings.push(`移除主控接入配置失败：${(err as Error).message}`);
+    }
+  }
+
+  let dataDirRemoved = false;
+  if (opts.purgeData) {
+    const safeCheck = validatePurgeDataDir(ctx.dataDir, ctx.homeDir, opts.dataDir, ctx.env);
+    if (!safeCheck.ok) {
+      warnings.push(safeCheck.reason);
+    } else {
+      try {
+        await fs.rm(safeCheck.resolved, { recursive: true, force: true });
+        dataDirRemoved = true;
+      } catch (err) {
+        warnings.push(`删除本地数据目录失败（${safeCheck.resolved}）：${(err as Error).message}`);
+      }
+    }
+  }
+
+  return {
+    schema: SETUP_SCHEMA_VERSION,
+    loginItemRemoved,
+    integrationRemoved,
+    dataDirRemoved,
+    warnings,
+  };
+}
+
+function normalizeForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function validatePurgeDataDir(
+  dataDir: string,
+  homeDir: string,
+  explicitDataDir: string | undefined,
+  env: NodeJS.ProcessEnv,
+): { ok: true; resolved: string } | { ok: false; reason: string } {
+  if (!dataDir || !path.isAbsolute(dataDir)) {
+    return { ok: false, reason: `拒绝删除非绝对路径数据目录：${dataDir}` };
+  }
+  const resolved = path.resolve(dataDir);
+  const parsed = path.parse(resolved);
+  const base = path.basename(resolved);
+  if (!base || resolved === parsed.root) {
+    return { ok: false, reason: `拒绝删除盘根路径：${resolved}` };
+  }
+
+  const normResolved = normalizeForCompare(resolved);
+  const protectedDirs = [homeDir, os.homedir(), env.USERPROFILE, env.LOCALAPPDATA, env.APPDATA].filter(
+    (d): d is string => typeof d === 'string' && d.trim() !== '' && path.isAbsolute(d),
+  );
+  for (const dir of protectedDirs) {
+    if (normResolved === normalizeForCompare(dir)) {
+      return { ok: false, reason: `拒绝删除受保护的系统/用户目录：${resolved}` };
+    }
+  }
+
+  const containsAppName = normResolved.includes('let-me-see-see');
+  const matchesExplicitTestDir =
+    explicitDataDir !== undefined &&
+    path.isAbsolute(explicitDataDir) &&
+    normResolved === normalizeForCompare(explicitDataDir);
+  if (!containsAppName && !matchesExplicitTestDir) {
+    return {
+      ok: false,
+      reason: `数据目录路径未包含 let-me-see-see 且非显式指定路径，出于安全拒绝删除：${resolved}`,
+    };
+  }
+
+  return { ok: true, resolved };
 }
 
 function resolveContext(opts: SetupOptions): {
