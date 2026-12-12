@@ -26,6 +26,7 @@ export const HubConfigSchema = z
     agyDisableDefaultCustomizations: z.boolean(),
     autoOpenUiOnSpawn: z.boolean(),
     launchAtLogin: z.boolean(),
+    autoCheckUpdates: z.boolean(),
     enabledHarnesses: z.array(z.enum(HARNESS_IDS)).transform((arr) => [...new Set(arr)]),
     profiles: z
       .object({ claude: ProfileMapSchema, codex: ProfileMapSchema, agy: ProfileMapSchema })

@@ -4,6 +4,10 @@
   "private": true,
   "license": "MIT",
   "description": "让我看看（let-me-see-see）：任意官方 Harness 当主控，调度任意官方 Harness 当子代理，实时围观并随时接手",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fryingpan-Jason/let-me-see-see.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.15.0"

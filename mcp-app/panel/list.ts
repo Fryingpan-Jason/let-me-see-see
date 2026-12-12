@@ -8,6 +8,7 @@ import { act, call, poll, run } from './api.js';
 import { copyText, dialogEl, listEl, menuEl, paint, toast } from './dom.js';
 import { openSettings } from './settings.js';
 import { openGuideDialog } from './guide.js';
+import { renderUpdateBanner, updateBannerKey } from './update.js';
 
 function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
@@ -226,14 +227,15 @@ export function renderList(): void {
 
   if (S.panelMode === 'conversation') {
     const live = GROUPS.map((g) => ({ g, items: S.tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
-    const key = JSON.stringify(['conversation', S.hostName, S.selected, S.showArchived, activeCount, live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+    const key = JSON.stringify(['conversation', S.hostName, S.selected, S.showArchived, activeCount, updateBannerKey(), live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
     paint(listEl, key, () => {
+      const banner = renderUpdateBanner();
       const groups = live.map(({ g, items }) => {
         const group = el('div', 'group');
         group.append(el('div', 'group-label', g), ...items.map(rowNode));
         return group;
       });
-      return [listHead('本对话的子代理', false), ...groups, ...tail()];
+      return [listHead('本对话的子代理', false), ...(banner ? [banner] : []), ...groups, ...tail()];
     });
     return;
   }
@@ -263,17 +265,19 @@ export function renderList(): void {
     S.showArchived,
     S.copiedConvId,
     activeCount,
+    updateBannerKey(),
     own ? shape(entries) : sections.map((s) => [s.key, s.open, shape(s.entries)]),
     archived.map(brief),
   ]);
 
   paint(listEl, key, () => {
+    const banner = renderUpdateBanner();
     const nodes = (list: ConvEntry[]): Node[] => list.map((e, i) => convNode(e, isOpen(e, i)));
-    if (own) return [listHead(`${own.label} 发起的子代理会话`, true), ...nodes(entries), ...tail()];
+    if (own) return [listHead(`${own.label} 发起的子代理会话`, true), ...(banner ? [banner] : []), ...nodes(entries), ...tail()];
     const logos = el('div', 'hub-logos');
     logos.setAttribute('aria-hidden', 'true');
     logos.append(...MASTER_HOSTS.map((m) => brandIcon(m.brand)));
-    return [logos, listHead('让我看看 · 全部对话', true), ...sections.map((s) => masterNode(s.key, s.brand, s.label, s.count, s.open, nodes(s.entries))), ...tail()];
+    return [logos, listHead('让我看看 · 全部对话', true), ...(banner ? [banner] : []), ...sections.map((s) => masterNode(s.key, s.brand, s.label, s.count, s.open, nodes(s.entries))), ...tail()];
   });
 }
 

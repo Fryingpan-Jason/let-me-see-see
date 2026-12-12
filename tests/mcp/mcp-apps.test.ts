@@ -16,7 +16,9 @@ import { startTestServer } from '../server-harness.js';
 const MCP_ENTRY = path.join(REPO_ROOT, 'dist', 'mcp', 'server.js');
 const PLAIN_TOOLS = ['cancel', 'claim', 'reply', 'spawn', 'status', 'transcript', 'wait'];
 const APP_TOOLS = [
+  'app_check_update',
   'app_config',
+  'app_dismiss_whats_new',
   'app_set_config',
   'app_model_options',
   'app_open_folder',
@@ -24,6 +26,7 @@ const APP_TOOLS = [
   'app_recycle_idle',
   'app_select_task',
   'app_set_model',
+  'app_start_update',
   'app_abort',
   'app_archive',
   'app_delete',

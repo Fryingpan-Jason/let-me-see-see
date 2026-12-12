@@ -40,6 +40,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/infra/model-cache-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/config-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/shared/harnesses.ts'],
   'src/infra/setup-state-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
+  'src/infra/update-state-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/agy-plugin.ts': ['node:fs', 'node:fs/promises', 'node:os', 'node:path'],
   'src/infra/security.ts': ['node:crypto'],
   // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
@@ -171,6 +172,15 @@ const WHITELIST: Record<string, string[]> = {
     'src/store/config-store.ts',
     'src/setup/host-connect.ts',
   ],
+  'src/setup/update-service.ts': [
+    'node:crypto',
+    'node:fs',
+    'node:fs/promises',
+    'node:path',
+    'src/shared/paths.ts',
+    'src/infra/update-state-file.ts',
+    'src/infra/win-process.ts',
+  ],
   // Layer 5：daemon（http-server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 http-server）
   'src/daemon/http-types.ts': [
     'node:http',
@@ -181,6 +191,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/store/registry-store.ts',
     'src/core/task-manager.ts',
     'src/setup/setup-service.ts',
+    'src/setup/update-service.ts',
   ],
   'src/daemon/http-util.ts': [
     'node:http',
@@ -279,6 +290,8 @@ const WHITELIST: Record<string, string[]> = {
     ...STORES,
     'src/core/task-manager.ts',
     'src/setup/setup-service.ts',
+    'src/setup/update-service.ts',
+    'src/daemon/http-types.ts',
     'src/daemon/http-server.ts',
   ],
   // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
@@ -447,4 +460,62 @@ test('全仓禁止修改 process.env', async () => {
     });
   }
   assert.deepEqual(hits, []);
+});
+
+test('全仓各入口与原生资源版本号与 package.json 严格一致', async () => {
+  const pkg = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8')) as { version?: string };
+  const version = pkg.version;
+  assert.ok(typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version), `package.json version 格式无效：${String(version)}`);
+
+  const [major, minor, patch] = version.split('.');
+  const commaVer = `${major},${minor},${patch},0`;
+  const dotFourVer = `${version}.0`;
+
+  const expectations: Array<{ file: string; snippets: string[] }> = [
+    { file: 'src/cli/index.ts', snippets: [`export const CLI_VERSION = '${version}';`] },
+    { file: 'src/mcp/server.ts', snippets: [`export const SERVER_VERSION = '${version}';`] },
+    { file: 'src/adapters/codex.ts', snippets: [`version: '${version}'`] },
+    { file: 'mcp-app/panel/api.ts', snippets: [`version: '${version}'`] },
+    { file: 'mcp-app/card.ts', snippets: [`version: '${version}'`] },
+    { file: 'native/lmss-setup.c', snippets: [`#define APP_VERSION_STR L"${version}"`] },
+    {
+      file: 'native/lmss.rc',
+      snippets: [
+        `FILEVERSION ${commaVer}`,
+        `PRODUCTVERSION ${commaVer}`,
+        `"FileVersion", "${dotFourVer}"`,
+        `"ProductVersion", "${dotFourVer}"`,
+      ],
+    },
+    {
+      file: 'native/lmss-setup.rc',
+      snippets: [
+        `FILEVERSION ${commaVer}`,
+        `PRODUCTVERSION ${commaVer}`,
+        `"FileVersion", "${dotFourVer}"`,
+        `"ProductVersion", "${dotFourVer}"`,
+      ],
+    },
+    {
+      file: 'native/lmss-uninstall.rc',
+      snippets: [
+        `FILEVERSION ${commaVer}`,
+        `PRODUCTVERSION ${commaVer}`,
+        `"FileVersion", "${dotFourVer}"`,
+        `"ProductVersion", "${dotFourVer}"`,
+      ],
+    },
+    { file: 'README.md', snippets: [`当前版本 ${version}`] },
+  ];
+
+  const mismatches: string[] = [];
+  for (const { file, snippets } of expectations) {
+    const content = await fs.readFile(path.join(REPO_ROOT, file), 'utf8');
+    for (const snippet of snippets) {
+      if (!content.includes(snippet)) {
+        mismatches.push(`${file} 缺少预期片段：${snippet}`);
+      }
+    }
+  }
+  assert.deepEqual(mismatches, []);
 });

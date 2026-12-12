@@ -2,7 +2,7 @@
 
 让任意 Harness 当主控，调度任意 Harness 当子代理，过程实时可见、随时可接手。
 
-改代码前读 `docs/architecture.md`；设计取舍见 `docs/decisions.md`，要推翻其中某条先问使用者。
+改代码前读 `docs/architecture.md`；设计取舍见 `docs/decisions.md`，要推翻其中某条先问使用者。版本升级与发版流程见 `docs/releasing.md`。
 
 ## 规则
 

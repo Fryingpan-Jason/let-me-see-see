@@ -153,17 +153,17 @@ export function resolveInstallLayout(entryJs: string = process.argv[1] ?? ''): I
 }
 
 /**
- * 经 job-guard.exe --detach-launch 独立启动 Daemon（脱离调用者进程树、Job 与终端）。
+ * 经 job-guard.exe --detach-launch 独立启动真实 .exe（脱离调用者进程树、Job 与终端）。
  * 解析 CHILD_PID 与 DETACH_FALLBACK；job-guard 自身失败（退出码 125）时抛错并带上其 stderr。
  */
-export function spawnDetachedDaemonViaGuard(
+export function spawnDetachedViaGuard(
   jobGuardExe: string,
-  nodeExe: string,
-  daemonEntryJs: string,
+  targetExe: string,
+  args: readonly string[] = [],
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ pid: number; breakawaySucceeded: boolean }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(jobGuardExe, ['--detach-launch', '--', nodeExe, daemonEntryJs], {
+    const child = spawn(jobGuardExe, ['--detach-launch', '--', targetExe, ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env,
@@ -182,6 +182,19 @@ export function spawnDetachedDaemonViaGuard(
       resolve({ pid: Number(m[1]), breakawaySucceeded: !/DETACH_FALLBACK=1/.test(stdout) });
     });
   });
+}
+
+/**
+ * 经 job-guard.exe --detach-launch 独立启动 Daemon（脱离调用者进程树、Job 与终端）。
+ * 解析 CHILD_PID 与 DETACH_FALLBACK；job-guard 自身失败（退出码 125）时抛错并带上其 stderr。
+ */
+export function spawnDetachedDaemonViaGuard(
+  jobGuardExe: string,
+  nodeExe: string,
+  daemonEntryJs: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ pid: number; breakawaySucceeded: boolean }> {
+  return spawnDetachedViaGuard(jobGuardExe, nodeExe, [daemonEntryJs], env);
 }
 
 /**

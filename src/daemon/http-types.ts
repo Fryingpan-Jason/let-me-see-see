@@ -1,6 +1,6 @@
 // Layer 5：Daemon HTTP 门面的公共类型与地址工具（依赖注入入参、服务器返回类型、状态页地址）。
 // 允许导入：node:http（仅类型）、../shared/harnesses.js（仅类型）、../infra/security.js（仅类型）、../store/*（仅类型）、
-//           ../core/task-manager.js（仅类型）、../setup/setup-service.js（仅类型）。
+//           ../core/task-manager.js（仅类型）、../setup/setup-service.js（仅类型）、../setup/update-service.js（仅类型）。
 //
 // - 只放类型与 statusUrl：不含任何运行时状态，所有 daemon 内部模块都可以放心导入，不会形成环。
 
@@ -12,6 +12,14 @@ import type { EventStore } from '../store/event-store.js';
 import type { RegistryStore } from '../store/registry-store.js';
 import type { StopReport, TaskManager } from '../core/task-manager.js';
 import type { SetupOptions, SetupReport } from '../setup/setup-service.js';
+import type { StartUpdateResult, UpdateSnapshot } from '../setup/update-service.js';
+
+export interface DaemonUpdateController {
+  getSnapshot(): UpdateSnapshot;
+  checkForUpdate(opts?: { manual?: boolean }): Promise<UpdateSnapshot>;
+  startUpdate(opts?: { force?: boolean }): Promise<StartUpdateResult>;
+  dismissWhatsNew(): Promise<UpdateSnapshot>;
+}
 
 export interface SetupSummary {
   wizardDone: boolean;
@@ -49,6 +57,8 @@ export interface HttpServerDeps {
   openDirectory?: (dirPath: string) => void;
   /** 可选：写 / 删开机自启项（main 注入真实注册表实现；测试只传假函数）。不传则无法打开开机自启。 */
   setLaunchAtLogin?: (enabled: boolean) => Promise<void>;
+  /** 可选：自动更新与无感热升级控制器（main 注入 UpdateService）。 */
+  updates?: DaemonUpdateController;
 }
 
 /** createHttpServer 的返回：HTTP 服务本体 + 停机时关闭全部 WebSocket。 */

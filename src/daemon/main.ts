@@ -1,7 +1,7 @@
 // Layer 5：Daemon 启动开关——零写盘抢占端口防双开竞态、装好所有组件、恢复断电前状态、老用户向导状态无感迁移、写 runtime.json、听关闭信号体面收尾。
 // 允许导入：../shared/harnesses.js、../shared/paths.js、../infra/runtime-file.js、../infra/config-file.js、../infra/security.js、
 //           ../infra/win-process.js、../infra/win-host.js、../store/*、../core/task-manager.js、../setup/setup-service.js、
-//           ./http-server.js、../infra/atomic-fs.js（写 daemon.log）、../infra/job-object.js（入站连接进程组守卫）。
+//           ../setup/update-service.js、./http-types.js（仅类型）、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、../infra/job-object.js（入站连接进程组守卫）。
 //
 // 由 `lmss.exe` / `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
 // 端口：config.json 的 port，可用 LMSS_PORT 覆写（只读 process.env，绝不修改）。
@@ -18,8 +18,10 @@ import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
 import { EventStore } from '../store/event-store.js';
 import { RegistryStore } from '../store/registry-store.js';
-import { TaskManager, type StopReport } from '../core/task-manager.js';
+import { TaskManager, type StopReport, type TaskManagerDeps } from '../core/task-manager.js';
 import { ensureLegacySetupState, type SetupOptions } from '../setup/setup-service.js';
+import { UpdateService, type UpdateServiceOptions } from '../setup/update-service.js';
+import type { DaemonUpdateController } from './http-types.js';
 import { attachHttpServer, createPlaceholderHttpServer, createSetupSummaryCache, statusUrl, type LmssHttpServer } from './http-server.js';
 
 export interface DaemonHandle {
@@ -50,6 +52,23 @@ export interface StartDaemonOptions {
   detectHarnesses?: boolean | (() => HarnessId[]);
   /** 可选：测试注入的 SetupOptions（隔离 homeDir / env / cliRunner / processLister，避免单测扫真实宿主机）。 */
   setupOpts?: SetupOptions;
+  /** 可选：测试注入的适配器工厂（隔离外部 CLI 进程）。 */
+  getAdapter?: TaskManagerDeps['getAdapter'];
+  /** 可选：自动更新服务配置覆写、自定义控制器，或传 null 禁用更新服务。 */
+  updates?: Partial<UpdateServiceOptions> | DaemonUpdateController | null;
+  /** 是否启动后台自动检查更新定时器；默认仅真实桌面 Daemon（desktop === 'system'）开启，确保单测与 E2E 测试零外网请求。 */
+  enableUpdateScheduler?: boolean;
+}
+
+function isDaemonUpdateController(v: unknown): v is DaemonUpdateController {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof (v as DaemonUpdateController).getSnapshot === 'function' &&
+    typeof (v as DaemonUpdateController).checkForUpdate === 'function' &&
+    typeof (v as DaemonUpdateController).startUpdate === 'function' &&
+    typeof (v as DaemonUpdateController).dismissWhatsNew === 'function'
+  );
 }
 
 export async function startDaemon(opts: StartDaemonOptions = {}): Promise<DaemonHandle> {
@@ -85,6 +104,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   });
 
   let tm: TaskManager | undefined;
+  let updateService: UpdateService | undefined;
   let childGuard: ProcessGroupGuard | undefined;
   let unobserveJobs: (() => void) | undefined;
   let server: LmssHttpServer | undefined;
@@ -121,7 +141,14 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     const layout = resolveInstallLayout(process.argv[1]);
     const desktop = opts.desktop === 'system' ? realDesktop(layout, dataDir, log) : (opts.desktop ?? null);
 
-    tm = new TaskManager({ registry, events, config, log, modelsCachePath: files.modelsCache });
+    tm = new TaskManager({
+      registry,
+      events,
+      config,
+      log,
+      modelsCachePath: files.modelsCache,
+      ...(opts.getAdapter ? { getAdapter: opts.getAdapter } : {}),
+    });
     await tm.recoverAfterRestart();
 
     // 老用户无感迁移：已有任务或启动前已显式写过 enabledHarnesses 时回填 setup-state.json（空 dataDir 单测零外部探测）
@@ -142,6 +169,32 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       scanHosts: opts.desktop === 'system' || opts.setupOpts !== undefined,
     });
 
+    let updatesController: DaemonUpdateController | undefined;
+    if (opts.updates !== null) {
+      if (isDaemonUpdateController(opts.updates)) {
+        updatesController = opts.updates;
+        if (opts.updates instanceof UpdateService) {
+          updateService = opts.updates;
+          await updateService.init();
+        }
+      } else {
+        updateService = new UpdateService({
+          dataDir,
+          layout,
+          getAutoCheck: () => config.get().autoCheckUpdates,
+          countActiveTasks: () =>
+            registry
+              .listTasks({ limit: 500, excludeArchived: true })
+              .tasks.filter((t) => t.state === 'starting' || t.state === 'working' || t.state === 'handing_off')
+              .length,
+          log,
+          ...opts.updates,
+        });
+        await updateService.init();
+        updatesController = updateService;
+      }
+    }
+
     const guard = new LocalAuthGuard(port);
     const startedAt = new Date().toISOString();
     // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
@@ -155,8 +208,10 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     let finalized: Promise<void> | null = null;
     const activeGuard = childGuard;
     const activeUnobserve = unobserveJobs;
+    const activeUpdateService = updateService;
     const finalize = (): Promise<void> =>
       (finalized ??= (async () => {
+        activeUpdateService?.stopScheduler();
         await stopTasks();
         server?.closeWebSockets(); // attach 端收到 1001 后在后台重连、不打扰原生 CLI；状态页显示“已断开”
         await new Promise<void>((r) => {
@@ -181,6 +236,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       ...(opts.setupOpts ? { setupOpts: opts.setupOpts } : {}),
       getSetupSummary: () => summaryCache.get(),
       onSetupReport: (report) => summaryCache.updateFromReport(report),
+      ...(updatesController ? { updates: updatesController } : {}),
       childGuard,
       appRoot: opts.appRoot ?? layout.appRoot,
       onStopRequested: async () => {
@@ -208,6 +264,11 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       void tm.refreshModelCatalog().catch((err: Error) => log(`后台刷新模型清单失败（不影响使用）：${err.message}`));
     }
 
+    // 仅真实桌面运行（或显式开启）才启动后台 24h 自动检查更新定时器，确保单测与 E2E 测试绝不偷偷发外网请求
+    if (updateService && (opts.enableUpdateScheduler ?? opts.desktop === 'system')) {
+      updateService.startScheduler();
+    }
+
     // runtime.json 已写好，托盘的「退出」才能经 lmss stop 找到本进程；托盘失败绝不影响 Daemon
     try {
       desktop?.launchTray({ parentPid: process.pid, port });
@@ -225,6 +286,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       },
     };
   } catch (err) {
+    updateService?.stopScheduler();
     tm?.clearAllTimers();
     server?.closeWebSockets();
     unobserveJobs?.();

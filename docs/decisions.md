@@ -57,7 +57,8 @@
 
 - 图形接入向导为主入口，与 CLI 共用 `inspect → plan → apply`（带状态指纹 `fingerprint`）；**仅当用户显式勾选主控并确认后**，才在三家主控配置中新增/更新/移除 `lmss` 一项（有官方 CLI 如 `claude mcp` / `agy mcp` 优先调官方命令；无 CLI 时 JSON 保格式原子写；Codex `config.toml` 只维护 `# >>> lmss managed` 受管段，段外字节零改动；文件修改前备份到数据目录 `backups/host-config/`，只动 `lmss` 自己的配置形态）；CLI 不传主控参数时保持只读兼容。
 - 子代理开关（`enabledHarnesses`）与主控侧栏配套插件（`agy-panel`）分开管理：停用某家子代理不卸载其主控侧栏插件；CLI 统一为 `lmss setup` / `enable` / `disable`。
-- **单文件安装器发布形态**：面向普通用户，GitHub Releases 发布单个黄脸 `lmss-setup-<version>-win-x64.exe`（仍不打进 Node 运行时），基于 Windows 原生 `Cabinet.dll` LZMS 压缩自包含纯净运行时依赖（剔除可选大包与开发依赖），`asInvoker` 免管理员权限安装到 `%LOCALAPPDATA%\Programs\let-me-see-see` 或自选目录，含按释放清单精确清理的 `uninstall.exe`（经 `lmss uninstall-cleanup` 停服、清自启并可选移除受管配置与数据）；安装后自动衔接到 `lmss.exe` 的 Node.js ≥ 22.15 检测与「接入与子代理」按需向导。开发者用 `npm run pack:installer` 在 `.local\release\` 一键构建。
+- **单文件安装器发布形态**：面向普通用户，GitHub Releases 发布单个黄脸 `lmss-setup-<version>-win-x64.exe`（仍不打进 Node 运行时），基于 Windows 原生 `Cabinet.dll` LZMS 压缩自包含纯净运行时依赖（剔除可选大包与开发依赖），`asInvoker` 免管理员权限安装到 `%LOCALAPPDATA%\Programs\let-me-see-see` 或自选目录，含按释放清单精确清理的 `uninstall.exe`（经 `lmss uninstall-cleanup` 停服、清自启并可选移除受管配置与数据）；安装后自动衔接到 `lmss.exe` 的 Node.js ≥ 22.15 检测与「接入与子代理」按需向导。开发者用 `npm run pack:installer` 在 `.local\release\` 一键构建（同步生成同名 `.exe.sha256` 校验文件）。
+- **每日静默检查更新与一键无感热升级**：默认每 24 小时后台静默检查一次 GitHub Releases 最新正式版（`autoCheckUpdates`，可在面板设置开关；后台失败只记日志不打扰）；仅对单文件安装器部署目录（存在 `.lmss-installed-files.txt` 且无 `.git`）开放覆盖式自更新，源码 `.git` 开发目录只提示查看新版、绝不自动覆盖本地代码。所有检查与下载请求强制校验官方 GitHub HTTPS 域名白名单（含逐跳重定向防降级/SSRF），安装包必须通过 SHA-256（优先读 GitHub Release `asset.digest`，兜底同 Release `.sha256` 校验文件）与 PE `MZ` 头核验后，经 `job-guard.exe --detach-launch` 独立拉起新版安装器 `--silent --dir <installDir> --no-shortcuts --upgrade-restart` 热替换并后台静默重启新版 Daemon 与托盘；有运行中子代理任务时先提示确认（对话记忆保留），升级完成后面板自动重连刷新并弹出本次更新内容（`whats_new`）。
 
 ## 工程
 

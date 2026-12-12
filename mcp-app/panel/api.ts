@@ -2,11 +2,12 @@
 // 与 list / render 互相引用（select、closeMenu、render）：全是函数声明，拼接后同一作用域内可互相调用，不依赖顺序。
 
 import { createMcpAppBridge } from '../common.js';
-import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, S, convOpenState, defaultSelection, sidecarToken, type Detail, type Snapshot } from './state.js';
+import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, POLL_UPGRADE_MS, S, UPGRADE_TIMEOUT_MS, convOpenState, defaultSelection, sidecarToken, type Detail, type Snapshot } from './state.js';
 import { closeMenu, openMasterOf, select } from './list.js';
 import { render } from './render.js';
 import { toast } from './dom.js';
 import { requestOpenSetupWizard } from './setup-wizard.js';
+import { exitUpgradingTransition, maybeShowWhatsNew } from './update.js';
 
 export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.0', autoResize: false, displayModes: ['inline', 'fullscreen'] });
 
@@ -58,6 +59,11 @@ export function call<T>(name: string, args: Record<string, unknown> = {}): Promi
   return next;
 }
 
+/** 不经 S.chain 排队的直发调用（用于长耗时 app_start_update，避免阻塞后台 poll() 实时刷新下载进度）。 */
+export async function callUnqueued<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  return (await transport.call(name, args)) as T;
+}
+
 async function refresh(): Promise<void> {
   const reqArgs: Record<string, unknown> = {};
   if (S.selected) Object.assign(reqArgs, { selected_task_id: S.selected }, knownTurnArgs(S.selected));
@@ -104,6 +110,22 @@ export function applyFollow(): void {
 }
 
 export async function applySnapshot(snap: Snapshot): Promise<void> {
+  if (S.upgradingTo) {
+    if (snap.daemon_ok) {
+      const verMatched = snap.update?.current_version === S.upgradingTo;
+      const restarted = Boolean(S.upgradeOldStartedAt && snap.health?.started_at && snap.health.started_at !== S.upgradeOldStartedAt);
+      if (verMatched || restarted) {
+        location.reload();
+        return;
+      }
+    }
+    if (Date.now() - S.upgradeStartedAt >= UPGRADE_TIMEOUT_MS) {
+      exitUpgradingTransition(true);
+    } else {
+      return;
+    }
+  }
+
   S.panelMode = snap.mode ?? (S.scopeId ? 'conversation' : 'host_tree');
   if (snap.host_name) S.hostName = snap.host_name;
   S.conversations = Array.isArray(snap.conversations) ? snap.conversations : [];
@@ -113,7 +135,15 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
       ? (snap.error ?? '这个面板绑定的对话已失效。')
       : '';
   if (S.daemonError) return render();
+  if (snap.health?.started_at) S.daemonStartedAt = snap.health.started_at;
   if (snap.onboarding !== undefined) S.onboarding = snap.onboarding;
+  if (snap.update !== undefined) {
+    // 刚发起 app_start_update 时若遇到在途旧快照（仍为 idle），保留本地乐观 downloading 态避免闪烁
+    S.update =
+      S.updateStarting && snap.update.phase === 'idle'
+        ? { ...snap.update, phase: 'downloading', progress_percent: S.update?.progress_percent ?? null, error: null }
+        : snap.update;
+  }
 
   S.tasks = snap.tasks ?? [];
   if (snap.pending_select_task_id && S.tasks.some((t) => t.task_id === snap.pending_select_task_id)) {
@@ -155,6 +185,7 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
     }
     if (shouldOpenSetup) requestOpenSetupWizard();
   }
+  maybeShowWhatsNew();
 }
 
 export async function poll(): Promise<void> {
@@ -165,13 +196,27 @@ export async function poll(): Promise<void> {
   try {
     await refresh();
   } catch (err) {
-    toast((err as Error).message, 'error');
+    if (S.upgradingTo) {
+      if (Date.now() - S.upgradeStartedAt >= UPGRADE_TIMEOUT_MS) {
+        exitUpgradingTransition(true);
+      }
+    } else {
+      toast((err as Error).message, 'error');
+    }
   } finally {
     S.polling = false;
-    const delay = document.hidden ? POLL_HIDDEN_MS : S.tasks.some((t) => !t.archived && ACTIVE.includes(t.state)) ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+    const fastUpgrade = Boolean(S.upgradingTo) || S.updateStarting || S.update?.phase === 'downloading' || S.update?.phase === 'restarting';
+    const delay = fastUpgrade
+      ? POLL_UPGRADE_MS
+      : document.hidden
+        ? POLL_HIDDEN_MS
+        : S.tasks.some((t) => !t.archived && ACTIVE.includes(t.state))
+          ? POLL_ACTIVE_MS
+          : POLL_IDLE_MS;
     const again = S.nudgeAgain;
     S.nudgeAgain = false;
-    S.timer = window.setTimeout(() => void poll(), before === S.selected && !again ? delay : 0);
+    window.clearTimeout(S.timer);
+    S.timer = window.setTimeout(() => void poll(), S.upgradingTo ? delay : before === S.selected && !again ? delay : 0);
   }
 }
 

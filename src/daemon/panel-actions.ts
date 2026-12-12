@@ -11,14 +11,14 @@ import { normalizeTaskId } from '../shared/paths.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
 import { buildOnboardingSnapshot } from '../shared/onboarding.js';
 import type { KnownTurns, TaskManager } from '../core/task-manager.js';
-import { statusUrl, type HttpServerDeps } from './http-types.js';
+import { statusUrl, type DaemonUpdateController, type HttpServerDeps } from './http-types.js';
 import { HttpError, optBool, optStr, str, type Body } from './http-util.js';
 import { currentModelView, handbackView, taskView, turnView } from './http-views.js';
 import type { PanelWindows } from './panel-windows.js';
 
 /** 面板快照一次最多列出的任务数（与 MCP 侧 app_snapshot 一致）。 */
 const PANEL_LIST_LIMIT = 200;
-const PANEL_SETTING_KEYS = ['authWrapperPrompt', 'watchdogMinutes', 'autoRoundLimit', 'idleRecycleMinutes', 'autoOpenUiOnSpawn', 'launchAtLogin'];
+const PANEL_SETTING_KEYS = ['authWrapperPrompt', 'watchdogMinutes', 'autoRoundLimit', 'idleRecycleMinutes', 'autoOpenUiOnSpawn', 'launchAtLogin', 'autoCheckUpdates'];
 
 /** 面板设置只读写这几项（与旧状态页设置抽屉一致），其余配置不经面板暴露。 */
 const pickSettings = (src: object): Body => {
@@ -216,9 +216,20 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
       status_url: statusUrl(deps.port),
       selected_detail: target ? await ops.detail(target, knownTurnsFrom((k) => a[k])).catch(() => null) : null,
       onboarding,
+      ...(deps.updates ? { update: deps.updates.getSnapshot() } : {}),
       ...(picked ? { pending_select_task_id: picked } : {}),
       ...(pendingOpenSetup ? { pending_open_setup: true } : {}),
     };
+  };
+
+  const runUpdateOp = async <T>(fn: (u: DaemonUpdateController) => Promise<T>): Promise<T> => {
+    if (!deps.updates) throw new HttpError(409, '当前未启用更新服务');
+    try {
+      return await fn(deps.updates);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(409, (err as Error).message || '更新操作失败');
+    }
   };
 
   /** 面板工具名 → 实现；与 MCP Server 的 app_* 工具一一对应（独立网页面板经 POST /api/panel/call 直调）。 */
@@ -250,6 +261,15 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
     ['app_config', async () => pickSettings(config.get())],
     ['app_set_config', async (a) => pickSettings((await patchConfig(pickSettings(a))) as Body)],
     ['app_open_setup_window', async () => ({ result: windows.openPanelWindow(null, undefined, { setup: true }) })],
+    ['app_check_update', () => runUpdateOp((u) => u.checkForUpdate({ manual: true }))],
+    [
+      'app_start_update',
+      (a) => {
+        const force = optBool(a, 'force') === true;
+        return runUpdateOp((u) => u.startUpdate({ force }));
+      },
+    ],
+    ['app_dismiss_whats_new', () => runUpdateOp((u) => u.dismissWhatsNew())],
   ]);
 
   return { ops, panelSnapshot, panelCalls, patchConfig };

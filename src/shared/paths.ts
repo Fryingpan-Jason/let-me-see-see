@@ -101,6 +101,8 @@ export interface DataFiles {
   daemonLog: string;
   setupState: string;
   hostBackupsDir: string;
+  updateState: string;
+  updatesDir: string;
 }
 
 export function resolveDataFiles(dataDir: string): DataFiles {
@@ -114,6 +116,8 @@ export function resolveDataFiles(dataDir: string): DataFiles {
     daemonLog: path.join(dataDir, 'daemon.log'),
     setupState: path.join(dataDir, 'setup-state.json'),
     hostBackupsDir: path.join(dataDir, 'backups', 'host-config'),
+    updateState: path.join(dataDir, 'update-state.json'),
+    updatesDir: path.join(dataDir, 'updates'),
   };
 }
 

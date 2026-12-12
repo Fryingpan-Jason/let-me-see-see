@@ -243,11 +243,13 @@ export function registerAppSurface(
               return { daemon_ok: true, mode: 'conversation', scope: 'expired', host_name: hostName, error: SCOPE_EXPIRED_MESSAGE, tasks: [] };
             }
             try {
-              const [list, health, summary] = (await Promise.all([
+              const [list, health, summary, rawUpdate] = (await Promise.all([
                 callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_token: entry.ownerToken })}`),
                 callDaemon('GET', '/api/health'),
                 callDaemon('GET', '/api/setup/summary').catch((): SetupSummaryPayload => ({})),
-              ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload];
+                callDaemon('GET', '/api/update/status').catch(() => undefined),
+              ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload, unknown];
+              const update = rawUpdate && typeof rawUpdate === 'object' ? (rawUpdate as Json) : undefined;
               const tasks = list.tasks ?? [];
               const onboarding = toOnboarding(summary, tasks.length > 0, currentHost);
 
@@ -282,6 +284,7 @@ export function registerAppSurface(
                 status_url: list.status_url,
                 selected_detail: selectedDetail,
                 onboarding,
+                ...(update ? { update } : {}),
                 ...(pendingSelect ? { pending_select_task_id: pendingSelect } : {}),
               };
             } catch (err) {
@@ -291,11 +294,13 @@ export function registerAppSurface(
           }
 
           try {
-            const [allList, health, summary] = (await Promise.all([
+            const [allList, health, summary, rawUpdate] = (await Promise.all([
               callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT })}`),
               callDaemon('GET', '/api/health'),
               callDaemon('GET', '/api/setup/summary').catch((): SetupSummaryPayload => ({})),
-            ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload];
+              callDaemon('GET', '/api/update/status').catch(() => undefined),
+            ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload, unknown];
+            const update = rawUpdate && typeof rawUpdate === 'object' ? (rawUpdate as Json) : undefined;
             const allTasks = allList.tasks ?? [];
             const tasks = allTasks.filter((t) => belongsToHost(t, currentHost));
             const conversations = buildConversations(tasks);
@@ -333,6 +338,7 @@ export function registerAppSurface(
               status_url: allList.status_url,
               selected_detail: selectedDetail,
               onboarding,
+              ...(update ? { update } : {}),
               ...(pendingSelect ? { pending_select_task_id: pendingSelect } : {}),
             };
           } catch (err) {
@@ -396,12 +402,29 @@ export function registerAppSurface(
           idleRecycleMinutes: z.number().optional(),
           autoOpenUiOnSpawn: z.boolean().optional(),
           launchAtLogin: z.boolean().optional(),
+          autoCheckUpdates: z.boolean().optional(),
         },
       },
       (a) => appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_set_config', args: a })),
     ),
     server.registerTool('app_open_setup_window', { ...appOnly, inputSchema: {} }, () =>
       appRun(async () => callDaemon('POST', '/api/panel/open', { setup: true })),
+    ),
+    server.registerTool('app_check_update', { ...appOnly, inputSchema: {} }, () =>
+      appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_check_update', args: {} })),
+    ),
+    server.registerTool('app_start_update', { ...appOnly, inputSchema: { force: z.boolean().optional() } }, (a) =>
+      appRun(async () =>
+        callDaemon(
+          'POST',
+          '/api/panel/call',
+          { name: 'app_start_update', args: a.force === undefined ? {} : { force: a.force } },
+          5 * 60_000 + 15_000,
+        ),
+      ),
+    ),
+    server.registerTool('app_dismiss_whats_new', { ...appOnly, inputSchema: {} }, () =>
+      appRun(async () => callDaemon('POST', '/api/panel/call', { name: 'app_dismiss_whats_new', args: {} })),
     ),
   );
 

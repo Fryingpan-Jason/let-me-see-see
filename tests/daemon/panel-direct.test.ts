@@ -60,14 +60,16 @@ test('新面板开着（刚打开或在轮询）时 spawn 不再自动弹页', a
   assert.deepEqual(opened, []);
 });
 
-test('面板设置：只读写开放的 6 项，越界值被拒，其余配置不暴露', async (t) => {
+test('面板设置：只读写开放的 7 项，越界值被拒，其余配置不暴露', async (t) => {
   const s = await startTestServer(t);
   const got = await call(s, 'app_config');
   assert.equal(got.status, 200, got.text);
-  assert.deepEqual(Object.keys(got.body).sort(), ['authWrapperPrompt', 'autoOpenUiOnSpawn', 'autoRoundLimit', 'idleRecycleMinutes', 'launchAtLogin', 'watchdogMinutes']);
-  const set = await call(s, 'app_set_config', { watchdogMinutes: 9, autoRoundLimit: 3, port: 1 });
+  assert.deepEqual(Object.keys(got.body).sort(), ['authWrapperPrompt', 'autoCheckUpdates', 'autoOpenUiOnSpawn', 'autoRoundLimit', 'idleRecycleMinutes', 'launchAtLogin', 'watchdogMinutes']);
+  assert.equal(got.body.autoCheckUpdates, true);
+  const set = await call(s, 'app_set_config', { watchdogMinutes: 9, autoRoundLimit: 3, autoCheckUpdates: false, port: 1 });
   assert.equal(set.status, 200, set.text);
   assert.equal(set.body.watchdogMinutes, 9);
+  assert.equal(set.body.autoCheckUpdates, false);
   assert.equal(set.body.port, undefined);
   assert.notEqual((await s.req('GET', '/api/config', { token: null })).body.port, 1, '面板改不了端口');
   assert.equal((await call(s, 'app_set_config', { watchdogMinutes: 0 })).status, 400);

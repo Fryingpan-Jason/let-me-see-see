@@ -163,6 +163,7 @@ export interface HubConfig {
   agyDisableDefaultCustomizations: boolean; // 默认 false，待阶段 4 实测后定
   autoOpenUiOnSpawn: boolean; // 默认 false：派任务时若没有浏览器连着状态页，自动打开
   launchAtLogin: boolean; // 默认 false：开机自动静默启动（HKCU\...\Run 的 let-me-see-see 项）
+  autoCheckUpdates: boolean; // 默认 true：每 24 小时静默检查一次 GitHub Releases 新版本
   enabledHarnesses: HarnessType[]; // 当前已启用的子代理 Harness 列表
   profiles: Record<HarnessType, Record<string, HarnessProfile>>;
 }
@@ -241,6 +242,7 @@ export const DEFAULT_CONFIG: HubConfig = {
   agyDisableDefaultCustomizations: false,
   autoOpenUiOnSpawn: false,
   launchAtLogin: false,
+  autoCheckUpdates: true,
   enabledHarnesses: [...HARNESS_IDS],
   profiles: {
     claude: { default: {} },

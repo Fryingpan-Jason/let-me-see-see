@@ -83,8 +83,34 @@ export interface OnboardingSnapshot {
   hosts_connected: string[];
 }
 
+export interface UpdateSnapshot {
+  current_version: string;
+  auto_check: boolean;
+  last_checked_at: string | null;
+  install_supported: boolean;
+  install_disabled_reason: string | null;
+  phase: 'idle' | 'checking' | 'downloading' | 'restarting' | 'error';
+  progress_percent: number | null;
+  error: string | null;
+  available: {
+    version: string;
+    tag_name: string;
+    notes: string;
+    published_at: string | null;
+    html_url: string;
+    asset_size: number | null;
+  } | null;
+  whats_new: {
+    from_version: string;
+    to_version: string;
+    notes: string;
+    published_at: string | null;
+  } | null;
+}
+
 export interface Snapshot {
   daemon_ok: boolean;
+  health?: { pid?: number; port?: number; started_at?: string };
   mode?: 'conversation' | 'host_tree';
   scope?: 'conversation' | 'global' | 'expired';
   host_name?: string;
@@ -96,11 +122,14 @@ export interface Snapshot {
   pending_select_task_id?: string;
   onboarding?: OnboardingSnapshot;
   pending_open_setup?: boolean;
+  update?: UpdateSnapshot;
 }
 
 export const POLL_ACTIVE_MS = 2000;
 export const POLL_IDLE_MS = 5000;
 export const POLL_HIDDEN_MS = 12_000;
+export const POLL_UPGRADE_MS = 800;
+export const UPGRADE_TIMEOUT_MS = 45_000;
 export const SCOPE_WAIT_MS = 80;
 export const INLINE_HEIGHT_PX = 560;
 export const LONG_PROMPT_CHARS = 400;
@@ -169,6 +198,13 @@ export interface PanelState {
   guideExpanded: boolean;
   setupBootChecked: boolean;
   wizardOpen: boolean;
+  update: UpdateSnapshot | null;
+  updateStarting: boolean;
+  upgradingTo: string;
+  upgradeStartedAt: number;
+  upgradeOldStartedAt: string;
+  whatsNewShownFor: string;
+  daemonStartedAt: string;
 }
 
 export const S: PanelState = {
@@ -209,6 +245,13 @@ export const S: PanelState = {
   guideExpanded: false,
   setupBootChecked: false,
   wizardOpen: false,
+  update: null,
+  updateStarting: false,
+  upgradingTo: '',
+  upgradeStartedAt: 0,
+  upgradeOldStartedAt: '',
+  whatsNewShownFor: '',
+  daemonStartedAt: '',
 };
 
 export const GROUPS = ['需关注', '干活中', '待命'] as const;

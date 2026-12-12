@@ -14,12 +14,12 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| L0 | `src/shared/` | 类型、路径（含 `setup-state.json`、`backups/host-config/`）、协议工具、内建 Harness 与宿主元数据（`src/shared/harnesses.ts`）、模型清单、面板快照与新人引导纯函数（`src/shared/onboarding.ts`） |
-| L1 | `src/infra/` | 原子写盘、runtime.json、只读开关与端口解析（`src/infra/config-file.ts`）、向导状态文件（`src/infra/setup-state-file.ts`）、鉴权、Job Object、Windows 进程与桌面操作（`src/infra/win-process.ts`）、注册表 PATH 现读与宿主进程探测（`src/infra/win-host.ts`）、Antigravity 侧栏插件（`src/infra/agy-plugin.ts`）、git 差量 |
+| L0 | `src/shared/` | 类型、路径（含 `setup-state.json`、`backups/host-config/`、`update-state.json`、`updates/`）、协议工具、内建 Harness 与宿主元数据（`src/shared/harnesses.ts`）、模型清单、面板快照与新人引导纯函数（`src/shared/onboarding.ts`） |
+| L1 | `src/infra/` | 原子写盘、runtime.json、只读开关与端口解析（`src/infra/config-file.ts`）、向导状态文件（`src/infra/setup-state-file.ts`）、更新状态文件（`src/infra/update-state-file.ts`）、鉴权、Job Object、Windows 进程与桌面操作（`src/infra/win-process.ts`）、注册表 PATH 现读与宿主进程探测（`src/infra/win-host.ts`）、Antigravity 侧栏插件（`src/infra/agy-plugin.ts`）、git 差量 |
 | L2 | `src/store/` | 配置、任务登记表、事件日志 |
 | L3 | `src/adapters/` | 每家一个文件，只跟官方 CLI 对话，经回调上报；不碰 store 和 core |
 | L4 | `src/core/` | 状态机与任务编排；不碰 HTTP 和 WebSocket，只认字符串连接号 |
-| L5 | `src/setup/` `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口与安装核心（`src/setup/setup-service.ts`、`src/setup/host-connect.ts`、`src/setup/mcp-config-edit.ts`）。不直接导入 adapters；mcp 只经 HTTP 与只读配置调 Daemon，cli 任务操作走 HTTP |
+| L5 | `src/setup/` `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口、安装与自动更新核心（`src/setup/setup-service.ts`、`src/setup/host-connect.ts`、`src/setup/mcp-config-edit.ts`、`src/setup/update-service.ts`）。不直接导入 adapters；mcp 只经 HTTP 与只读配置调 Daemon，cli 任务操作走 HTTP |
 
 `core/` 内部：`task-manager`（唯一对外门面）→ `task-orchestrator` / `task-panel` → `task-process` → `task-handoff` → `task-native` / `task-turns` → `task-context` → `task-input`。
 
@@ -72,6 +72,8 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 - `setup-state.json`：图形接入向导完成状态与手动主控标记（`wizardCompletedAt`、`manualHosts`、`migratedFrom`）。
 - `backups/host-config/`：写入 Antigravity / Codex 主控 MCP 配置前保留的原文件备份（按宿主子目录保存，每家保留最近 10 份）。
 - `models-cache.json`：各已启用 Harness 的可用模型本地缓存（Daemon 后台异步刷新 `agy models`、同步 Codex `models_cache.json`；供 `GET /api/models`、面板换模型与 MCP 动态拼接 `spawn` 描述毫秒级读取，零冷启动阻塞）。
+- `update-state.json`：自动更新上次检查时间（`lastCheckedAt`）、最新正式版元数据缓存（`latestRelease`）与热升级后待展示的更新说明（`pendingWhatsNew`）。
+- `updates/`：自动更新流式下载的临时包（`.part`）与通过 SHA-256 校验的安装包缓存（升级完成重启或用户关闭更新说明后自动清理）。
 
 写盘统一走 `infra/atomic-fs.ts`（串行队列 + 临时文件改名）。队列回调里不能再调同一队列的公开写函数，否则自锁。
 
@@ -124,6 +126,7 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - `src/setup/host-connect.ts` 与 `src/setup/mcp-config-edit.ts` 负责三家主控 MCP 配置的无损探测与可选接入/更新/移除（仅在用户显式勾选并确认后执行，CLI 不传主控参数时保持只读）：Claude Code 只走官方 `claude mcp` CLI（不改 `~/.claude.json`）；Antigravity 优先调 `agy mcp` CLI，不可用时对 `~/.gemini/config/mcp_config.json` 保格式原子写；Codex 在 `~/.codex/config.toml` 只维护 `# >>> lmss managed` / `# <<< lmss managed` 标记段（段外字节零改动）。修改主控配置前先备份至 `backups/host-config/`，写回前校验原文件 SHA256 防并发覆盖。
 - 探测环境时，Daemon 与向导可通过 `readFreshLookupEnv`（`src/infra/win-host.ts`）现读注册表 `HKLM` / `HKCU` 的 `Path` 与当前环境去重合并（不修改 `process.env`），使新装 CLI 点击「重新检测」后立即生效。
 - 子代理开关（`enabledHarnesses`）与侧栏配套插件（`agy-panel`）分开管理；已停用 Harness 的历史任务保留在面板中供只读查看与本地删除，不可续聊或起原生进程。
+- `src/setup/update-service.ts` 负责每日静默检查更新与脱离式热升级：`init()` 预加载 `update-state.json` 使面板快照 `getSnapshot()` 保持 0ms 纯内存读取；24 小时节流检查 GitHub Releases 最新稳定版（跳过 draft / prerelease，严格校验官方 HTTPS 域名白名单与逐跳重定向）；一键更新仅放行含 `.lmss-installed-files.txt` 且无 `.git` 的安装器部署目录，流式下载至 `updates/*.part` 并强制校验 SHA-256（`asset.digest` 或同名 `.sha256`）与 PE `MZ` 头，通过后原子改名并经 `job-guard.exe --detach-launch` 独立启动新版安装器 `--silent --dir <installDir> --no-shortcuts --upgrade-restart`（等待并清理旧进程文件锁 → 覆盖安装 → `lmss.exe --background` 静默重启新版服务与托盘）。
 
 ## 面板与交给主控
 

@@ -373,6 +373,12 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
     },
     {
       method: 'GET',
+      pattern: /^\/api\/update\/status$/,
+      auth: 'either',
+      handler: async ({ res }) => sendJson(res, 200, deps.updates ? deps.updates.getSnapshot() : null),
+    },
+    {
+      method: 'GET',
       pattern: /^\/api\/config$/,
       auth: 'either',
       handler: async ({ res }) => sendJson(res, 200, config.get()),

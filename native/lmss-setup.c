@@ -3,7 +3,7 @@
  *
  * 模式：
  *   1) 无参图形向导（~520x340 DPI 自适应，免管理员 UAC asInvoker 清单，后台线程解压更新进度条）
- *   2) 静默部署/测试：--silent --dir <absTargetDir> [--no-shortcuts] [--no-launch]
+ *   2) 静默部署/热升级：--silent --dir <absTargetDir> [--no-shortcuts] [--no-launch] [--upgrade-restart]
  *      失败向 stderr 输出 UTF-8 `SETUP_ERROR=<原因>\n` 并返回非 0，成功返回 0。
  *
  * 测试隔离（LMSS_INSTALLER_TEST=1）：
@@ -28,6 +28,7 @@
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <objbase.h>
+#include <tlhelp32.h>
 #include <winreg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +86,7 @@ typedef struct {
     int createDesktop;
     int createStartMenu;
     int launchAfter;
+    int upgradeRestart;
     HWND notifyHwnd;
 
     int ok;
@@ -359,6 +361,11 @@ static int create_shell_shortcut(const wchar_t *lnkPath, const wchar_t *targetEx
         return 0;
     }
 
+    DWORD existingAttrs = GetFileAttributesW(lnkPath);
+    if (existingAttrs != INVALID_FILE_ATTRIBUTES && (existingAttrs & FILE_ATTRIBUTE_READONLY)) {
+        SetFileAttributesW(lnkPath, existingAttrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+
     hr = ppf->lpVtbl->Save(ppf, lnkPath, TRUE);
     ppf->lpVtbl->Release(ppf);
     psl->lpVtbl->Release(psl);
@@ -436,10 +443,12 @@ static int write_test_receipt(const wchar_t *targetDir,
                               const wchar_t *startMenuLnk,
                               int stopRan,
                               int launched,
+                              int upgradeRestart,
+                              int launchBackground,
                               wchar_t *errBuf, size_t errCap)
 {
     LmssWBuf receipt = { NULL, 0, 0 };
-    wchar_t numBuf[128];
+    wchar_t numBuf[160];
 
     lmss_wb_append(&receipt, L"UNINSTALL_REG_WRITTEN=1\nINSTALL_DIR=");
     lmss_wb_append(&receipt, targetDir);
@@ -457,7 +466,9 @@ static int write_test_receipt(const wchar_t *targetDir,
     lmss_wb_append(&receipt, L"\nSTARTMENU_LNK=");
     lmss_wb_append(&receipt, startMenuLnk);
 
-    swprintf_s(numBuf, ARRAYSIZE(numBuf), L"\nSTOP_RAN=%d\nLAUNCHED=%d\n", stopRan, launched);
+    swprintf_s(numBuf, ARRAYSIZE(numBuf),
+               L"\nSTOP_RAN=%d\nLAUNCHED=%d\nUPGRADE_RESTART=%d\nLAUNCH_BACKGROUND=%d\n",
+               stopRan, launched, upgradeRestart, launchBackground);
     lmss_wb_append(&receipt, numBuf);
 
     if (receipt.buf == NULL) {
@@ -554,6 +565,124 @@ static int maybe_stop_existing_service(const wchar_t *targetDir)
     return 1;
 }
 
+static int is_handle_process_exited(HANDLE hProc, int hasSync)
+{
+    if (hasSync) {
+        return WaitForSingleObject(hProc, 0) == WAIT_OBJECT_0;
+    }
+    DWORD exitCode = 0;
+    if (GetExitCodeProcess(hProc, &exitCode) && exitCode != STILL_ACTIVE) {
+        return 1;
+    }
+    return 0;
+}
+
+static int is_proc_strictly_inside_dir(HANDLE hProc, const wchar_t *dirPrefix, size_t prefixLen)
+{
+    wchar_t rawImg[LMSS_MAX_PATH_BUF];
+    DWORD cap = ARRAYSIZE(rawImg);
+    if (!QueryFullProcessImageNameW(hProc, 0, rawImg, &cap) || cap == 0) {
+        return 0;
+    }
+
+    wchar_t fullImg[LMSS_MAX_PATH_BUF];
+    DWORD fl = GetFullPathNameW(rawImg, ARRAYSIZE(fullImg), fullImg, NULL);
+    const wchar_t *checkPath = (fl > 0 && fl < ARRAYSIZE(fullImg)) ? fullImg : rawImg;
+    if (wcsncmp(checkPath, L"\\\\?\\", 4) == 0 &&
+        iswalpha(checkPath[4]) && checkPath[5] == L':' && checkPath[6] == L'\\') {
+        checkPath += 4;
+    }
+    return _wcsnicmp(checkPath, dirPrefix, prefixLen) == 0;
+}
+
+static int has_residual_processes_in_dir(const wchar_t *dirPrefix, size_t prefixLen, DWORD selfPid)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+
+    int found = 0;
+    PROCESSENTRY32W pe;
+    ZeroMemory(&pe, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid) continue;
+            int hasSync = 1;
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                                    FALSE, pe.th32ProcessID);
+            if (hp == NULL) {
+                hasSync = 0;
+                hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            }
+            if (hp != NULL) {
+                if (!is_handle_process_exited(hp, hasSync) &&
+                    is_proc_strictly_inside_dir(hp, dirPrefix, prefixLen)) {
+                    found = 1;
+                }
+                CloseHandle(hp);
+                if (found) break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+/* 解压写盘前确认 <targetDir>\ 下无残留进程锁：每 150ms 轮询最多 5000ms，超时则强杀残留进程并等 300ms。 */
+static void ensure_target_dir_processes_released(const wchar_t *targetDir)
+{
+    if (!lmss_dir_exists(targetDir)) return;
+
+    wchar_t prefix[LMSS_MAX_PATH_BUF];
+    if (swprintf_s(prefix, ARRAYSIZE(prefix), L"%ls\\", targetDir) <= 0) return;
+    size_t prefixLen = wcslen(prefix);
+    DWORD selfPid = GetCurrentProcessId();
+
+    DWORD waitedMs = 0;
+    int stillRunning = has_residual_processes_in_dir(prefix, prefixLen, selfPid);
+    while (stillRunning && waitedMs < 5000u) {
+        DWORD step = (5000u - waitedMs >= 150u) ? 150u : (5000u - waitedMs);
+        Sleep(step);
+        waitedMs += step;
+        stillRunning = has_residual_processes_in_dir(prefix, prefixLen, selfPid);
+    }
+
+    if (!stillRunning) return;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe;
+        ZeroMemory(&pe, sizeof(pe));
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid) continue;
+                int hasSync = 1;
+                HANDLE hp = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    FALSE, pe.th32ProcessID);
+                if (hp == NULL) {
+                    hasSync = 0;
+                    hp = OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        FALSE, pe.th32ProcessID);
+                }
+                if (hp != NULL) {
+                    if (!is_handle_process_exited(hp, hasSync) &&
+                        is_proc_strictly_inside_dir(hp, prefix, prefixLen)) {
+                        if (TerminateProcess(hp, 1u) && hasSync) {
+                            WaitForSingleObject(hp, 1500u);
+                        }
+                    }
+                    CloseHandle(hp);
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+    Sleep(300u);
+}
+
 typedef struct {
     HWND hwnd;
     int lastPercent;
@@ -574,7 +703,7 @@ static void on_extract_progress(uint32_t currentEntry, uint32_t totalEntries, vo
     }
 }
 
-static int launch_installed_app(const wchar_t *targetDir)
+static int launch_installed_app(const wchar_t *targetDir, int backgroundMode)
 {
     wchar_t lmssExe[LMSS_MAX_PATH_BUF];
     if (!lmss_join_path(lmssExe, ARRAYSIZE(lmssExe), targetDir, L"lmss.exe") ||
@@ -584,6 +713,9 @@ static int launch_installed_app(const wchar_t *targetDir)
 
     LmssWBuf cmd = { NULL, 0, 0 };
     lmss_wb_append_quoted_arg(&cmd, lmssExe);
+    if (backgroundMode) {
+        lmss_wb_append(&cmd, L" --background");
+    }
     if (cmd.buf == NULL) return 0;
 
     STARTUPINFOW si;
@@ -592,7 +724,8 @@ static int launch_installed_app(const wchar_t *targetDir)
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
-    BOOL ok = CreateProcessW(lmssExe, cmd.buf, NULL, NULL, FALSE, 0,
+    DWORD creationFlags = backgroundMode ? CREATE_NO_WINDOW : 0;
+    BOOL ok = CreateProcessW(lmssExe, cmd.buf, NULL, NULL, FALSE, creationFlags,
                              NULL, targetDir, &si, &pi);
     free(cmd.buf);
     if (!ok) return 0;
@@ -606,6 +739,11 @@ static int perform_installation(InstallTask *task)
 {
     task->ok = 0;
     task->errMsg[0] = L'\0';
+
+    if (task->upgradeRestart) {
+        /* 留出短延迟，确保触发自升级的旧版 Daemon 已将 200 OK 响应发回前端面板 */
+        Sleep(450u);
+    }
 
     wchar_t normTarget[LMSS_MAX_PATH_BUF];
     if (!lmss_normalize_target_dir(task->targetDir, normTarget, ARRAYSIZE(normTarget))) {
@@ -632,6 +770,7 @@ static int perform_installation(InstallTask *task)
         PostMessageW(task->notifyHwnd, WM_APP_PROGRESS, 5, STAGE_STOPPING);
     }
     int stopRan = maybe_stop_existing_service(task->targetDir);
+    ensure_target_dir_processes_released(task->targetDir);
 
     if (task->notifyHwnd != NULL) {
         PostMessageW(task->notifyHwnd, WM_APP_PROGRESS, 10, STAGE_EXTRACT);
@@ -669,27 +808,39 @@ static int perform_installation(InstallTask *task)
     desktopLnk[0] = L'\0';
     startMenuLnk[0] = L'\0';
 
-    if (task->createDesktop) {
-        wchar_t deskDir[LMSS_MAX_PATH_BUF];
-        if (resolve_shortcut_dir(1, deskDir, ARRAYSIZE(deskDir))) {
-            if (!lmss_join_path(desktopLnk, ARRAYSIZE(desktopLnk), deskDir, SHORTCUT_FILE_NAME) ||
-                !create_shell_shortcut(desktopLnk, targetExe, task->targetDir,
-                                       task->errMsg, ARRAYSIZE(task->errMsg))) {
-                if (comInited) CoUninitialize();
-                return 0;
-            }
+    for (int isDesk = 1; isDesk >= 0; isDesk--) {
+        int wantCreate = isDesk ? task->createDesktop : task->createStartMenu;
+        if (!task->upgradeRestart && !wantCreate) {
+            continue;
         }
-    }
 
-    if (task->createStartMenu) {
-        wchar_t menuDir[LMSS_MAX_PATH_BUF];
-        if (resolve_shortcut_dir(0, menuDir, ARRAYSIZE(menuDir))) {
-            if (!lmss_join_path(startMenuLnk, ARRAYSIZE(startMenuLnk), menuDir, SHORTCUT_FILE_NAME) ||
-                !create_shell_shortcut(startMenuLnk, targetExe, task->targetDir,
-                                       task->errMsg, ARRAYSIZE(task->errMsg))) {
-                if (comInited) CoUninitialize();
-                return 0;
-            }
+        wchar_t scDir[LMSS_MAX_PATH_BUF];
+        if (!resolve_shortcut_dir(isDesk, scDir, ARRAYSIZE(scDir))) {
+            continue;
+        }
+
+        wchar_t candidateLnk[LMSS_MAX_PATH_BUF];
+        if (!lmss_join_path(candidateLnk, ARRAYSIZE(candidateLnk), scDir, SHORTCUT_FILE_NAME)) {
+            if (comInited) CoUninitialize();
+            wcscpy_s(task->errMsg, ARRAYSIZE(task->errMsg), L"快捷方式路径过长");
+            return 0;
+        }
+
+        /* --upgrade-restart 模式下尊重用户原选择：仅当快捷方式原本已存在时才更新，绝不强行新建 */
+        if (task->upgradeRestart && !lmss_file_exists(candidateLnk)) {
+            continue;
+        }
+
+        if (!create_shell_shortcut(candidateLnk, targetExe, task->targetDir,
+                                   task->errMsg, ARRAYSIZE(task->errMsg))) {
+            if (comInited) CoUninitialize();
+            return 0;
+        }
+
+        if (isDesk) {
+            wcscpy_s(desktopLnk, ARRAYSIZE(desktopLnk), candidateLnk);
+        } else {
+            wcscpy_s(startMenuLnk, ARRAYSIZE(startMenuLnk), candidateLnk);
         }
     }
 
@@ -703,14 +854,17 @@ static int perform_installation(InstallTask *task)
     }
 
     int launched = 0;
+    int launchBg = task->upgradeRestart ? 1 : 0;
     /* 静默模式下在此直接启动；GUI 模式下留到主线程关闭安装窗口瞬间启动，体验更自然 */
     if (task->launchAfter && task->notifyHwnd == NULL) {
-        launched = launch_installed_app(task->targetDir);
+        launched = launch_installed_app(task->targetDir, launchBg);
     }
 
     if (g_testMode) {
         if (!write_test_receipt(task->targetDir, entryCount, rawBytes,
                                 desktopLnk, startMenuLnk, stopRan, launched,
+                                task->upgradeRestart ? 1 : 0,
+                                (launched && launchBg) ? 1 : 0,
                                 task->errMsg, ARRAYSIZE(task->errMsg))) {
             return 0;
         }
@@ -1017,7 +1171,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SendMessageW(g_hProgress, PBM_SETPOS, 100, 0);
             SetWindowTextW(g_hStatus, L"安装完成！");
             if (doneTask->launchAfter) {
-                launch_installed_app(doneTask->targetDir);
+                launch_installed_app(doneTask->targetDir, doneTask->upgradeRestart ? 1 : 0);
             } else {
                 MessageBoxW(hwnd, L"「让我看看」已安装完成！", SETUP_WIN_TITLE,
                             MB_OK | MB_ICONINFORMATION);
@@ -1163,6 +1317,7 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
     int optSilent = 0;
     int optNoShortcuts = 0;
     int optNoLaunch = 0;
+    int optUpgradeRestart = 0;
     const wchar_t *optDir = NULL;
 
     for (int i = 1; i < __argc; i++) {
@@ -1173,6 +1328,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
             optNoShortcuts = 1;
         } else if (wcscmp(a, L"--no-launch") == 0) {
             optNoLaunch = 1;
+        } else if (wcscmp(a, L"--upgrade-restart") == 0) {
+            optUpgradeRestart = 1;
         } else if (wcscmp(a, L"--dir") == 0) {
             if (i + 1 >= __argc) {
                 write_stderr_error(L"--dir 缺少目标目录参数");
@@ -1187,7 +1344,7 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
         }
     }
 
-    if (!optSilent) {
+    if (!optSilent && !optUpgradeRestart) {
         write_stderr_error(L"命令行模式请传入 --silent --dir <absTargetDir>");
         return EXIT_BAD_ARGS;
     }
@@ -1206,6 +1363,7 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
     task.createDesktop = optNoShortcuts ? 0 : 1;
     task.createStartMenu = optNoShortcuts ? 0 : 1;
     task.launchAfter = optNoLaunch ? 0 : 1;
+    task.upgradeRestart = optUpgradeRestart;
     task.notifyHwnd = NULL;
 
     if (!perform_installation(&task)) {

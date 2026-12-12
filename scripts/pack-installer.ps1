@@ -1,7 +1,8 @@
 ﻿#requires -Version 7
 <#
-  一键打包单文件 Windows 安装器：
+  一键打包单文件 Windows 安装器与 SHA-256 校验文件：
     .local\release\lmss-setup-<version>-win-x64.exe
+    .local\release\lmss-setup-<version>-win-x64.exe.sha256
 
   编译环境（Enter-VsDevShell）只在本脚本自动拉起的子 pwsh 进程里加载，
   不改当前会话、用户或系统环境变量。
@@ -331,8 +332,8 @@ try {
     Pop-Location
 }
 
-# 6) 校验输出文件与体积区间（1 MB – 30 MB）
-Write-Host '[6/6] 校验最终单文件安装器体积…'
+# 6) 校验输出文件与体积区间（1 MB – 30 MB），并生成 UTF-8 无 BOM 的 .sha256 校验文件
+Write-Host '[6/6] 校验最终单文件安装器体积并生成 SHA-256 校验文件…'
 if (-not (Test-Path -LiteralPath $OutPath -PathType Leaf)) {
     throw "未找到最终安装器文件：$OutPath"
 }
@@ -345,4 +346,10 @@ if ($outInfo.Length -lt $minBytes -or $outInfo.Length -gt $maxBytes) {
     throw "安装器体积异常：$sizeMB MB（$($outInfo.Length) 字节），预期应在 1 MB – 30 MB 之间：$OutPath"
 }
 
+$sha256 = (Get-FileHash -LiteralPath $OutPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha256Path = "$OutPath.sha256"
+$sha256Content = "$sha256  $($outInfo.Name)`n"
+[IO.File]::WriteAllText($sha256Path, $sha256Content, [Text.UTF8Encoding]::new($false))
+
 Write-Host "OK  $OutPath ($sizeMB MB / $($outInfo.Length) bytes)"
+Write-Host "SHA256  $sha256  $($outInfo.Name) -> $sha256Path"
