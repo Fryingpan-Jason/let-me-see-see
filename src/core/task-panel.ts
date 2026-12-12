@@ -10,7 +10,7 @@ import { truncateText } from '../shared/protocol-utils.js';
 import { extractLatestAssistantText } from '../adapters/adapter.js';
 import { transition } from './state-machine.js';
 import { buildSyncMessage, firstUnsyncedTurnId } from './panel-timeline.js';
-import { parseNonEmpty, parseTaskId, TaskError } from './task-input.js';
+import { assertHarnessEnabled, parseNonEmpty, parseTaskId, TaskError } from './task-input.js';
 import { clearTakeover, isPanelTurn, SUMMARY_CHARS, transitionCtx, type TaskContext } from './task-context.js';
 import type { TaskTurns } from './task-turns.js';
 import type { TaskNativeOps } from './task-native.js';
@@ -76,6 +76,7 @@ export class TaskPanel {
         await this.turns.stopHumanTurn(task, rt, added);
         return done();
       }
+      if (prev !== 'working' && prev !== 'starting') assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
       if (prev === 'takeover_done' && task.takeoverChannel === 'panel') return done();
 
       const interrupting = prev === 'working' || prev === 'starting';
@@ -107,6 +108,7 @@ export class TaskPanel {
     const text = parseNonEmpty(message, 'text');
     if (text.length > MAX_HUMAN_TEXT_CHARS) throw new TaskError('invalid_input', `单条消息最多 ${MAX_HUMAN_TEXT_CHARS} 字，请分开发`);
     const before = ctx.loadTask(id);
+    assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
     assertCanChat(before);
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     await ctx.tracker.markBaseline(before.cwd).catch(() => undefined); // 本轮改动的起点
@@ -116,6 +118,7 @@ export class TaskPanel {
       const result = await ctx.withTaskLock(id, async () => {
         if (ctx.closingProcs.has(id)) return null;
         const task = ctx.loadTask(id);
+        assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
         assertCanChat(task);
         const rt = ctx.runtime(id);
         const entering = task.state === 'idle';
@@ -172,6 +175,7 @@ export class TaskPanel {
     let latest: string | null = null;
     let terminalDiff: string[] = [];
     if (!snap.panelOnly) {
+      assertHarnessEnabled(snap.task.harness, ctx.config.get().enabledHarnesses);
       try {
         const profileDir = ctx.profileDir(snap.task);
         const history = await ctx.getAdapter(snap.task.harness).readHistory({

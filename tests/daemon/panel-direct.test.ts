@@ -15,7 +15,7 @@ test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希
   const r = await s.req('GET', `/panel?task=${taskId}`, { token: null });
   assert.equal(r.status, 200, r.text);
   assert.match(String(r.headers['content-type']), /text\/html/);
-  assert.equal(r.headers['x-frame-options'], undefined, '放行单个来源只能靠 CSP，这一页不发 X-Frame-Options');
+  assert.equal(r.headers['x-frame-options'], 'DENY', '面板原页禁止被任意 iframe 直接嵌入');
 
   const boot = /<script type="application\/json" id="lmss-boot">([\s\S]*?)<\/script>/.exec(r.text);
   assert.ok(boot, '页面里有首屏快照数据块');
@@ -31,8 +31,8 @@ test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希
   const csp = String(r.headers['content-security-policy']);
   assert.ok(csp.includes(`script-src 'sha256-${hash}'`), csp);
   assert.ok(csp.includes("connect-src 'self'"));
-  assert.ok(csp.includes('frame-ancestors dsh-app://app'), '只允许 DSH 桌面窗口嵌入');
-  assert.ok(!/frame-ancestors[^;]*(\*|https?:|'self')/.test(csp), '不放行任何网页来源');
+  assert.ok(csp.includes("frame-ancestors 'none'"), '禁止任何来源经 iframe 直接嵌入');
+  assert.ok(!/frame-ancestors[^;]*(\*|https?:|'self'|dsh-app)/.test(csp), '不放行任何外部来源');
 
   assert.equal((await s.req('GET', '/panel', { token: null, origin: 'http://evil.example' })).status, 403, '带了外站 Origin 的 GET 也拒');
 });

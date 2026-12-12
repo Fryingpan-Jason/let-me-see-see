@@ -6,11 +6,11 @@
 // 原生会话操作（archiveSession / deleteSession）要等外部 I/O，一律在锁外进行，结果再进锁并重新读取卡片落盘；
 // 进行中的原生操作登记在 ctx.nativeOps，续聊 / 删除前先等它落定。
 
-import { HARNESS_TYPES, type HarnessType, type ModelCatalogSnapshot, type ModelOption, type TaskRecord, type TaskState } from '../shared/types.js';
+import type { HarnessType, ModelCatalogSnapshot, ModelOption, TaskRecord, TaskState } from '../shared/types.js';
 import { BUILTIN_MODELS, formatDisplayModel, matchModelOption, splitAgyModel } from '../shared/model-catalog.js';
 import { emptyModelCache, readModelCache, writeModelCache, type ModelCacheFile } from '../infra/model-cache-file.js';
 import type { NativeSessionResult, SessionRef } from '../adapters/adapter.js';
-import { parseEffort, parseTaskId, TaskError } from './task-input.js';
+import { assertHarnessEnabled, isHarnessEnabled, isHarnessId, parseEffort, parseTaskId, TaskError } from './task-input.js';
 import type { TaskContext } from './task-context.js';
 
 export interface CurrentModel {
@@ -64,6 +64,9 @@ export class TaskNativeOps {
     });
     const done = (nativeSynced: boolean, note?: string) => ({ taskId: id, archived, nativeSynced, ...(note ? { note } : {}) });
     if (!task.sessionId) return done(false, '任务没有建立会话，只在「让我看看」里归档');
+    if (!isHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses)) {
+      return done(false, `${task.harness} 当前未启用或已移除，跳过原生归档，只在「让我看看」里${archived ? '归档' : '取消归档'}`);
+    }
     const adapter = ctx.getAdapter(task.harness);
     if (!adapter.archiveSession) return done(false, `${task.harness} CLI 没有原生归档，只在「让我看看」里折叠`);
 
@@ -116,13 +119,17 @@ export class TaskNativeOps {
       await ctx.closingProcs.get(id);
       let native: NativeSessionResult = { ok: false, note: '任务没有建立会话，没有原生会话可删' };
       if (task.sessionId) {
-        const adapter = ctx.getAdapter(task.harness);
-        if (adapter.deleteSession) {
-          native = await settleNative(adapter.deleteSession(this.sessionRef(task)));
-          if (!native.ok) native.note = `${native.note ?? '原生删除失败'}（会话号 ${task.sessionId}，可稍后手动删除）；已从「让我看看」移除`;
+        if (!isHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses)) {
+          native = { ok: false, note: `${task.harness} 当前未启用或已移除，跳过原生删除，已从「让我看看」移除` };
         } else {
-          const label = task.harness === 'claude' ? 'Claude' : task.harness;
-          native = { ok: false, note: `${label} CLI 不支持单会话删除，已从「让我看看」移除` };
+          const adapter = ctx.getAdapter(task.harness);
+          if (adapter.deleteSession) {
+            native = await settleNative(adapter.deleteSession(this.sessionRef(task)));
+            if (!native.ok) native.note = `${native.note ?? '原生删除失败'}（会话号 ${task.sessionId}，可稍后手动删除）；已从「让我看看」移除`;
+          } else {
+            const label = task.harness === 'claude' ? 'Claude' : task.harness;
+            native = { ok: false, note: `${label} CLI 不支持单会话删除，已从「让我看看」移除` };
+          }
         }
       }
       await ctx.withTaskLock(id, async () => {
@@ -153,6 +160,7 @@ export class TaskNativeOps {
     await ctx.nativeOps.get(taskId)?.catch(() => undefined);
     const task = ctx.registry.getTask(taskId);
     if (!task?.nativeArchived || !task.sessionId) return;
+    if (!isHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses)) return;
     const adapter = ctx.getAdapter(task.harness);
     if (!adapter.archiveSession) return;
     const r = await settleNative(adapter.archiveSession({ ...this.sessionRef(task), archived: false }));
@@ -192,6 +200,7 @@ export class TaskNativeOps {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
     const task = ctx.loadTask(id);
+    assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
     const models = await this.listModels(task);
     return {
       harness: task.harness,
@@ -215,9 +224,12 @@ export class TaskNativeOps {
     if (input.model === undefined && input.effort === undefined && input.fast === undefined) {
       throw new TaskError('invalid_input', 'model / effort / fast 至少给一个');
     }
-    const models = await this.listModels(ctx.loadTask(id));
+    const before = ctx.loadTask(id);
+    assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
+    const models = await this.listModels(before);
     return ctx.withTaskLock(id, async () => {
       const task = ctx.loadTask(id);
+      assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
       if (NO_MODEL_SWITCH.has(task.state)) throw new TaskError('invalid_state', `任务 #${id} 当前（${task.state}）不能换模型，请等它空闲`);
       if (input.fast === true && task.harness !== 'codex') throw new TaskError('invalid_input', `${task.harness} 不支持 fast`);
 
@@ -269,23 +281,25 @@ export class TaskNativeOps {
   }
 
   /**
-   * 汇总四家当前可用模型（毫秒级，只走快速本地读取与缓存，绝不阻塞在联网发现上）。
+   * 汇总各已启用 Harness 当前可用模型（毫秒级，只走快速本地读取与缓存，绝不阻塞在联网发现上）。
    * 供 Daemon `GET /api/models`、MCP 动态拼接 `spawn` 描述与面板换模型共用。
    */
   async modelCatalog(): Promise<ModelCatalogSnapshot> {
-    const entries = await Promise.all(HARNESS_TYPES.map(async (h) => [h, await this.listModelsForHarness(h)] as const));
+    const enabled = this.ctx.config.get().enabledHarnesses;
+    const entries = await Promise.all(enabled.map(async (h) => [h, await this.listModelsForHarness(h)] as const));
     return Object.fromEntries(entries) as ModelCatalogSnapshot;
   }
 
   /**
-   * 后台刷新本地模型缓存（`models-cache.json`）：快速适配器直接同步，慢适配器（如 `agy models`）仅在缺失或过期时异步拉取。
-   * 绝不向外抛错。
+   * 后台刷新本地模型缓存（`models-cache.json`）：仅遍历当前已启用的 Harness；
+   * 快速适配器直接同步，慢适配器（如 `agy models`）仅在缺失或过期时异步拉取。绝不向外抛错。
    */
   async refreshModelCatalog(opts: { force?: boolean; ttlMs?: number } = {}): Promise<void> {
     const ttlMs = opts.ttlMs ?? DEFAULT_MODEL_CACHE_TTL_MS;
     const cache = await this.loadModelCache();
+    const enabled = this.ctx.config.get().enabledHarnesses;
     await Promise.all(
-      HARNESS_TYPES.map(async (h) => {
+      enabled.map(async (h) => {
         const adapter = this.ctx.getAdapter(h);
         const fast = await adapter.listModels?.({}).catch(() => []);
         if (fast && fast.length > 0) await this.rememberCachedModels(h, fast, true);
@@ -299,8 +313,9 @@ export class TaskNativeOps {
     );
   }
 
-  /** 会话握手拿到实时模型列表后（如 DSH ACP configOptions）顺手持久化进缓存，重启不丢。 */
+  /** 会话握手拿到实时模型列表后顺手持久化进缓存，重启不丢。 */
   async syncDiscoveredModels(harness: HarnessType): Promise<void> {
+    if (!isHarnessId(harness)) return;
     const live = await this.ctx
       .getAdapter(harness)
       .listModels?.({})

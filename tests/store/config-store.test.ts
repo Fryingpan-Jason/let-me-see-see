@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ConfigError, ConfigStore } from '../../src/store/config-store.js';
+import { readEnabledHarnesses } from '../../src/infra/config-file.js';
 import { DEFAULT_CONFIG } from '../../src/shared/types.js';
+import { HARNESS_IDS } from '../../src/shared/harnesses.js';
 import { makeTempDir } from '../helpers.js';
 
 test('首次 load：文件不存在则写出默认配置', async (t) => {
@@ -75,4 +77,51 @@ test('get 返回副本；未 load 就用会报错', async (t) => {
   c.profiles.claude.x = {};
   assert.equal(store.get().port, DEFAULT_CONFIG.port);
   assert.equal(store.get().profiles.claude.x, undefined);
+});
+
+test('enabledHarnesses：默认值、hasExplicitEnabledHarnesses、旧文件 profiles.dsh 自动剥离、patch 拒绝非法 id', async (t) => {
+  const dir = await makeTempDir(t);
+  const freshFile = path.join(dir, 'fresh.json');
+  const fresh = new ConfigStore(freshFile);
+  const freshCfg = await fresh.load();
+  assert.deepEqual(freshCfg.enabledHarnesses, [...HARNESS_IDS]);
+  assert.equal(fresh.hasExplicitEnabledHarnesses(), false, '首次无文件创建时不视为用户显式选择');
+
+  await fresh.patch({ enabledHarnesses: ['claude', 'codex', 'claude'] });
+  assert.deepEqual(fresh.get().enabledHarnesses, ['claude', 'codex'], '自动去重');
+  assert.equal(fresh.hasExplicitEnabledHarnesses(), true, 'patch 后标记为显式配置');
+  await assert.rejects(fresh.patch({ enabledHarnesses: ['claude', 'dsh'] }), ConfigError);
+  await assert.rejects(fresh.patch({ enabledHarnesses: ['bogus'] }), ConfigError);
+  await assert.rejects(fresh.patch({ profiles: { claude: {}, codex: {}, agy: {}, dsh: {} } }), ConfigError);
+
+  // 老版本 config.json：不含 enabledHarnesses，但含有已移除的 profiles.dsh
+  const legacyFile = path.join(dir, 'legacy.json');
+  await fs.writeFile(legacyFile, JSON.stringify({ watchdogMinutes: 6, profiles: { claude: { default: {} }, dsh: { default: {} } } }));
+  const legacy = new ConfigStore(legacyFile);
+  const legacyCfg = await legacy.load();
+  assert.equal(legacy.hasExplicitEnabledHarnesses(), false);
+  assert.deepEqual(legacyCfg.enabledHarnesses, [...HARNESS_IDS]);
+  assert.equal('dsh' in legacyCfg.profiles, false);
+
+  // 含旧字符串 dsh 的 enabledHarnesses 加载时自动剥离并保留 explicit=true
+  const mixedFile = path.join(dir, 'mixed.json');
+  await fs.writeFile(mixedFile, JSON.stringify({ enabledHarnesses: ['codex', 'dsh', 'codex'] }));
+  const mixed = new ConfigStore(mixedFile);
+  assert.deepEqual((await mixed.load()).enabledHarnesses, ['codex']);
+  assert.equal(mixed.hasExplicitEnabledHarnesses(), true);
+});
+
+test('readEnabledHarnesses：轻量只读，缺失/损坏回落全开，存在数组时去重过滤未知 id', async (t) => {
+  const dir = await makeTempDir(t);
+  assert.deepEqual(await readEnabledHarnesses(dir), { enabled: [...HARNESS_IDS], explicit: false });
+
+  const file = path.join(dir, 'config.json');
+  await fs.writeFile(file, JSON.stringify({ watchdogMinutes: 5 }));
+  assert.deepEqual(await readEnabledHarnesses(dir), { enabled: [...HARNESS_IDS], explicit: false });
+
+  await fs.writeFile(file, JSON.stringify({ enabledHarnesses: ['agy', 'dsh', 'claude', 'agy'] }));
+  assert.deepEqual(await readEnabledHarnesses(dir), { enabled: ['agy', 'claude'], explicit: true });
+
+  await fs.writeFile(file, '{broken');
+  assert.deepEqual(await readEnabledHarnesses(dir), { enabled: [...HARNESS_IDS], explicit: false });
 });

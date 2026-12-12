@@ -66,7 +66,7 @@ export interface HarnessAdapter {
   readonly supportsMultiProfile: boolean;
   startSession(opts: StartSessionOpts, generation: number, callbacks: AdapterCallbacks): Promise<RunningSessionHandle>;
   readHistory(opts: { cwd: string; sessionId: string; profileDir?: string }): Promise<TranscriptMessage[]>;
-  /** 原生终端接手的启动参数；没有终端界面的 harness（dsh）不实现，只能在面板里接手。 */
+  /** 原生终端接手的启动参数；没有终端界面的 harness 不实现，只能在面板里接手。 */
   buildAttachSpec?(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec;
   /** 官方当前可选的模型（快速本地读取，不联网不起慢进程）；没实现或返回空表时走缓存 / 内建清单。 */
   listModels?(opts: { profileDir?: string }): Promise<ModelOption[]>;

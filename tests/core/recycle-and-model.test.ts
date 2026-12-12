@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import type { spawn } from 'node:child_process';
 import type { HarnessAdapter } from '../../src/adapters/adapter.js';
+import { TaskError } from '../../src/core/task-manager.js';
 import type { TranscriptMessage } from '../../src/shared/types.js';
 import { formatDisplayModel, splitAgyModel } from '../../src/shared/model-catalog.js';
 import { parseCodexModels } from '../../src/adapters/codex.js';
@@ -209,15 +210,15 @@ test('Codex 模型清单：只列官方可见项与各自档位；读不懂返�
 test('GET /api/models + 后台缓存刷新 + 面板换模型复用（零慢阻塞，TTL 期内不重复拉取）', async (t) => {
   const s = await startTestServer(t);
   let agyFetches = 0;
-  let dshLive: Array<{ id: string; label: string; efforts: string[] }> = [];
+  let claudeLive: Array<{ id: string; label: string; efforts: string[] }> = [];
   const baseAdapter = s.adapter as HarnessAdapter;
   baseAdapter.fetchModels = async () => {
     agyFetches += 1;
     return [{ id: 'gemini-4.5-neon', label: 'Gemini 4.5 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] }];
   };
-  // 模拟：只有 dsh 跑过会话后才通过 listModels 报出实时清单
+  // 模拟：会话握手后通过 listModels 报出实时清单
   const origList = baseAdapter.listModels?.bind(baseAdapter);
-  baseAdapter.listModels = async () => (dshLive.length > 0 ? dshLive : origList ? origList({}) : []);
+  baseAdapter.listModels = async () => (claudeLive.length > 0 ? claudeLive : origList ? origList({}) : []);
 
   // 刷新前：GET /api/models 立即返回内建兜底，不触发慢 fetchModels
   const before = await s.req('GET', '/api/models');
@@ -235,7 +236,7 @@ test('GET /api/models + 后台缓存刷新 + 面板换模型复用（零慢阻�
   const after = await s.req('GET', '/api/models');
   assert.equal(after.body.models.agy[0].id, 'gemini-4.5-neon');
 
-  // 面板 model-options 直接复用缓存，且会话握手发现的 dsh 模型会被持久化进缓存
+  // 面板 model-options 直接复用缓存，且会话握手发现的实时模型会被持久化进缓存
   const agySpawn = await s.req('POST', '/api/tasks', { body: { harness: 'agy', cwd: 'D:\\w', prompt: '干活' } });
   const id = agySpawn.body.task_id as string;
   s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-agy');
@@ -243,12 +244,68 @@ test('GET /api/models + 后台缓存刷新 + 面板换模型复用（零慢阻�
   const panelOpts = (await s.req('GET', `/api/tasks/${id}/model-options`)).body;
   assert.equal(panelOpts.models[0].id, 'gemini-4.5-neon', '面板换模型直接复用后台缓存');
 
-  dshLive = [{ id: 'deepseek-account/deepseek-v5', label: 'DeepSeek-V5 · 账号', efforts: ['off', 'low', 'high', 'max'] }];
-  const dshSpawn = await s.req('POST', '/api/tasks', { body: { harness: 'dsh', cwd: 'D:\\w', prompt: '干活' } });
-  s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-dsh');
-  await s.settle(dshSpawn.body.task_id as string);
+  claudeLive = [{ id: 'claude-sonnet-6', label: 'Sonnet 6', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }];
+  const claudeSpawn = await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:\\w', prompt: '干活' } });
+  s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-claude');
+  await s.settle(claudeSpawn.body.task_id as string);
   await new Promise((r) => setTimeout(r, 30));
-  dshLive = []; // 模拟 Daemon 重启后内存 knownModels 为空：仍能从缓存读回
+  claudeLive = []; // 模拟 Daemon 重启后内存清单为空：仍能从缓存读回
   const catalog = await s.tm.modelCatalog();
-  assert.equal(catalog.dsh[0]!.id, 'deepseek-account/deepseek-v5');
+  assert.equal(catalog.claude![0]!.id, 'claude-sonnet-6');
+});
+
+test('停用某家 Harness 后：modelCatalog 裁剪、spawn/reply/sendHumanTurn/handoff 报 harness_unavailable、历史卡片可查看并本地删除', async (t) => {
+  const s = await startTestServer(t);
+  const spawned = await s.tm.spawn({ harness: 'agy', cwd: 'D:\\w', prompt: '先跑一轮' });
+  const id = spawned.taskId;
+  const hd = s.adapter.last;
+  hd.cb.onSessionReady(hd.generation, 'sess-agy-1');
+  await s.settle(id);
+  hd.cb.onTurnCompleted(hd.generation, '完成第一轮');
+  await s.settle(id);
+
+  let nativeArchiveCalls = 0;
+  let nativeDeleteCalls = 0;
+  (s.adapter as HarnessAdapter).archiveSession = async () => {
+    nativeArchiveCalls += 1;
+    return { ok: true };
+  };
+  (s.adapter as HarnessAdapter).deleteSession = async () => {
+    nativeDeleteCalls += 1;
+    return { ok: true };
+  };
+
+  const patched = await s.req('PATCH', '/api/config', { body: { enabledHarnesses: ['claude', 'codex'] } });
+  assert.equal(patched.status, 200, patched.text);
+
+  const catalog = await s.tm.modelCatalog();
+  assert.equal('agy' in catalog, false, '停用后 modelCatalog 不再包含 agy');
+  assert.ok(Array.isArray(catalog.claude) && Array.isArray(catalog.codex));
+
+  const isUnavailable = (e: unknown): boolean => e instanceof TaskError && e.code === 'harness_unavailable';
+  await assert.rejects(s.tm.spawn({ harness: 'agy', cwd: 'D:\\w', prompt: '新活' }), isUnavailable);
+  await assert.rejects(
+    s.tm.spawn({ harness: 'bogus', cwd: 'D:\\w', prompt: '拼写错' }),
+    (e: unknown) => e instanceof TaskError && e.code === 'invalid_input',
+  );
+  await assert.rejects(s.tm.reply(id, spawned.ownerToken, '继续'), isUnavailable);
+  await assert.rejects(s.tm.sendHumanTurn(id, '插话'), isUnavailable);
+  await assert.rejects(s.tm.handoff(id, false), isUnavailable);
+  await assert.rejects(s.tm.panelTakeover(id), isUnavailable);
+  await assert.rejects(s.tm.modelOptions(id), isUnavailable);
+  await assert.rejects(s.tm.setModel(id, { model: 'gemini-4-neon' }), isUnavailable);
+  await assert.rejects(s.tm.transcript(id), isUnavailable);
+
+  // 历史卡片查看、未同步私聊只读查询、本地归档与本地删除仍正常放行（不调原生适配器接口）
+  const detail = await s.tm.getPanelTaskDetail(id);
+  assert.equal(detail.task.id, id);
+  const unsynced = await s.tm.transcript(id, 0, 50, { unsyncedOnly: true });
+  assert.equal(unsynced.total, 0);
+
+  const archived = await s.tm.archiveTask(id, true);
+  assert.deepEqual([archived.archived, archived.nativeSynced, nativeArchiveCalls], [true, false, 0]);
+
+  const deleted = await s.tm.deleteTask(id);
+  assert.deepEqual([deleted.deleted, deleted.nativeDeleted, nativeDeleteCalls], [true, false, 0]);
+  assert.equal(s.registry.getTask(id), undefined);
 });

@@ -7,7 +7,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { REPO_ROOT } from './helpers.js';
 
-const SHARED = ['src/shared/types.ts', 'src/shared/paths.ts', 'src/shared/protocol-utils.ts', 'src/shared/model-catalog.ts', 'src/shared/panel-snapshot.ts'];
+const SHARED = [
+  'src/shared/harnesses.ts',
+  'src/shared/types.ts',
+  'src/shared/paths.ts',
+  'src/shared/protocol-utils.ts',
+  'src/shared/model-catalog.ts',
+  'src/shared/panel-snapshot.ts',
+];
 const STORES = ['src/store/config-store.ts', 'src/store/registry-store.ts', 'src/store/event-store.ts'];
 const ADAPTER_COMMON = [
   'src/adapters/adapter.ts',
@@ -19,23 +26,26 @@ const ADAPTER_COMMON = [
 /** 键：src 内文件；值：允许的导入（仓库相对 .ts 路径、node:* 模块名或第三方包名）。 */
 const WHITELIST: Record<string, string[]> = {
   // Layer 0
-  'src/shared/types.ts': [],
+  'src/shared/harnesses.ts': [],
+  'src/shared/types.ts': ['src/shared/harnesses.ts'],
   'src/shared/paths.ts': ['node:path', 'node:os'],
   'src/shared/protocol-utils.ts': [],
-  'src/shared/model-catalog.ts': ['src/shared/types.ts'],
+  'src/shared/model-catalog.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts'],
   // 面板快照纯函数：MCP app_snapshot 与 Daemon /api/panel/call 共用（路线 B，2026-12-09）
-  'src/shared/panel-snapshot.ts': [],
+  'src/shared/panel-snapshot.ts': ['src/shared/harnesses.ts'],
   // Layer 1
   'src/infra/atomic-fs.ts': ['node:fs/promises', 'node:path', 'node:crypto'],
   'src/infra/runtime-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
   'src/infra/model-cache-file.ts': ['node:path', 'src/shared/types.ts', 'src/shared/paths.ts', 'src/infra/atomic-fs.ts'],
+  'src/infra/config-file.ts': ['node:fs/promises', 'src/shared/paths.ts', 'src/shared/harnesses.ts'],
+  'src/infra/agy-plugin.ts': ['node:fs', 'node:fs/promises', 'node:os', 'node:path'],
   'src/infra/security.ts': ['node:crypto'],
   // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
   // Layer 2
-  'src/store/config-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts', 'zod'],
+  'src/store/config-store.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/infra/atomic-fs.ts', 'zod'],
   'src/store/registry-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
   'src/store/event-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
   // Layer 3
@@ -43,16 +53,14 @@ const WHITELIST: Record<string, string[]> = {
   'src/adapters/claude.ts': [...ADAPTER_COMMON, '@anthropic-ai/claude-agent-sdk', 'node:crypto', 'node:child_process'],
   'src/adapters/codex.ts': [...ADAPTER_COMMON, 'node:fs', 'node:path', 'node:os'],
   'src/adapters/agy.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os'],
-  // DeepSeek Harness（ACP + 会话日志 zstd 解压，2026-12-10）
-  'src/adapters/dsh.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os', 'node:path', 'node:zlib'],
-  'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts', 'src/adapters/dsh.ts'],
+  'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts'],
   // Layer 4
   'src/core/state-machine.ts': ['src/shared/types.ts'],
   'src/core/conflict-tracker.ts': ['src/shared/paths.ts', 'src/infra/workspace-diff.ts'],
   'src/core/panel-timeline.ts': ['src/shared/types.ts', 'src/shared/protocol-utils.ts'],
   // task-manager 拆分（2026-12-09）：task-manager.ts 只做薄门面与组装根，依赖自上而下
   // task-manager → task-orchestrator / task-panel → task-process → task-handoff → task-native / task-turns → task-context → task-input
-  'src/core/task-input.ts': ['src/shared/types.ts', 'src/shared/paths.ts'],
+  'src/core/task-input.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/shared/paths.ts'],
   'src/core/task-context.ts': [
     'src/shared/types.ts',
     'src/shared/paths.ts',
@@ -130,6 +138,20 @@ const WHITELIST: Record<string, string[]> = {
     'src/core/task-panel.ts',
     'src/core/task-orchestrator.ts',
   ],
+  // Layer 5：setup（三步纯数据安装与开关核心，为 CLI 与未来 Web GUI 共用）
+  'src/setup/setup-service.ts': [
+    'node:fs/promises',
+    'node:os',
+    'node:path',
+    'src/shared/types.ts',
+    'src/shared/harnesses.ts',
+    'src/shared/paths.ts',
+    'src/infra/win-process.ts',
+    'src/infra/runtime-file.ts',
+    'src/infra/config-file.ts',
+    'src/infra/agy-plugin.ts',
+    'src/store/config-store.ts',
+  ],
   // Layer 5：daemon（http-server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 http-server）
   'src/daemon/http-types.ts': [
     'node:http',
@@ -146,7 +168,13 @@ const WHITELIST: Record<string, string[]> = {
     'src/store/registry-store.ts',
     'src/core/task-manager.ts',
   ],
-  'src/daemon/http-views.ts': ['src/shared/types.ts', 'src/shared/model-catalog.ts', 'src/infra/security.ts', 'src/core/task-manager.ts'],
+  'src/daemon/http-views.ts': [
+    'src/shared/types.ts',
+    'src/shared/harnesses.ts',
+    'src/shared/model-catalog.ts',
+    'src/infra/security.ts',
+    'src/core/task-manager.ts',
+  ],
   'src/daemon/request-guard.ts': ['node:http', 'src/daemon/http-util.ts', 'src/daemon/http-types.ts'],
   'src/daemon/panel-windows.ts': ['src/daemon/http-types.ts'],
   'src/daemon/panel-actions.ts': [
@@ -210,6 +238,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/daemon/main.ts': [
     'src/infra/atomic-fs.ts',
     'src/infra/job-object.ts',
+    'src/shared/harnesses.ts',
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
     'src/infra/security.ts',
@@ -219,16 +248,21 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/http-server.ts',
   ],
   // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
-  'src/mcp/descriptions.ts': ['src/shared/types.ts', 'src/shared/model-catalog.ts'],
-  'src/mcp/daemon-client.ts': ['src/shared/types.ts', 'src/infra/runtime-file.ts', 'src/infra/model-cache-file.ts'],
+  'src/mcp/descriptions.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/shared/model-catalog.ts'],
+  'src/mcp/daemon-client.ts': [
+    'src/shared/types.ts',
+    'src/shared/harnesses.ts',
+    'src/infra/runtime-file.ts',
+    'src/infra/model-cache-file.ts',
+    'src/infra/config-file.ts',
+  ],
   'src/mcp/tool-util.ts': ['zod', 'src/shared/paths.ts', 'src/mcp/daemon-client.ts', 'src/mcp/descriptions.ts'],
-  // 检测 Antigravity 侧栏 sidecar 插件是否已装（2026-12-09）
-  'src/mcp/host-detect.ts': ['node:fs', 'node:os', 'node:path'],
+  'src/mcp/host-detect.ts': ['src/shared/harnesses.ts', 'src/infra/agy-plugin.ts'],
   'src/mcp/scopes.ts': ['src/infra/security.ts', 'src/mcp/tool-util.ts'],
   'src/mcp/tools.ts': [
     '@modelcontextprotocol/sdk',
     'zod',
-    'src/shared/types.ts',
+    'src/shared/harnesses.ts',
     'src/mcp/daemon-client.ts',
     'src/mcp/descriptions.ts',
     'src/mcp/host-detect.ts',
@@ -251,6 +285,7 @@ const WHITELIST: Record<string, string[]> = {
     'node:fs',
     '@modelcontextprotocol/sdk',
     'src/shared/types.ts',
+    'src/shared/harnesses.ts',
     'src/shared/panel-snapshot.ts',
     'src/shared/protocol-utils.ts',
     'src/mcp/daemon-client.ts',
@@ -261,25 +296,20 @@ const WHITELIST: Record<string, string[]> = {
     'src/mcp/apps.ts',
     'src/mcp/tool-util.ts',
   ],
-  // src/shared/protocol-utils.ts 供 attach（用 buildCleanChildEnv 构造原生 CLI 环境）
   // 路线 B：Antigravity 侧栏 sidecar（薄转发到 Daemon 的唯一面板），2026-12-09
   'src/sidecar/agy-sidecar.ts': ['node:http', 'node:crypto', 'src/infra/runtime-file.ts'],
-  'src/cli/install-agy.ts': ['node:fs/promises', 'node:path', 'node:os'],
-  // DeepSeek Harness 桌面端插件安装（用 DSH 自带的 pnpm，2026-12-10）
-  'src/cli/install-dsh.ts': ['node:child_process', 'node:fs/promises', 'node:path', 'node:os'],
+  // src/shared/protocol-utils.ts 供 attach（用 buildCleanChildEnv 构造原生 CLI 环境）
   'src/cli/index.ts': [
-    'src/shared/protocol-utils.ts',
     'node:child_process',
+    'node:readline/promises',
     'ws',
     'src/shared/types.ts',
+    'src/shared/harnesses.ts',
     'src/shared/paths.ts',
+    'src/shared/protocol-utils.ts',
     'src/infra/runtime-file.ts',
     'src/infra/win-process.ts',
-    // install-agy / uninstall-agy（2026-12-09）
-    'node:fs/promises',
-    'node:path',
-    'src/cli/install-agy.ts',
-    'src/cli/install-dsh.ts',
+    'src/setup/setup-service.ts',
   ],
 };
 
@@ -341,6 +371,21 @@ test('src 下每个文件都登记在白名单里，且只导入白名单内的�
     }
   }
   assert.deepEqual(violations, []);
+});
+
+test('全仓禁止非字符串字面量的动态 import(...)', async () => {
+  const files = (await listTsFiles(path.join(REPO_ROOT, 'src'))).map(toRepoRel);
+  const nonLiteralDynamicImport = /\bimport\s*\(\s*(?!['"])/;
+  const hits: string[] = [];
+  for (const file of files) {
+    const lines = (await fs.readFile(path.join(REPO_ROOT, file), 'utf8')).split('\n');
+    lines.forEach((line, i) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
+      if (nonLiteralDynamicImport.test(line)) hits.push(`${file}:${i + 1}  ${trimmed}`);
+    });
+  }
+  assert.deepEqual(hits, []);
 });
 
 test('全仓禁止修改 process.env', async () => {

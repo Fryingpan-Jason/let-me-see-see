@@ -51,45 +51,6 @@ const transport: PanelTransport = DIRECT
 
 export const hostCanMessage = (): boolean => transport.canSync();
 
-// ── 嵌在 DeepSeek Harness 右侧栏时：「同步给主控」经插件填进 DSH 当前对话的输入框，不自动发送。
-// 只跟 DSH 桌面窗口（dsh-app://app）这一个父页面说话；插件那头也只认「让我看看」自己的来源。
-
-const DSH_PARENT_ORIGIN = 'dsh-app://app';
-const DSH_FILL_TIMEOUT_MS = 3000;
-const embeddedInDsh = DIRECT && S.directHost === 'dsh' && window.parent !== window;
-let dshBridgeReady = false;
-const pendingFills = new Map<string, (ok: boolean) => void>();
-
-if (embeddedInDsh) {
-  window.addEventListener('message', (e: MessageEvent) => {
-    if (e.source !== window.parent || e.origin !== DSH_PARENT_ORIGIN) return;
-    const d = e.data as { type?: unknown; id?: unknown; ok?: unknown } | null;
-    if (d?.type === 'lmss:bridge-ready') dshBridgeReady = true;
-    else if (d?.type === 'lmss:fill-result' && typeof d.id === 'string') {
-      pendingFills.get(d.id)?.(d.ok === true);
-      pendingFills.delete(d.id);
-    }
-  });
-  window.parent.postMessage({ type: 'lmss:hello' }, DSH_PARENT_ORIGIN);
-}
-
-/** 把文字填进 DSH 当前对话的输入框（插件没装新版、没有打开的对话、超时都返回 false，由调用方退回剪贴板）。 */
-export function fillDshDraft(text: string): Promise<boolean> {
-  if (!embeddedInDsh || !dshBridgeReady) return Promise.resolve(false);
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      pendingFills.delete(id);
-      resolve(false);
-    }, DSH_FILL_TIMEOUT_MS);
-    pendingFills.set(id, (ok) => {
-      clearTimeout(timer);
-      resolve(ok);
-    });
-    window.parent.postMessage({ type: 'lmss:fill-draft', id, text }, DSH_PARENT_ORIGIN);
-  });
-}
-
 export function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   const next = S.chain.then(async () => (await transport.call(name, args)) as T);
   S.chain = next.catch(() => undefined);

@@ -8,7 +8,7 @@
 // - 主动 interrupt 后关进程退出码为 1，属正常（由 markExpectedExit 区分）。
 
 import { randomUUID } from 'node:crypto';
-import { getSessionMessages, type SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
@@ -231,6 +231,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       // TODO(S7+)：多 profile 须拉起短命 node 子进程，只在子进程 env 设 CLAUDE_CONFIG_DIR（绝不改 process.env）。
       throw new Error('Claude 多 profile 读历史尚未实现（v1 默认单账号）');
     }
+    const { getSessionMessages } = await import('@anthropic-ai/claude-agent-sdk');
     const messages = await getSessionMessages(opts.sessionId, { dir: opts.cwd });
     return messages.map(toTranscriptMessage);
   }

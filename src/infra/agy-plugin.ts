@@ -1,6 +1,7 @@
-// Antigravity 侧栏插件安装器：把「让我看看」面板以 sidecar 形式写进 ~/.gemini/config/plugins/lmss。
-// 允许导入：node:fs/promises、node:path、node:os。
+// Layer 1：Antigravity 侧栏插件安装器与探测——把「让我看看」面板以 sidecar 形式写进 ~/.gemini/config/plugins/lmss。
+// 允许导入：node:fs、node:fs/promises、node:os、node:path。
 
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,25 @@ import path from 'node:path';
 const PLUGIN_NAME = 'lmss';
 const DISPLAY_NAME = '让我看看';
 
-export function agyPluginsDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.LMSS_AGY_PLUGINS_DIR;
+export function agyGeminiDir(_env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
+  return path.join(homeDir, '.gemini');
+}
+
+export function agyPluginsDir(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
+  const override = env.LMSS_AGY_PLUGINS_DIR?.trim();
   if (override) return override;
-  return path.join(os.homedir(), '.gemini', 'config', 'plugins');
+  return path.join(agyGeminiDir(env, homeDir), 'config', 'plugins');
+}
+
+/** 是否检测到 Antigravity 宿主环境：配置了覆写目录或本机已有 ~/.gemini 目录。 */
+export function isAgyHostDetected(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): boolean {
+  if (env.LMSS_AGY_PLUGINS_DIR?.trim()) return true;
+  return existsSync(agyGeminiDir(env, homeDir));
+}
+
+/** Antigravity 侧栏 sidecar 插件是否已安装（LMSS_AGY_PLUGINS_DIR 可覆写插件根目录）。 */
+export function agySidecarInstalled(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): boolean {
+  return existsSync(path.join(agyPluginsDir(env, homeDir), PLUGIN_NAME, 'sidecars', 'lmss_panel', 'sidecar.json'));
 }
 
 export async function installAgyPlugin(opts: {
@@ -41,7 +57,7 @@ export async function installAgyPlugin(opts: {
     name: PLUGIN_NAME,
     displayName: DISPLAY_NAME,
     version: opts.version,
-    description: '调度 Claude Code / Codex / Antigravity / DeepSeek Harness 子代理，在侧栏实时看、插话、交还主控。',
+    description: '调度 Claude Code / Codex / Antigravity 子代理，在侧栏实时看、插话、交还主控。',
     logo: 'assets/icon.png',
   };
   const sidecarJson = {

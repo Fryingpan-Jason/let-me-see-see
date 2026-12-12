@@ -16,7 +16,7 @@ import type { RegistryStore } from '../store/registry-store.js';
 import type { HarnessAdapter, RunningSessionHandle } from '../adapters/adapter.js';
 import { transition, type StateAction, type TransitionCtx } from './state-machine.js';
 import type { ConflictTracker } from './conflict-tracker.js';
-import { TaskError } from './task-input.js';
+import { isHarnessId, TaskError } from './task-input.js';
 
 export const SUMMARY_CHARS = 200;
 
@@ -262,6 +262,7 @@ export class TaskContext {
 
   /** 某任务所属 CLI 配置档的配置目录（没配就是 undefined）。 */
   profileDir(task: TaskRecord): string | undefined {
+    if (!isHarnessId(task.harness)) return undefined;
     return this.config.get().profiles[task.harness][task.profile]?.configDir;
   }
 

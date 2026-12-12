@@ -53,7 +53,6 @@ export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
-  'DEEPSEEK_API_KEY', // dsh 先认环境变量里的密钥；去掉才走 DSH 自己保存的登录态
 ];
 
 /** 判断当前进程是否处于子代理环境（优先认 LMSS_CHILD，过渡期兼容检测旧 AGENTHUB_CHILD）。 */

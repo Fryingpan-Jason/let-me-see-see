@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  COMPANION_IDS,
+  HARNESS_IDS,
+  isCompanionId,
+  isHarnessId,
+} from '../../src/shared/harnesses.js';
+import {
   BUILTIN_MODELS,
   formatModelCatalogLines,
   isAgyOrchestratorModel,
@@ -12,6 +18,7 @@ import {
   splitAgyModel,
   summarizeEfforts,
 } from '../../src/shared/model-catalog.js';
+import { formatHostName } from '../../src/shared/panel-snapshot.js';
 import { parseAgyModelsOutput } from '../../src/adapters/agy.js';
 import { parseCodexModels } from '../../src/adapters/codex.js';
 import { modelCacheToSnapshot, readModelCache, writeModelCache } from '../../src/infra/model-cache-file.js';
@@ -78,7 +85,23 @@ test('parseCodexModels + selectCodexCatalogModels：保留说明与优先级，�
   );
 });
 
-test('summarizeEfforts 与 formatModelCatalogLines：dsh 保留非连续档位不误写 medium；agy 标明 Carbon 旗舰定位', () => {
+test('HARNESS_IDS 与 COMPANION_IDS 绝无重名；formatHostName 识别已知宿主并回退未知宿主', () => {
+  const overlap = HARNESS_IDS.filter((id) => (COMPANION_IDS as readonly string[]).includes(id));
+  assert.deepEqual(overlap, []);
+  assert.equal(isHarnessId('claude'), true);
+  assert.equal(isHarnessId('dsh'), false);
+  assert.equal(isHarnessId('agy-panel'), false);
+  assert.equal(isCompanionId('agy-panel'), true);
+  assert.equal(isCompanionId('agy'), false);
+
+  assert.equal(formatHostName('claude'), 'Claude');
+  assert.equal(formatHostName('codex'), 'Codex');
+  assert.equal(formatHostName('antigravity'), 'Antigravity');
+  assert.equal(formatHostName('dsh'), '让我看看');
+  assert.equal(formatHostName(undefined), '让我看看');
+});
+
+test('summarizeEfforts 与 formatModelCatalogLines：按 enabledHarnesses 裁剪，agy 标明 Carbon 旗舰定位', () => {
   assert.equal(summarizeEfforts(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']), 'low..ultra');
   assert.equal(summarizeEfforts(['low', 'medium', 'high', 'xhigh', 'max']), 'low..max');
   assert.equal(summarizeEfforts(['off', 'low', 'high', 'max']), 'off|low|high|max');
@@ -87,17 +110,26 @@ test('summarizeEfforts 与 formatModelCatalogLines：dsh 保留非连续档位�
   const text = formatModelCatalogLines({
     codex: [{ id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], description: 'Complex coding.' }],
     agy: [...BUILTIN_MODELS.agy, { id: 'gemini-pro-orchestrator', label: 'Orchestrator', efforts: [] }],
-    dsh: [
-      { id: 'deepseek-account/deepseek-flash', label: 'DeepSeek-V4.1-Flash · 账号', efforts: ['off', 'low', 'high', 'max'] },
-      { id: 'deepseek-official/deepseek-flash', label: 'DeepSeek-V4.1-Flash · API', efforts: ['off', 'low', 'high', 'max'] },
-    ],
   });
+  assert.match(text, /- claude \(efforts: low\.\.max\):/);
   assert.match(text, /gpt-6\.3-astra \[low\.\.ultra\] — Complex coding/);
   assert.match(text, /gemini-4-hydrogen-\{low\|medium\|high\|xhigh\} \(fast\/value\)/);
   assert.match(text, /gemini-4-neon-\{low\|medium\|high\|xhigh\} \(mid-frontier\)/);
   assert.match(text, /gemini-4-carbon-\{low\|medium\|high\} \(flagship\)/);
   assert.doesNotMatch(text, /orchestrator/i);
-  assert.match(text, /- dsh \(efforts: off\|low\|high\|max; no `medium`—becomes `high`\): deepseek-flash$/m);
+  assert.doesNotMatch(text, /\bdsh\b/i);
+
+  const subset = formatModelCatalogLines(undefined, ['codex', 'claude']);
+  const lines = subset.split('\n');
+  assert.equal(lines.length, 3);
+  assert.match(lines[1]!, /^- codex:/);
+  assert.match(lines[2]!, /^- claude /);
+  assert.doesNotMatch(subset, /- agy /);
+
+  assert.equal(
+    formatModelCatalogLines(undefined, []),
+    'Available models now: (no harnesses enabled — run `lmss setup` or `lmss enable <id>`)',
+  );
 });
 
 test('models-cache.json：原子读写、缺失与损坏文件优雅回落空缓存', async (t) => {

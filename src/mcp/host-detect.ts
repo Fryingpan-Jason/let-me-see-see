@@ -1,13 +1,12 @@
 // Layer 5：主控宿主识别——clientInfo 归类、MCP Apps / Antigravity 界面能力、Codex 对话号、Antigravity 侧栏插件探测。
-// 允许导入：node:fs、node:os、node:path。
+// 允许导入：../shared/harnesses.js、../infra/agy-plugin.js。
 //
 // - 宿主只靠 initialize 里的 clientInfo.name 与 capabilities.extensions 判断；认不出的宿主名原样记下（截 64 字符）。
 // - Codex 每次调工具都在 _meta.threadId 带上对话号（模型自己拿不到），别的宿主一律 undefined。
-// - agySidecarInstalled 只读文件系统：LMSS_AGY_PLUGINS_DIR 可覆写插件根目录（测试用）。
+// - agySidecarInstalled 由 infra/agy-plugin.ts 提供并在此再导出。
 
-import { existsSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { HOST_IDS } from '../shared/harnesses.js';
+export { agySidecarInstalled } from '../infra/agy-plugin.js';
 
 export const UI_EXTENSION = 'io.modelcontextprotocol/ui';
 export const AGY_UI_EXTENSION = 'com.google.antigravity/ui';
@@ -29,10 +28,8 @@ export function detectUiSupport(caps: unknown): { supportsMcpApps: boolean; supp
 export function detectMasterHost(clientName: string | undefined): string | undefined {
   const name = clientName?.trim().toLowerCase();
   if (!name) return undefined;
-  const known = ['antigravity', 'claude', 'codex'].find((host) => name.includes(host));
+  const known = HOST_IDS.find((host) => name.includes(host));
   if (known) return known;
-  // DeepSeek Harness 桌面端的 MCP 客户端名是 dsh-mcp-client（DS 实测）
-  if (name.startsWith('dsh') || name.includes('deepseek')) return 'dsh';
   return name.slice(0, 64);
 }
 
@@ -40,10 +37,4 @@ export function detectMasterHost(clientName: string | undefined): string | undef
 export function codexThreadId(host: string | undefined, meta: unknown): string | undefined {
   const id = (meta as { threadId?: unknown } | undefined)?.threadId;
   return host === 'codex' && typeof id === 'string' && id.trim() ? id.trim() : undefined;
-}
-
-/** lmss install-agy 写的 Antigravity 侧栏插件是否在（LMSS_AGY_PLUGINS_DIR 可覆写插件根目录）。 */
-export function agySidecarInstalled(): boolean {
-  const root = process.env.LMSS_AGY_PLUGINS_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins');
-  return existsSync(path.join(root, 'lmss', 'sidecars', 'lmss_panel', 'sidecar.json'));
 }

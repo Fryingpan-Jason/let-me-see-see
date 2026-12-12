@@ -1,5 +1,5 @@
 // Layer 5：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）及 spawn 的内联卡片字段。
-// 允许导入：@modelcontextprotocol/sdk、zod、../shared/types.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
+// 允许导入：@modelcontextprotocol/sdk、zod、../shared/harnesses.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
 //
 // - 描述文案取自 descriptions.ts；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。
 // - spawn 成功后把返回的 owner_token 绑进 scopes；声明了 MCP Apps 能力的客户端另得到内联卡片（structuredContent），卡片只取白名单字段，绝不带归属令牌。
@@ -7,7 +7,7 @@
 
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { HARNESS_TYPES } from '../shared/types.js';
+import { HARNESS_IDS } from '../shared/harnesses.js';
 import { FETCH_TIMEOUT_GRACE_MS, callDaemon, daemonOrigin, panelPageUrl, query } from './daemon-client.js';
 import { TOOL_DESCRIPTIONS } from './descriptions.js';
 import { codexThreadId, type PanelMode } from './host-detect.js';
@@ -72,7 +72,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
     {
       description: state.spawnDescription ?? TOOL_DESCRIPTIONS.spawn,
       inputSchema: {
-        harness: z.enum(HARNESS_TYPES as [string, ...string[]]),
+        harness: z.enum(HARNESS_IDS as unknown as [string, ...string[]]),
         cwd: z.string().describe('Absolute working directory'),
         prompt: z.string(),
         conversation_id: z.string().optional().describe('Your host\'s conversation ID'),
@@ -80,7 +80,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         owner_token: z.string().optional(),
         name: z.string().optional(),
         model: z.string().optional().describe('Pick from spawn live model list by task difficulty (always set unless user asked for default)'),
-        effort: z.string().optional().describe('Match task difficulty (dsh: off|low|high|max; omit for agy suffixed models)'),
+        effort: z.string().optional().describe('Match task difficulty (omit for agy suffixed models)'),
         profile: z.string().optional(),
         owner_label: z.string().optional(),
         fast: z.boolean().optional().describe('Codex only, costs extra'),

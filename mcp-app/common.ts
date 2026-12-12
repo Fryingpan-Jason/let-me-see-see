@@ -31,6 +31,8 @@ export interface TaskView {
   touched_files?: string[];
   initial_prompt_preview?: string;
   last_activity_at: string;
+  available?: boolean;
+  unavailable_reason?: string | null;
 }
 
 export interface HostThemeContext {
@@ -261,9 +263,12 @@ export function icon(name: string, className = ''): SVGSVGElement {
   return svg;
 }
 
-// 彩色品牌图标在 assets/brand-icons/svg/，构建时由 scripts/build-mcp-app.mjs 转成 data URI 注入为 BRAND_SVG。
+// 彩色品牌图标在 assets/brand-icons/svg/，品牌与宿主元数据构建时由 scripts/build-mcp-app.mjs 从 dist/shared/harnesses.js 注入。
 // 用 <img> 而不是内联 SVG：图标内部的渐变 / 滤镜 id 不会在页面里重名打架。
-declare const BRAND_SVG: Record<'claude' | 'codex' | 'agy' | 'dsh', string>;
+declare const BRAND_SVG: Record<string, string>;
+declare const HARNESS_DISPLAY_NAMES: Record<string, string>;
+declare const HARNESS_BRANDS: Record<string, string>;
+declare const MASTER_HOSTS: Array<{ key: string; host: string; label: string; brand: string }>;
 declare const APP_ICON_URI: string;
 
 export function appIcon(className = ''): HTMLImageElement {
@@ -275,20 +280,18 @@ export function appIcon(className = ''): HTMLImageElement {
   return img;
 }
 
-export function brandKey(harness: string): keyof typeof BRAND_SVG | 'other' {
+export function brandKey(harness: string): string {
   const h = harness.trim().toLowerCase();
-  if (h === 'claude') return 'claude';
-  if (h === 'codex') return 'codex';
-  if (h === 'agy' || h === 'antigravity') return 'agy';
-  if (h === 'dsh' || h === 'deepseek') return 'dsh';
-  return 'other';
+  const mapped = Object.hasOwn(HARNESS_BRANDS, h) ? HARNESS_BRANDS[h] : undefined;
+  const key = mapped ?? h;
+  return key && Object.hasOwn(BRAND_SVG, key) ? key : 'other';
 }
 
 export function brandIcon(harness: string, className = ''): HTMLImageElement | SVGSVGElement {
   const key = brandKey(harness);
   if (key === 'other') return icon('spark', `brand-icon ${className}`.trim());
   const img = document.createElement('img');
-  img.src = BRAND_SVG[key];
+  img.src = BRAND_SVG[key]!;
   img.alt = '';
   img.className = `brand-icon ${key} ${className}`.trim();
   return img;
@@ -310,8 +313,10 @@ export function dot(state: string, stalled = false): HTMLElement {
   return node;
 }
 
-const HARNESS_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', antigravity: 'Antigravity', dsh: 'DeepSeek Harness' };
-export const harnessName = (h: string): string => HARNESS_NAME[h.toLowerCase()] ?? h;
+export const harnessName = (h: string): string => {
+  const key = h.trim().toLowerCase();
+  return (Object.hasOwn(HARNESS_DISPLAY_NAMES, key) ? HARNESS_DISPLAY_NAMES[key] : undefined) ?? h;
+};
 
 export function modelInfo(t: Partial<TaskView> & { harness: string }): { model: string; effort: string | null; fast: boolean; pending: boolean } {
   const display = t.display_model || t.resolved_model;

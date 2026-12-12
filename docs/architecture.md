@@ -14,16 +14,16 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| L0 | `src/shared/` | 类型、路径、协议工具、模型清单、面板快照纯函数 |
-| L1 | `src/infra/` | 原子写盘、runtime.json、鉴权、Job Object、Windows 进程与桌面操作、git 差量 |
+| L0 | `src/shared/` | 类型、路径、协议工具、内建 Harness 与宿主元数据（`src/shared/harnesses.ts`）、模型清单、面板快照纯函数 |
+| L1 | `src/infra/` | 原子写盘、runtime.json、只读开关（`src/infra/config-file.ts`）、鉴权、Job Object、Windows 进程与桌面操作、Antigravity 侧栏插件（`src/infra/agy-plugin.ts`）、git 差量 |
 | L2 | `src/store/` | 配置、任务登记表、事件日志 |
 | L3 | `src/adapters/` | 每家一个文件，只跟官方 CLI 对话，经回调上报；不碰 store 和 core |
 | L4 | `src/core/` | 状态机与任务编排；不碰 HTTP 和 WebSocket，只认字符串连接号 |
-| L5 | `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口。不直接导入 adapters；mcp 和 cli 只经 HTTP 调 Daemon |
+| L5 | `src/setup/` `src/daemon/` `src/mcp/` `src/cli/` `src/sidecar/` | 入口与安装核心（`src/setup/setup-service.ts`）。不直接导入 adapters；mcp 只经 HTTP 与只读配置调 Daemon，cli 任务操作走 HTTP |
 
 `core/` 内部：`task-manager`（唯一对外门面）→ `task-orchestrator` / `task-panel` → `task-process` → `task-handoff` → `task-native` / `task-turns` → `task-context` → `task-input`。
 
-前端在 `mcp-app/`：`scripts/build-mcp-app.mjs` 把编译结果按固定顺序拼成两个自包含 HTML（聊天卡片 `card.html`、面板 `panel.html`；品牌图标取自 `assets/brand-icons/`，应用 V2 图标取自 `assets/icon-64.png` 与 `assets/icon.ico`，一并内联/拷贝）。拼接后共用一个脚本作用域，所以顶层名字不能重复，可变状态只放在 `panel/state.ts` 的对象 `S` 里。节点只用 `createElement` + `textContent`，禁用 `innerHTML` / `eval` / 外链。
+前端在 `mcp-app/`：`scripts/build-mcp-app.mjs` 把编译结果按固定顺序拼成两个自包含 HTML（聊天卡片 `card.html`、面板 `panel.html`；品牌与宿主元数据由 `dist/shared/harnesses.js` 注入，品牌图标取自 `assets/brand-icons/`，应用 V2 图标取自 `assets/icon-64.png` 与 `assets/icon.ico`，一并内联/拷贝）。拼接后共用一个脚本作用域，所以顶层名字不能重复，可变状态只放在 `panel/state.ts` 的对象 `S` 里。节点只用 `createElement` + `textContent`，禁用 `innerHTML` / `eval` / 外链。
 
 ## 硬规则
 
@@ -32,6 +32,8 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 3. 只启动真实 `.exe`，不启动 `.cmd` / `.bat` / `.ps1`（Scoop 转发壳先解析真身）。
 4. 不读写、不转发任何凭证；不手改各家官方的会话文件。
 5. 任务 ID 内部和 URL 里是纯数字字符串，`#1` 只用于显示，入参两种都收。
+6. 配置单写者：Daemon 在线时经 `PATCH /api/config` 修改配置，离线时由 CLI 经 `ConfigStore` 写入。
+7. 按 Harness 分派的表一律用 `Record<HarnessId, ...>` 编译期穷举；`src/` 内的动态 `import()` 只许写字符串字面量路径（有测试守卫）。
 
 ## 并发（`core/task-context.ts`）
 
@@ -63,11 +65,11 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 
 默认 `%LOCALAPPDATA%\let-me-see-see\`，`LMSS_DATA_DIR` 可覆写。
 
-- `config.json`：用户配置。
+- `config.json`：用户配置（含 `enabledHarnesses`；首次桌面启动若无此字段则自动探测本机已装 Harness 并落盘）。
 - `registry.json`：任务卡片。
 - `events.jsonl` + `events-meta.json`：全局递增 `seq` 的事件日志。先落盘再唤醒等待者；裁剪时先写 meta 再重写 jsonl；读取不删除，游标过旧返回 `cursor_expired`。
 - `runtime.json`：运行中 Daemon 的 pid、端口、主令牌。
-- `models-cache.json`：四家可用模型本地缓存（Daemon 后台异步刷新 `agy models`、同步 Codex `models_cache.json` 与 DSH ACP `configOptions`；供 `GET /api/models`、面板换模型与 MCP 动态拼接 `spawn` 描述毫秒级读取，零冷启动阻塞）。
+- `models-cache.json`：各已启用 Harness 的可用模型本地缓存（Daemon 后台异步刷新 `agy models`、同步 Codex `models_cache.json`；供 `GET /api/models`、面板换模型与 MCP 动态拼接 `spawn` 描述毫秒级读取，零冷启动阻塞）。
 
 写盘统一走 `infra/atomic-fs.ts`（串行队列 + 临时文件改名）。队列回调里不能再调同一队列的公开写函数，否则自锁。
 
@@ -86,25 +88,30 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 - 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
 - 子代理另带 `LMSS_CHILD=1`（过渡期同时兼容检测旧 `AGENTHUB_CHILD=1`）：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
 - 对外视图不含 `owner_token`。
-- 面板页只允许 `dsh-app://app` 嵌入。
+- 面板原页发送 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`，禁止任何来源直接 iframe 嵌入；Antigravity 侧栏经本机 `agy-sidecar` 鉴权转发。
 
 挡不住：同一 Windows 用户的恶意进程（能读主令牌），以及经 WMI / 计划任务启动、逃出进程组的进程。
 
 ## 适配器
 
-| | `claude` | `codex` | `agy` | `dsh` |
-| --- | --- | --- | --- | --- |
-| 协议 | `stream-json` | `app-server --stdio`（无 `jsonrpc` 字段） | `acp --stdio` | 桌面端自带 CLI 的 `--profile acp` |
-| 读历史 | 官方 Agent SDK | `thread/read` | `session/load` | 解析会话日志 |
-| 不让子代理调 `lmss` | `--strict-mcp-config` + 空配置 | 配置里有 `lmss`（或旧 `agenthub`）才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 | `mcpServers: []` |
-| 原生终端接手 | 有 | 有 | 有 | 无，只能面板接手 |
+| | `claude` | `codex` | `agy` |
+| --- | --- | --- | --- |
+| 协议 | `stream-json` | `app-server --stdio`（无 `jsonrpc` 字段） | `acp --stdio` |
+| 读历史 | 官方 Agent SDK | `thread/read` | `session/load` |
+| 不让子代理调 `lmss` | `--strict-mcp-config` + 空配置 | 配置里有 `lmss`（或旧 `agenthub`）才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 |
+| 原生终端接手 | 有 | 有 | 有 |
 
 踩过的坑：
 
 - Claude 的流里偶尔混入坏行，解析要容忍。打断后退出码 1 是正常的。
 - Codex 关闭前要发 `thread/unsubscribe`；默认显式传 `serviceTier: "default"`。
 - agy 过载时可能返回看似正常的 `end_turn`，要识别成额度用尽；模型在会话建好后用 `session/set_config_option` 设。
-- DSH 的 Windows 沙箱会在工作目录上留下持久标记（低完整性标签会让目录里的 exe 跑不起来），所以进程退出后要清掉；起进程前先记入 `dsh-sandbox-pending.json`，没清成的下次启动补清。
+
+## 安装与开关（`src/setup/`）
+
+- `src/setup/setup-service.ts` 提供 `inspectSetup` → `planSetup` → `applySetup` 三步纯数据接口（均带 `schema: 1`），CLI（`lmss setup` / `enable` / `disable`，支持 `--json`）与后续图形化安装向导共用同一套核心。
+- `lmss setup` 只修改 lmss 自身的 `config.json` 与配套插件（`agy-panel`）；各家主控的 MCP 配置只做只读检测并输出官方接入指引。
+- 子代理开关（`enabledHarnesses`）与侧栏配套插件（`agy-panel`）分开管理；已停用 Harness 的历史任务保留在面板中供只读查看与本地删除，不可续聊或起原生进程。
 
 ## 面板与交给主控
 

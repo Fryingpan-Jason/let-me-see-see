@@ -14,6 +14,7 @@ import { deriveConversationOwnerToken } from '../infra/security.js';
 import type { HarnessAdapter } from '../adapters/adapter.js';
 import { sliceHumanTurns } from './panel-timeline.js';
 import {
+  assertHarnessEnabled,
   MAX_NAME_CHARS,
   MAX_OWNER_TOKEN_CHARS,
   newOwnerToken,
@@ -74,6 +75,7 @@ export class TaskOrchestrator {
   async spawn(input: SpawnInput): Promise<SpawnResult> {
     const ctx = this.ctx;
     const harness = parseHarness(input.harness);
+    assertHarnessEnabled(harness, ctx.config.get().enabledHarnesses);
     const cwd = parseCwd(input.cwd);
     const prompt = parseNonEmpty(input.prompt, 'prompt');
     const rawConversationId = input.conversationId?.trim();
@@ -149,7 +151,9 @@ export class TaskOrchestrator {
     const id = parseTaskId(rawTaskId);
     const text = parseNonEmpty(message, 'message');
     if (this.native.needsUnarchive(id)) {
-      assertOwner(ctx.loadTask(id), ownerToken); // 归属不对就别去动原生会话
+      const before = ctx.loadTask(id);
+      assertOwner(before, ownerToken); // 归属不对就别去动原生会话
+      assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
       await this.native.ensureNativeUnarchived(id);
     }
     for (;;) {
@@ -168,6 +172,7 @@ export class TaskOrchestrator {
     const ctx = this.ctx;
     const task = ctx.loadTask(id);
     assertOwner(task, ownerToken);
+    assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
     assertNotPanelTurn(task);
     let chat: HandbackPackage | undefined;
     if (task.unsyncedHumanFromSeq != null) {
@@ -302,6 +307,7 @@ export class TaskOrchestrator {
         { role: 'assistant', blocks: [{ type: 'text', text: running && i === turns.length - 1 ? '（这一轮还在进行中）' : t.childFinal }] },
       ]);
     } else {
+      assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
       if (!task.sessionId) throw new TaskError('invalid_state', `任务 #${id} 尚未建立会话，没有历史可读`);
       const profileDir = ctx.profileDir(task);
       all = await ctx.getAdapter(task.harness).readHistory({
@@ -350,10 +356,13 @@ export class TaskOrchestrator {
   async retryQuota(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
+    const before = ctx.loadTask(id);
+    assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     await ctx.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
     return ctx.withTaskLock(id, async () => {
       const task = ctx.loadTask(id);
+      assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
       const rt = ctx.runtime(id);
       ctx.apply(task, 'retry_quota');
       delete task.lastError;

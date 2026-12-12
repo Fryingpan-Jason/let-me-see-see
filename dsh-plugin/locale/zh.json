@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "让我看看",
-    "description": "在右侧栏加一个「让我看看」标签页（iframe 打开本机面板），并注册本机 lmss MCP 服务器，让 DSH 可以直接派活。",
-    "detail": "docs/DETAIL.md"
-  }
-}

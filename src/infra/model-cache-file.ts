@@ -1,7 +1,7 @@
 // Layer 1：本地模型清单缓存（models-cache.json）的原子读写与格式校验。
 // 允许导入：node:path、../shared/types.js、../shared/paths.js、./atomic-fs.js。
 //
-// - Daemon 后台刷新（codex / agy）与会话发现（dsh configOptions）都落盘到这里；
+// - Daemon 后台刷新（codex / agy）与会话发现的模型清单都落盘到这里；
 // - MCP 启动或 Daemon 暂未运行时可直接毫秒级读这份文件，绝不在冷启动路径里起子进程或联网。
 
 import path from 'node:path';

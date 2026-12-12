@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { makeDataDir, REPO_ROOT } from '../helpers.js';
-import { agyPluginsDir, installAgyPlugin, uninstallAgyPlugin } from '../../src/cli/install-agy.js';
+import {
+  agyGeminiDir,
+  agyPluginsDir,
+  agySidecarInstalled,
+  installAgyPlugin,
+  isAgyHostDetected,
+  uninstallAgyPlugin,
+} from '../../src/infra/agy-plugin.js';
 
 const ICON_PNG = path.join(REPO_ROOT, 'assets', 'icon-256.png');
 
@@ -16,7 +23,7 @@ async function setup(t: Parameters<typeof makeDataDir>[0]) {
   return { root, pluginsDir, sidecarJs, nodeExe, iconPng: ICON_PNG };
 }
 
-test('installAgyPlugin 写入三个文件且结构正确（使用 V2 PNG 图标）', async (t) => {
+test('installAgyPlugin 写入三个文件且结构正确（使用 V2 PNG 图标，不含 DeepSeek Harness）', async (t) => {
   const s = await setup(t);
   const r = await installAgyPlugin({ pluginsDir: s.pluginsDir, nodeExe: s.nodeExe, sidecarJs: s.sidecarJs, iconPng: s.iconPng, version: '1.2.3' });
   assert.equal(r.dir, path.join(s.pluginsDir, 'lmss'));
@@ -26,6 +33,8 @@ test('installAgyPlugin 写入三个文件且结构正确（使用 V2 PNG 图标�
   assert.equal(plugin.displayName, '让我看看');
   assert.equal(plugin.version, '1.2.3');
   assert.equal(plugin.logo, 'assets/icon.png');
+  assert.equal(plugin.description, '调度 Claude Code / Codex / Antigravity 子代理，在侧栏实时看、插话、交还主控。');
+  assert.doesNotMatch(plugin.description, /DeepSeek/i);
   const sc = JSON.parse(await fs.readFile(path.join(r.dir, 'sidecars', 'lmss_panel', 'sidecar.json'), 'utf8'));
   assert.equal(sc.command, s.nodeExe);
   assert.deepEqual(sc.args, [s.sidecarJs]);
@@ -81,7 +90,30 @@ test('uninstallAgyPlugin 拒绝删除别人的 plugin.json 或缺失 plugin.json
   await fs.access(path.join(dir, 'plugin.json'));
 });
 
-test('agyPluginsDir 优先用 LMSS_AGY_PLUGINS_DIR', () => {
+test('agyGeminiDir / agyPluginsDir / isAgyHostDetected / agySidecarInstalled 探测准确', async (t) => {
+  const s = await setup(t);
+  const fakeHome = path.join(s.root, 'home');
+  await fs.mkdir(fakeHome, { recursive: true });
+
+  assert.equal(agyGeminiDir({}, fakeHome), path.join(fakeHome, '.gemini'));
   assert.equal(agyPluginsDir({ LMSS_AGY_PLUGINS_DIR: 'X:\\plugins' }), 'X:\\plugins');
   assert.match(agyPluginsDir({}), /\.gemini[\\/]config[\\/]plugins$/);
+
+  assert.equal(isAgyHostDetected({}, fakeHome), false, '没有 ~/.gemini 且未设覆写时未检测到');
+  assert.equal(isAgyHostDetected({ LMSS_AGY_PLUGINS_DIR: s.pluginsDir }, fakeHome), true, '设置 LMSS_AGY_PLUGINS_DIR 视为检测到');
+
+  await fs.mkdir(path.join(fakeHome, '.gemini'), { recursive: true });
+  assert.equal(isAgyHostDetected({}, fakeHome), true, '存在 ~/.gemini 时检测到');
+  assert.equal(agySidecarInstalled({}, fakeHome), false, '未安装 sidecar.json 时返回 false');
+
+  await installAgyPlugin({
+    pluginsDir: agyPluginsDir({}, fakeHome),
+    nodeExe: s.nodeExe,
+    sidecarJs: s.sidecarJs,
+    iconPng: s.iconPng,
+    version: '1.0.0',
+  });
+  assert.equal(agySidecarInstalled({}, fakeHome), true, '安装后返回 true');
+  assert.equal(await uninstallAgyPlugin(agyPluginsDir({}, fakeHome)), true);
+  assert.equal(agySidecarInstalled({}, fakeHome), false, '卸载后返回 false');
 });

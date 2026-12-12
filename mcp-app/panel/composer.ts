@@ -1,15 +1,13 @@
 // 底部唯一输入框：可对话状态判定、同步给主控（含手动打开时的二次确认）、发送与草稿。
 
 import { el, icon, taskName, type TaskView } from '../common.js';
-import { act, app, call, fillDshDraft, hostCanMessage, run } from './api.js';
+import { act, app, call, hostCanMessage, run } from './api.js';
 import { DIRECT, LOCK_TEXT, S, drafts, siblingsRunning, type Detail } from './state.js';
 import { actionsEl, boxEl, conflictEl, copyText, dialogEl, inputEl, paint, pillButton, sendEl, toast } from './dom.js';
 
 async function syncToMaster(id: string): Promise<void> {
   const r = await call<{ sync_message: string }>('app_sync_to_master', { task_id: id });
   if (DIRECT) {
-    // 嵌在 DSH 侧栏：经插件填进 DSH 当前对话的输入框，用户看过再按回车
-    if (await fillDshDraft(r.sync_message)) return toast('已填进 DeepSeek Harness 当前对话的输入框，确认后按回车发送');
     // 独立网页没有宿主的发消息能力：同步已落账，把消息放进剪贴板交给用户粘贴
     return toast((await copyText(r.sync_message)) ? '已同步并复制，回到主控对话粘贴即可' : '已同步。请回到主控对话告诉它继续');
   }
@@ -68,6 +66,9 @@ function composerMode(task: TaskView): ComposerMode {
   const replying = task.state === 'working' && task.takeover_channel === 'panel';
   if (replying) return { canChat: false, placeholder: '正在思考回复…', action: { label: '停止', ico: 'stop', tool: 'app_abort' } };
   if (task.state === 'working' || task.state === 'starting') return { canChat: false, placeholder: LOCK_TEXT, action: { label: '中止', ico: 'stop', tool: 'app_panel_takeover' } };
+  if (task.available === false) {
+    return { canChat: false, placeholder: task.unavailable_reason || '该子代理当前未启用，暂不可继续对话。' };
+  }
   if (task.state === 'idle' || task.state === 'takeover_done') return { canChat: true, placeholder: `继续和「${taskName(task)}」聊…  Enter 发送 · Shift+Enter 换行` };
   if (task.state === 'paused_round_limit' || task.state === 'quota_exhausted') {
     return { canChat: false, placeholder: '任务已暂停。可在上方继续，或接过来直接聊。', action: { label: '接过来聊', ico: 'arrow', tool: 'app_panel_takeover' } };

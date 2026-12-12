@@ -1,5 +1,5 @@
 // Layer 1：在 Windows 上找到三家真正的 .exe（绝不误启 .cmd/.bat/.ps1，也不经 Scoop 转发壳），
-// 以及（S5/S6）安全弹出原生终端与打开浏览器；撕掉 DSH 沙箱留在工作目录上的标记。
+// 以及（S5/S6）安全弹出原生终端与打开浏览器。
 // 允许导入：node:child_process、node:fs、node:path、../shared/types.js。
 //
 // S4：resolveRealExe 及其辅助；S5：resolveInstallLayout、spawnDetachedDaemonViaGuard、openUrlInBrowser；
@@ -51,41 +51,25 @@ export function resolveRealExe(harness: HarnessType, env: ExeLookupEnv = process
     }
     case 'codex':
       return resolveCodexNativeExe(env);
-    case 'dsh':
-      return resolveDshExe(env);
   }
 }
 
-const DSH_EXE_NAME = 'DeepSeek Harness.exe';
-
-/**
- * DeepSeek Harness 桌面端本体（自带 dsh CLI，以 ELECTRON_RUN_AS_NODE=1 跑成 Node）。
- * 先读桌面端安装时登记的 dsh:// 协议命令，再看默认的按用户安装目录；要求旁边有 resources\app.asar。
- */
-export function resolveDshExe(env: ExeLookupEnv = process.env, regQuery: RegQuery = defaultRegQuery): string {
-  const candidates: string[] = [];
+/** 探测本机是否安装了指定 Harness 的原生 .exe（不启进程、不检查登录态）。 */
+export function detectHarnessExe(
+  harness: HarnessType,
+  env: ExeLookupEnv = process.env,
+): { found: true; exe: string } | { found: false; error: string } {
   try {
-    const out = regQuery(['query', 'HKCU\\Software\\Classes\\dsh\\shell\\open\\command', '/ve']);
-    const command = /REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(out)?.[1]?.trim();
-    const m = command ? (/^\s*"([^"]+\.exe)"/i.exec(command) ?? /^\s*(\S+\.exe)/i.exec(command)) : null;
-    if (m) candidates.push(m[1]!);
-  } catch {
-    /* 没登记协议：继续看默认目录 */
+    return { found: true, exe: resolveRealExe(harness, env) };
+  } catch (e) {
+    return { found: false, error: (e as Error).message };
   }
-  if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', DSH_EXE_NAME));
-  const hit = candidates.find((exe) => path.basename(exe).toLowerCase() === DSH_EXE_NAME.toLowerCase() && isFile(exe) && isFile(path.join(path.dirname(exe), 'resources', 'app.asar')));
-  if (!hit) throw new ExeNotFoundError('找不到 DeepSeek Harness 桌面端（dsh:// 协议没登记，%LOCALAPPDATA%\\Programs\\DeepSeek Harness 也没有）');
-  return hit;
-}
-
-/** 桌面端自带 CLI 的入口脚本（在 app.asar 里，只有以 Electron 跑成 Node 时可读）；与官方 dsh.cmd 指向的是同一个。 */
-export function dshCliEntry(exe: string): string {
-  return path.join(path.dirname(exe), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
 }
 
 /**
  * Codex 的 PATH 入口是 npm 生成的 codex.cmd / codex.ps1（转调 node codex.js），绝不能直接启动。
- * 从入口所在目录的 node_modules 找原生 codex.exe：先找嵌套安装位置，再找扁平（hoisted）位置。
+ * 从入口所在目录的 node_modules 找原生 codex.exe：先找嵌套安装位置，再找扁平（hoisted）位置；
+ * 若 PATH 上直接提供了原生 codex.exe（含 Scoop 转发壳）也一并兼容。
  */
 function resolveCodexNativeExe(env: ExeLookupEnv): string {
   for (const dir of pathDirs(env)) {
@@ -98,7 +82,9 @@ function resolveCodexNativeExe(env: ExeLookupEnv): string {
     const hit = candidates.find(isFile);
     if (hit) return hit;
   }
-  throw new ExeNotFoundError('找不到 Codex 原生 codex.exe（PATH 中的 codex 入口旁没有 @openai/codex-win32-x64）');
+  const direct = findOnPath(['codex.exe'], env);
+  if (direct) return unwrapScoopShim(direct);
+  throw new ExeNotFoundError('找不到 Codex 原生 codex.exe（PATH 中既没有 codex.exe，codex 入口旁也没有 @openai/codex-win32-x64）');
 }
 
 /**
@@ -127,7 +113,7 @@ export interface InstallLayout {
   jobGuardExe: string;
   trayExe: string;
   appRoot: string;
-  /** Antigravity 侧栏 sidecar 入口（lmss install-agy 写进 sidecar.json）。 */
+  /** Antigravity 侧栏 sidecar 入口（lmss setup / enable agy-panel 写进 sidecar.json）。 */
   agySidecarJs: string;
 }
 
@@ -411,156 +397,4 @@ export function openDirectoryInExplorer(dirPath: string, spawnFn: typeof spawn =
   const child = spawnFn(explorer, [`"${dir}"`], { detached: true, stdio: 'ignore', shell: false, windowsHide: false, windowsVerbatimArguments: true });
   child.on('error', () => undefined);
   child.unref();
-}
-
-// ───────────────────────────── DSH 沙箱残留标记 ─────────────────────────────
-
-/** 清理脚本最长运行时间（改权限要逐个传到子项，目录大时慢）；超时视为没清掉，不阻塞任何流程。 */
-const DSH_MARK_CLEANUP_TIMEOUT_MS = 5 * 60_000;
-
-/**
- * 生成清理 DSH Windows 沙箱留在目录上的显式标记的 PowerShell 脚本（纯函数，单测直接看）。
- * 只在目录上见到 `S-1-4-*` 的显式允许项（DSH 沙箱身份）时动手：先把完整性标签整个删掉（不是改成 Medium），
- * 再删这些允许项和 Everyone 只拦“删除子项”的拒绝项；其余权限一概不碰。输出最后一行是 cleared 或 none。路径只以单引号字面量嵌入。
- */
-export function buildDshSandboxCleanupScript(dir: string): string {
-  const lit = `'${dir.replace(/'/g, "''")}'`;
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    `$p = ${lit}`,
-    '$acl = Get-Acl -LiteralPath $p',
-    '$rules = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))',
-    "$sandbox = @($rules | Where-Object { $_.IdentityReference.Value -like 'S-1-4-*' -and $_.AccessControlType -eq 'Allow' })",
-    "if ($sandbox.Count -eq 0) { 'none'; exit 0 }",
-    // 先删完整性标签、后删权限项：中途失败或超时，下次还能凭 S-1-4-* 允许项认出来重试。
-    // 标签整个删掉（换成空的标签表，子项自动重新继承），而不是改成 Medium：
-    // 显式 Medium 会把从这里启动的 exe 钉在 Medium，UAC 关闭时它们给高完整性的资源管理器放托盘图标会被系统拦下
-    'Add-Type -TypeDefinition @"',
-    'using System;',
-    'using System.Runtime.InteropServices;',
-    'public static class LmssDropLabel {',
-    '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfoW(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);',
-    '  [DllImport("advapi32.dll", SetLastError = true)] static extern bool InitializeAcl(IntPtr acl, int len, int rev);',
-    '  public static uint Run(string path) {',
-    '    IntPtr acl = Marshal.AllocHGlobal(64);',
-    '    try {',
-    '      if (!InitializeAcl(acl, 64, 2)) return (uint)Marshal.GetLastWin32Error();',
-    '      return SetNamedSecurityInfoW(path, 1, 0x10, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, acl);',
-    '    } finally { Marshal.FreeHGlobal(acl); }',
-    '  }',
-    '}',
-    '"@',
-    '$rc = [LmssDropLabel]::Run($p)',
-    'if ($rc -ne 0) { throw "SetNamedSecurityInfo $rc" }',
-    'foreach ($r in $sandbox) { [void]$acl.RemoveAccessRuleSpecific($r) }',
-    // 64 = DeleteSubdirectoriesAndFiles；DSH 加的是 Everyone (CI)(DENY)(DC)，只认这一种，用户自己的拒绝项不动
-    "foreach ($r in @($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and $_.AccessControlType -eq 'Deny' -and [int]$_.FileSystemRights -eq 64 })) { [void]$acl.RemoveAccessRuleSpecific($r) }",
-    'Set-Acl -LiteralPath $p -AclObject $acl',
-    "'cleared'",
-  ].join('\n');
-}
-
-/**
- * 撕掉 DSH 沙箱留在 dir 上的标记（低完整性标签会让目录里的 exe 以低完整性启动，曾致 DSH 桌面端与 job-guard.exe 无法运行）。
- * 返回 cleared（撕掉了）或 none（没有 DSH 标记）；失败抛错，由调用方决定是否忽略。
- */
-export function clearDshSandboxMarks(dir: string, spawnFn: typeof spawn = spawn): Promise<'cleared' | 'none'> {
-  const target = path.win32.resolve(dir);
-  const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const encoded = Buffer.from(buildDshSandboxCleanupScript(target), 'utf16le').toString('base64');
-  // Daemon 若从 PowerShell 7 里启动，继承来的 PSModulePath 会让 5.1 加载不了 Get-Acl；去掉后它用自己的默认值。
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PSMODULEPATH'));
-  return new Promise((resolve, reject) => {
-    const child = spawnFn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error('清理 DSH 沙箱标记超时'));
-    }, DSH_MARK_CLEANUP_TIMEOUT_MS);
-    child.stdout?.setEncoding('utf8').on('data', (d: string) => (out += d));
-    child.stderr?.setEncoding('utf8').on('data', (d: string) => (err += d));
-    child.once('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      const last = out.trim().split(/\r?\n/).pop()?.trim();
-      if (code === 0 && (last === 'cleared' || last === 'none')) resolve(last);
-      else reject(new Error(`清理 DSH 沙箱标记失败（退出码 ${code}）：${(err || out).trim().slice(0, 500)}`));
-    });
-  });
-}
-
-// ── 待清单：可能带着 DSH 沙箱标记的目录。起 dsh 进程前登记，撕干净后注销；Daemon 启动时补清没来得及撕的（停机时子代理还在跑等）。
-
-export const DSH_SANDBOX_PENDING_FILE = 'dsh-sandbox-pending.json';
-
-/** 待清单的键：规范化后的小写绝对路径（Windows 路径不分大小写，D:\tmp 与 d:/tmp/ 算同一个）。 */
-export const dshSandboxKey = (dir: string): string => path.win32.resolve(dir).toLowerCase();
-
-function readPending(dataDir: string): string[] {
-  try {
-    const v = JSON.parse(fs.readFileSync(path.join(dataDir, DSH_SANDBOX_PENDING_FILE), 'utf8')) as unknown;
-    return Array.isArray(v) ? v.filter((d): d is string => typeof d === 'string' && d !== '') : [];
-  } catch {
-    return [];
-  }
-}
-
-function writePending(dataDir: string, dirs: string[]): void {
-  const file = path.join(dataDir, DSH_SANDBOX_PENDING_FILE);
-  if (dirs.length === 0) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.mkdirSync(dataDir, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(dirs, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
-}
-
-/** 登记一个可能被 DSH 沙箱贴标记的目录（已登记就不重写）。同步写，赶在 dsh 进程起来之前落盘。 */
-export function markDshSandboxDir(dir: string, dataDir: string): void {
-  const dirs = readPending(dataDir);
-  const key = dshSandboxKey(dir);
-  if (dirs.some((d) => dshSandboxKey(d) === key)) return;
-  writePending(dataDir, [...dirs, path.win32.resolve(dir)]);
-}
-
-/** 目录已撕干净：从待清单注销。 */
-export function unmarkDshSandboxDir(dir: string, dataDir: string): void {
-  const dirs = readPending(dataDir);
-  const key = dshSandboxKey(dir);
-  const left = dirs.filter((d) => dshSandboxKey(d) !== key);
-  if (left.length !== dirs.length) writePending(dataDir, left);
-}
-
-export interface DshSandboxSweepResult {
-  dir: string;
-  outcome: 'cleared' | 'none' | 'missing' | 'failed';
-  error?: string;
-}
-
-/**
- * Daemon 启动时补清：逐个撕掉待清单里目录上的 DSH 沙箱标记，撕干净（或目录已不在）的注销，失败的留到下次启动。
- * 逐个串行跑，不并发起一堆 PowerShell。
- */
-export async function sweepDshSandboxMarks(dataDir: string, clear: (dir: string) => Promise<'cleared' | 'none'> = clearDshSandboxMarks): Promise<DshSandboxSweepResult[]> {
-  const results: DshSandboxSweepResult[] = [];
-  for (const dir of readPending(dataDir)) {
-    if (!fs.existsSync(dir)) {
-      unmarkDshSandboxDir(dir, dataDir);
-      results.push({ dir, outcome: 'missing' });
-      continue;
-    }
-    try {
-      results.push({ dir, outcome: await clear(dir) });
-      unmarkDshSandboxDir(dir, dataDir);
-    } catch (e) {
-      results.push({ dir, outcome: 'failed', error: (e as Error).message });
-    }
-  }
-  return results;
 }

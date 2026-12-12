@@ -218,14 +218,16 @@ test('浏览器免登录：直接打开状态页与读列表；跨站 Origin / �
   assert.equal((await c.req('POST', '/api/auth/login-code')).status, 404);
 });
 
-test('配置：免登录读写，但 PATCH 必须带同源 Origin；越界值 400', async (t) => {
+test('配置：免登录浏览器通道 PATCH 须带同源 Origin，程序通道带主令牌也可写；越界值 400', async (t) => {
   const c = await setup(t);
   const origin = `http://127.0.0.1:${c.port}`;
   const anon = { token: null } as const;
   assert.equal((await c.req('GET', '/api/config', anon)).body.autoRoundLimit, 6);
   assert.equal((await c.req('PATCH', '/api/config', { ...anon, body: { autoRoundLimit: 3 } })).status, 403, '缺 Origin');
   assert.equal((await c.req('PATCH', '/api/config', { ...anon, origin: 'http://evil.com', body: { autoRoundLimit: 3 } })).status, 403);
-  assert.equal((await c.req('PATCH', '/api/config', { body: { autoRoundLimit: 3 } })).status, 403, '主令牌也代替不了 Origin');
+  const byBearer = await c.req('PATCH', '/api/config', { body: { autoRoundLimit: 4 } });
+  assert.equal(byBearer.status, 200, '程序通道（主令牌）可写，供 lmss setup/enable 单写者使用');
+  assert.equal(byBearer.body.autoRoundLimit, 4);
   const ok = await c.req('PATCH', '/api/config', { ...anon, origin, body: { autoRoundLimit: 3 } });
   assert.equal(ok.body.autoRoundLimit, 3);
   assert.equal((await c.req('PATCH', '/api/config', { ...anon, origin, body: { autoRoundLimit: 0 } })).status, 400);

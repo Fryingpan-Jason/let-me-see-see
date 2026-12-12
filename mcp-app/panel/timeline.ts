@@ -153,7 +153,7 @@ function turnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLE
   if (t.thinking?.trim() || t.steps.length) reply.append(processNode(taskId, t, running));
   const text = (t.completed_at ? t.final_text || t.streaming_text : t.streaming_text || t.final_text).trim();
   if (text) reply.append(richText(text));
-  // 运行中一直挂着波浪点：DeepSeek Harness 这类整段返回的子代理也能看出“还在回”，不像卡住了
+  // 运行中一直挂着波浪点：整段返回的子代理也能看出“还在回”，不像卡住了
   if (running) reply.append(replyingNode(text || t.steps.length || t.thinking ? '正在回复' : '思考中'));
   if (t.files.length) reply.append(filesNode(t.files));
   if (t.error) reply.append(el('div', 'reply-error', t.error));

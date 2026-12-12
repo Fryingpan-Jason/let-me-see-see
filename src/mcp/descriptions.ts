@@ -1,11 +1,12 @@
 // Layer 5：MCP 对外文案——服务说明、7 个标准工具与面板工具的描述、固定提示语。
-// 允许导入：../shared/types.js（仅类型）、../shared/model-catalog.js。
+// 允许导入：../shared/types.js（仅类型）、../shared/harnesses.js、../shared/model-catalog.js。
 //
 // - 工具描述会直接影响主控的行为，改动时同步 tests/mcp 的断言。
 // - 主控每开一个新对话都要读这些文字，宁短勿长：用得少的参数说明不写进来。
-// - spawn 描述里的模型目录由 Daemon / 本地缓存动态拼装，避免硬编码版本号过时。
+// - spawn 描述里的模型目录由 Daemon / 本地缓存与启用开关动态拼装，避免硬编码版本号或暴露未启用子代理。
 
 import type { ModelCatalogSnapshot } from '../shared/types.js';
+import { HARNESS_IDS, HARNESSES, type HarnessId } from '../shared/harnesses.js';
 import { formatModelCatalogLines } from '../shared/model-catalog.js';
 
 /**
@@ -22,18 +23,34 @@ const SPAWN_INTRO =
   'Pass `conversation_id` if your host gives you one. Name it by the task (`fix-login-bug`). ' +
   'For new independent work, or a session idle over 55 minutes, `spawn` afresh instead of `reply`.';
 
-const MODEL_TIER_POLICY = [
-  'Model & effort policy (live local catalog below — copy exact IDs; do NOT web-search models or inspect CLI configs).',
-  'If the user specifies a model/effort, follow it; otherwise ALWAYS pass `model` and `effort` matched to task difficulty (do NOT omit them, or the CLI falls back to heavy defaults; keep `fast` false unless asked):',
-  '- Simple (smoke tests, lookups, code search, tiny edits, simple scripts): claude `haiku` (`low`, or `medium` for scoped edits) | codex cheapest/Luna (`low`) | agy `hydrogen-low` (or `-medium`) | dsh `deepseek-flash` (`off` for pure tests/no reasoning, `low` for light tasks).',
-  '- Standard (daily coding, bug fixes, tests, reviews): claude `sonnet` (`medium`, or `high` for multi-file debugging) | codex balanced/Sol (`medium`, or `high` if tricky) | agy `hydrogen-high` (fast value default; `neon-high` if heavier) | dsh `deepseek-flash` (`high`).',
-  '- Complex (architecture, hard debugging, cross-module refactors): claude `opus` (`high`) | codex flagship/latest Astra (`high`) | agy `neon-high` or flagship `carbon-high` | dsh `deepseek-flash` (`max`).',
-  '- Escalation: reserve `xhigh`/`max`/`ultra` on claude/codex/agy for extreme deadlocks or explicit user request (high quota/latency cost; agy carbon caps at `high`). On dsh, `max` is normal for complex tasks because flash is a fast MoE; avoid `high`/`max` on trivial tasks to prevent overthinking.',
-].join('\n');
+function buildModelTierPolicy(enabledHarnesses: readonly HarnessId[]): string {
+  const active = enabledHarnesses.filter((h) => h in HARNESSES);
+  const lines = [
+    'Model & effort policy (live local catalog below — copy exact IDs; do NOT web-search models or inspect CLI configs).',
+    'If the user specifies a model/effort, follow it; otherwise ALWAYS pass `model` and `effort` matched to task difficulty (do NOT omit them, or the CLI falls back to heavy defaults; keep `fast` false unless asked):',
+  ];
+  if (active.length > 0) {
+    const joinTier = (tier: 'simple' | 'standard' | 'complex'): string => active.map((h) => HARNESSES[h].tierHints[tier]).join(' | ');
+    lines.push(
+      `- Simple (smoke tests, lookups, code search, tiny edits, simple scripts): ${joinTier('simple')}.`,
+      `- Standard (daily coding, bug fixes, tests, reviews): ${joinTier('standard')}.`,
+      `- Complex (architecture, hard debugging, cross-module refactors): ${joinTier('complex')}.`,
+    );
+  }
+  lines.push(
+    active.includes('agy')
+      ? '- Escalation: reserve `xhigh`/`max`/`ultra` for extreme deadlocks or explicit user request (high quota/latency cost; agy carbon caps at `high`).'
+      : '- Escalation: reserve `xhigh`/`max`/`ultra` for extreme deadlocks or explicit user request (high quota/latency cost).',
+  );
+  return lines.join('\n');
+}
 
-/** 动态生成 `spawn` 工具描述：通用四家分档策略 + 本机实时精简模型清单。 */
-export function spawnDescription(catalog?: Partial<ModelCatalogSnapshot>): string {
-  return `${SPAWN_INTRO}\n\n${MODEL_TIER_POLICY}\n\n${formatModelCatalogLines(catalog)}`;
+/** 动态生成 `spawn` 工具描述：按已启用子代理拼装分档策略 + 本机实时精简模型清单。 */
+export function spawnDescription(
+  catalog?: Partial<ModelCatalogSnapshot>,
+  enabledHarnesses: readonly HarnessId[] = HARNESS_IDS,
+): string {
+  return `${SPAWN_INTRO}\n\n${buildModelTierPolicy(enabledHarnesses)}\n\n${formatModelCatalogLines(catalog, enabledHarnesses)}`;
 }
 
 /**

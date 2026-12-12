@@ -42,7 +42,14 @@ export interface RequestCtx {
 export function toHttpError(err: unknown): { status: number; message: string } {
   if (err instanceof HttpError) return { status: err.status, message: err.message };
   if (err instanceof TaskError) {
-    const status = { not_found: 404, owner_mismatch: 403, invalid_state: 409, invalid_input: 400, readback_failed: 502 }[err.code];
+    const status = {
+      not_found: 404,
+      owner_mismatch: 403,
+      invalid_state: 409,
+      invalid_input: 400,
+      readback_failed: 502,
+      harness_unavailable: 409,
+    }[err.code];
     return { status, message: err.message };
   }
   if (err instanceof ValidationError || err instanceof ConfigError || err instanceof RegistryError || err instanceof RangeError) {

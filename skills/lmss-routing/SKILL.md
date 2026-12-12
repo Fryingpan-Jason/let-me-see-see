@@ -1,6 +1,6 @@
 ---
 name: lmss-routing
-description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（spawn / wait / reply / status / cancel / transcript / claim）把任务委派给另一家官方 Harness（Claude Code、Codex、Antigravity、DeepSeek Harness）当子代理时使用。讲清何时委派、并行改代码时的 worktree 纪律、用户接手时怎么等、以及 Daemon 没开时怎么办。
+description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（spawn / wait / reply / status / cancel / transcript / claim）把任务委派给另一家官方 Harness（Claude Code、Codex、Antigravity）当子代理时使用。讲清何时委派、并行改代码时的 worktree 纪律、用户接手时怎么等、以及 Daemon 没开时怎么办。
 ---
 
 # 让我看看（lmss）路由要点
@@ -42,17 +42,17 @@ description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（sp
 
 ## 5. 按任务难度主动选模型与思考强度（禁止联网查模型或翻 CLI 配置）
 
-- 实时可用的具体模型 ID 已经由 `lmss` 动态注入 `spawn` 工具描述的 **Available models now** 中，**直接复制其中的 ID，不要凭记忆写旧版本号，也不要上网查**。
+- 实时可用的具体模型 ID 已经由 `lmss` 按本机当前已启用的子代理动态注入 `spawn` 工具描述的 **Available models now** 中（未启用的子代理不会出现在列表里），**直接复制其中的 ID，不要凭记忆写旧版本号，也不要上网查**。
 - 如果用户明确指定了模型或思考强度，按用户要求来；**否则每次 `spawn` 都必须按任务难度主动传 `model` 与 `effort`**（不要省略，否则各家 CLI 会落回桌面端高配默认）。
 - `fast` 默认 `false`，避开 Codex priority 档加价；只有用户明确要“快 / fast”时才传 `true`。
 
-| 任务难度 | `claude`（浮动别名） | `codex`（取 `spawn` 最新主力） | `agy`（后缀即档位，省 `effort`） | `dsh`（`deepseek-flash`，无 `medium`） |
-| --- | --- | --- | --- | --- |
-| **Simple（轻量）**<br>冒烟测试、查文件、小改、小脚本 | `haiku` + `low`（小段编码可 `medium`） | 最省/Luna + `low` | `hydrogen-low`（小改可 `-medium`） | `off`（纯测试/零推理）或 `low`（轻量任务） |
-| **Standard（常规）**<br>日常编码、修 Bug、单测、审查 | `sonnet` + `medium`（多文件调试可 `high`） | 均衡/Sol + `medium`（偏难可 `high`） | `hydrogen-high`（性价比主力；偏重用 `neon-high`） | `high` |
-| **Complex（困难）**<br>架构设计、硬核排障、跨模块重构 | `opus` + `high` | 旗舰/最新 Astra + `high` | `neon-high` 或旗舰 `carbon-high` | `max` |
+| 任务难度 | `claude`（浮动别名） | `codex`（取 `spawn` 最新主力） | `agy`（后缀即档位，省 `effort`） |
+| --- | --- | --- | --- |
+| **Simple（轻量）**<br>冒烟测试、查文件、小改、小脚本 | `haiku` + `low`（小段编码可 `medium`） | 最省/Luna + `low` | `hydrogen-low`（小改可 `-medium`） |
+| **Standard（常规）**<br>日常编码、修 Bug、单测、审查 | `sonnet` + `medium`（多文件调试可 `high`） | 均衡/Sol + `medium`（偏难可 `high`） | `hydrogen-high`（性价比主力；偏重用 `neon-high`） |
+| **Complex（困难）**<br>架构设计、硬核排障、跨模块重构 | `opus` + `high` | 旗舰/最新 Astra + `high` | `neon-high` 或旗舰 `carbon-high` |
 
-- **升档纪律**：`claude` / `codex` / `agy` 的 `xhigh` / `max` / `ultra` 只留给极难卡点或用户明确要求（额度与耗时成本陡增；`agy` 的 `carbon` 最高到 `high`）。`dsh` 因 `deepseek-flash` 是轻量高速 MoE，复杂任务开 `max` 是常规操作，但简单测试务必降到 `off` / `low` 防止过度思考。
+- **升档纪律**：`claude` / `codex` / `agy` 的 `xhigh` / `max` / `ultra` 只留给极难卡点或用户明确要求（额度与耗时成本陡增；`agy` 的 `carbon` 最高到 `high`）。
 
 ## 6. 等待的小纪律
 

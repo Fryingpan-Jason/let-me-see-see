@@ -2,7 +2,7 @@
 // 允许导入：node:http（仅类型）、node:fs、node:path、node:crypto、../shared/paths.js、./http-types.js、./http-util.js、./panel-windows.js、./panel-actions.js（仅类型）。
 //
 // - 面板页：读构建好的单文件 panel.html，把首屏快照作为非执行的 JSON 数据块写进页面（首屏零请求），CSP 只按哈希放行页面自带的那段模块脚本；
-//   只允许 DSH 桌面窗口（dsh-app://app）嵌入，其它网站仍不能把它放进 iframe。
+//   发完整安全头（含 X-Frame-Options: DENY 与 frame-ancestors 'none'），禁止任何来源以 iframe 直接嵌入。
 // - /open-panel：聊天卡片「打开面板」由宿主用默认浏览器打开这个地址，Daemon 再开面板小窗。
 //   只接受顶层导航（拒绝 <img> 等子资源），且有节流：外部页面最多只能让本机多弹一个面板窗。
 // - 免登录的浏览器通道：Host 已在路由入口校验，这里再按各自要求检同源 Origin。
@@ -16,9 +16,6 @@ import type { HttpServerDeps } from './http-types.js';
 import { HttpError, SECURITY_HEADERS, page, sendHtml, sendJson } from './http-util.js';
 import type { PanelWindows } from './panel-windows.js';
 import type { PanelActions } from './panel-actions.js';
-
-/** 能把面板页嵌进 iframe 的来源：只有 DSH 桌面窗口（页面来源固定为 dsh-app://app，DS 实测）。 */
-export const PANEL_FRAME_ANCESTORS = 'dsh-app://app';
 
 export interface PanelPages {
   /** GET /open-panel：已校验 Host，由这里完成来源校验与响应。 */
@@ -59,13 +56,10 @@ export function createPanelPages(
     const boot = await panelSnapshot({ host: q.get('host') ?? undefined, selected_task_id: q.get('task') ?? undefined }).catch(() => null);
     const json = JSON.stringify(boot).replace(/</g, '\\u003c');
     const body = `${html.slice(0, at)}<script type="application/json" id="lmss-boot">${json}</script>\n${html.slice(at)}`;
-    // 只允许 DSH 桌面窗口把面板嵌进右侧栏：X-Frame-Options 只有 DENY / SAMEORIGIN 两档，
-    // 放行单个来源只能靠 CSP frame-ancestors，所以这一页不发 X-Frame-Options
-    const { 'X-Frame-Options': _denyAll, ...headers } = SECURITY_HEADERS;
     res.writeHead(200, {
-      ...headers,
+      ...SECURITY_HEADERS,
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors ${PANEL_FRAME_ANCESTORS}`,
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     });
     res.end(body);
   }

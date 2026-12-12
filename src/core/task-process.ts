@@ -43,7 +43,7 @@ export class TaskProcess {
     rt.generation += 1;
     rt.pendingTouched.clear();
     const cfg = this.ctx.config.get();
-    const profileDir = cfg.profiles[task.harness][task.profile]?.configDir;
+    const profileDir = this.ctx.profileDir(task);
     try {
       rt.handle = await adapter.startSession(
         {

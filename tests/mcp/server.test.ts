@@ -195,3 +195,57 @@ test('MCP spawn 描述动态注入：Daemon 运行时读 GET /api/models（新�
   assert.match(liveSpawn.description ?? '', /gpt-6\.3-astra \[low\.\.ultra\] — Frontier flagship/);
   assert.doesNotMatch(liveSpawn.description ?? '', /gpt-6\.2-astra/);
 });
+
+test('MCP spawn 描述按 enabledHarnesses 动态裁剪：只开两家时描述仅含这两家（离线读 config.json 与在线走 /api/models 一致）', async (t) => {
+  // 1. 离线回落 config.json
+  const offlineDir = await makeDataDir(t);
+  const offlineCfg = new ConfigStore(path.join(offlineDir, 'config.json'));
+  await offlineCfg.load();
+  await offlineCfg.patch({ enabledHarnesses: ['claude', 'codex'] });
+  const offlineClient = await connect(t, offlineDir);
+  const offlineSpawn = (await offlineClient.listTools()).tools.find((x) => x.name === 'spawn')!;
+  assert.match(offlineSpawn.description ?? '', /- claude/);
+  assert.match(offlineSpawn.description ?? '', /- codex:/);
+  assert.doesNotMatch(offlineSpawn.description ?? '', /- agy/);
+  assert.doesNotMatch(offlineSpawn.description ?? '', /gemini-4-hydrogen-/);
+  assert.equal(offlineSpawn.description, spawnDescription(undefined, ['claude', 'codex']));
+
+  // 2. Daemon 在线经 GET /api/models 透传 enabled_harnesses
+  const liveDir = await makeDataDir(t);
+  const config = new ConfigStore(path.join(liveDir, 'config.json'));
+  await config.load();
+  await config.patch({ enabledHarnesses: ['claude', 'codex'] });
+  const registry = new RegistryStore(path.join(liveDir, 'registry.json'));
+  await registry.load();
+  const events = new EventStore({ eventsPath: path.join(liveDir, 'e.jsonl'), metaPath: path.join(liveDir, 'm.json'), retention: () => ({ maxTotal: 100, days: 7 }) });
+  await events.load();
+  const tm = new TaskManager({ registry, events, config, getAdapter: () => new FakeAdapter() });
+  const port = await getFreePort();
+  const guard = new LocalAuthGuard(port);
+  const server = createHttpServer({
+    port,
+    startedAt: 'x',
+    guard,
+    tm,
+    registry,
+    events,
+    config,
+    appRoot: liveDir,
+    onStopRequested: async () => ({ gracefulClosed: 0, forceKilled: 0, remainingPids: [] }),
+    onStopResponded: () => undefined,
+    log: () => undefined,
+  });
+  await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));
+  t.after(async () => {
+    tm.clearAllTimers();
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  await writeRuntimeInfo({ pid: process.pid, port, masterToken: guard.getMasterToken(), startedAt: 'x' }, liveDir);
+
+  const liveClient = await connect(t, liveDir);
+  const liveSpawn = (await liveClient.listTools()).tools.find((x) => x.name === 'spawn')!;
+  assert.equal(liveSpawn.description, spawnDescription(await tm.modelCatalog(), ['claude', 'codex']));
+  assert.doesNotMatch(liveSpawn.description ?? '', /- agy/);
+  assert.doesNotMatch(liveSpawn.description ?? '', /hydrogen-low/);
+});

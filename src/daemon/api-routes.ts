@@ -32,7 +32,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       method: 'GET',
       pattern: /^\/api\/models$/,
       auth: 'bearer',
-      handler: async ({ res }) => sendJson(res, 200, { models: await tm.modelCatalog() }),
+      handler: async ({ res }) => sendJson(res, 200, { models: await tm.modelCatalog(), enabled_harnesses: config.get().enabledHarnesses }),
     },
     {
       method: 'POST',
@@ -101,12 +101,13 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const q = url.searchParams;
         const latest = events.getLatestSeq();
         const taskId = q.get('task_id');
+        const enabled = config.get().enabledHarnesses;
         if (taskId) {
           const task = registry.getTask(normalizeTaskId(taskId));
           const asOwner = q.get('owner_token');
           // 同时带了 owner_token 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
           if (!task || (asOwner && task.ownerToken !== asOwner)) throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
-          sendJson(res, 200, { tasks: [taskView(task)], next_before: null, latest_seq: latest, status_url: statusUrl(deps.port) });
+          sendJson(res, 200, { tasks: [taskView(task, enabled)], next_before: null, latest_seq: latest, status_url: statusUrl(deps.port) });
           return;
         }
         const owner = q.get('owner_token');
@@ -119,7 +120,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           ...(before ? { before } : {}),
         });
         sendJson(res, 200, {
-          tasks: page.tasks.map(taskView),
+          tasks: page.tasks.map((t) => taskView(t, enabled)),
           next_before: page.nextBefore,
           latest_seq: latest,
           status_url: statusUrl(deps.port),
@@ -366,13 +367,13 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
     {
       method: 'GET',
       pattern: /^\/api\/config$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ res }) => sendJson(res, 200, config.get()),
     },
     {
       method: 'PATCH',
       pattern: /^\/api\/config$/,
-      auth: 'browser',
+      auth: 'either',
       handler: async ({ req, res }) => sendJson(res, 200, await patchConfig(await readJsonBody(req))),
     },
   ];

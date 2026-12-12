@@ -436,7 +436,7 @@ test('可能冲突：同目录两个任务改到同一文件 → 回合事件带
   assert.deepEqual(h.registry.getTask(a.taskId)!.possibleConflicts, ['d:\\work\\proj\\src\\x.ts'], '另一方的卡片也被刷新');
 });
 
-test('没有终端界面的 harness（适配器不实现 buildAttachSpec，如 dsh）：[接手] 直接拒绝，任务原样不动', async (t) => {
+test('没有终端界面的 harness（适配器不实现 buildAttachSpec）：[接手] 直接拒绝，任务原样不动', async (t) => {
   const h = await setup(t);
   const id = await idleTask(h);
   (h.adapter as { buildAttachSpec?: unknown }).buildAttachSpec = undefined;

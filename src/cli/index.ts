@@ -1,21 +1,38 @@
 // Layer 5：给人在终端敲的 lmss 命令。
-// 允许导入：node:child_process、ws、../shared/types.js、../shared/paths.js、../shared/protocol-utils.js、
-//           ../infra/runtime-file.js、../infra/win-process.js（绝不导入 registry-store 或 adapters）。
+// 允许导入：node:child_process、node:readline/promises、ws、../shared/types.js、../shared/harnesses.js、
+//           ../shared/paths.js、../shared/protocol-utils.js、../infra/runtime-file.js、../infra/win-process.js、
+//           ../setup/setup-service.js（绝不导入 registry-store 或 adapters）。
 //
 // 第一件事先查 LMSS_CHILD=1（兼容旧 AGENTHUB_CHILD=1）：是子代理就拦下除 --version / --help 外的全部子命令。
-// S5：start / stop / ui；S6：attach / watch。
+// S5：start / stop / ui；S6：attach / watch；安装与开关：setup / enable / disable。
 
 import { spawn } from 'node:child_process';
-import { readFile, rm } from 'node:fs/promises';
-import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import WebSocket from 'ws';
-import { agyPluginsDir, installAgyPlugin, uninstallAgyPlugin } from './install-agy.js';
-import { dshDesktopProfileDir, dshPnpmEntry, installDshPlugin, nodePnpmRunner, renderDshPlugin, uninstallDshPlugin } from './install-dsh.js';
-import { DEFAULT_CONFIG, type RuntimeInfo } from '../shared/types.js';
+import type { RuntimeInfo } from '../shared/types.js';
+import {
+  COMPANION_IDS,
+  HARNESS_IDS,
+  isCompanionId,
+  isHarnessId,
+  type CompanionId,
+  type HarnessId,
+} from '../shared/harnesses.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { buildCleanChildEnv, isChildProcess } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
-import { openConsoleStdio, openPanelWindow, resolveDshExe, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
+import { openConsoleStdio, openPanelWindow, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
+import {
+  applySetup,
+  inspectSetup,
+  planSetup,
+  type SetupAction,
+  type SetupChoices,
+  type SetupOptions,
+  type SetupPlan,
+  type SetupReport,
+  type SetupResult,
+} from '../setup/setup-service.js';
 
 export const CLI_VERSION = '0.1.0';
 const START_WAIT_MS = 15_000;
@@ -27,21 +44,31 @@ const WATCH_POLL_SEC = 45;
 const HELP = `让我看看（let-me-see-see / lmss）${CLI_VERSION} — 本机多 Harness 子代理底座
 
 用法：
+  lmss setup [--check] [--yes] [--dry-run] [--json]
+             [--harnesses claude,codex] [--companion agy-panel=on|off]
+                       检测本机环境，按需启用子代理与安装配套插件，并输出主控 MCP 接入命令
+  lmss enable <目标...> [--json]
+                       启用指定子代理或安装配套插件（幂等，不提问）
+  lmss disable <目标...> [--json]
+                       停用指定子代理或移除配套插件（幂等，不提问）
   lmss start           在后台静默启动（不弹浏览器，蹲在右下角托盘；已在运行则提示）
   lmss stop            优雅关闭全部后台子代理并停止 Daemon（接手中的原生终端不受影响）
   lmss ui              在默认浏览器打开「让我看看」面板
-  lmss install-agy     把面板装进 Antigravity 侧栏（写入 ~/.gemini/config/plugins/lmss）
-  lmss uninstall-agy   从 Antigravity 移除「让我看看」侧栏插件
-  lmss install-dsh     给 DeepSeek Harness 桌面端装「让我看看」插件（右侧栏面板 + 派活工具），装完重开 DSH
-  lmss uninstall-dsh   从 DeepSeek Harness 桌面端移除「让我看看」插件
   lmss attach <id>     接手任务：拉起官方原生 CLI（一般由面板 [在终端打开] 自动弹出，无需手敲）
   lmss watch <id> | --owner <token> [--after-seq <n>] [--timeout <秒>]
                        阻塞监听事件，收到新事件打印 JSON 后退出（0；游标过期 3；超时 124）
-  lmss --version | --help`;
+  lmss --version | --help
+
+目标分组（用于 enable / disable）：
+  子代理：   ${HARNESS_IDS.join(' / ')}
+  配套插件： ${COMPANION_IDS.join(' / ')}`;
 
 export interface CliIo {
   out: (line: string) => void;
   err: (line: string) => void;
+  /** 仅测试注入交互终端状态与提问函数；默认读 process.stdin/stdout.isTTY + node:readline/promises。 */
+  isTTY?: boolean;
+  ask?: (prompt: string) => Promise<string>;
 }
 
 const defaultIo: CliIo = {
@@ -49,8 +76,10 @@ const defaultIo: CliIo = {
   err: (l) => process.stderr.write(l + '\n'),
 };
 
+class CliUsageError extends Error {}
+
 /** 返回进程退出码。 */
-export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
+export async function runCli(argv: string[], io: CliIo = defaultIo, setupOpts?: SetupOptions): Promise<number> {
   const [cmd] = argv;
   if (cmd === '--version' || cmd === '-v') {
     io.out(CLI_VERSION);
@@ -66,20 +95,18 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   }
   try {
     switch (cmd) {
+      case 'setup':
+        return await runSetup(argv.slice(1), io, setupOpts);
+      case 'enable':
+        return await runToggle(true, argv.slice(1), io, setupOpts);
+      case 'disable':
+        return await runToggle(false, argv.slice(1), io, setupOpts);
       case 'start':
         return await start(io);
       case 'stop':
         return await stop(io);
       case 'ui':
         return await ui(io);
-      case 'install-agy':
-        return await installAgy(io);
-      case 'uninstall-agy':
-        return await uninstallAgy(io);
-      case 'install-dsh':
-        return await installDsh(io);
-      case 'uninstall-dsh':
-        return await uninstallDsh(io);
       case 'attach':
         return await attach(argv.slice(1), io);
       case 'watch':
@@ -89,8 +116,378 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return 2;
     }
   } catch (err) {
+    if (err instanceof CliUsageError) {
+      io.err(err.message);
+      return 2;
+    }
     io.err(`出错：${(err as Error).message}`);
     return 1;
+  }
+}
+
+interface ParsedSetupArgs {
+  check: boolean;
+  yes: boolean;
+  dryRun: boolean;
+  json: boolean;
+  harnesses?: HarnessId[];
+  companions?: Partial<Record<CompanionId, boolean>>;
+}
+
+function parseSetupArgs(args: string[]): ParsedSetupArgs {
+  const parsed: ParsedSetupArgs = { check: false, yes: false, dryRun: false, json: false };
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i]!;
+    const eq = raw.indexOf('=');
+    const flag = eq >= 0 ? raw.slice(0, eq) : raw;
+    const inlineVal = eq >= 0 ? raw.slice(eq + 1) : undefined;
+    const nextVal = (): string => {
+      if (inlineVal !== undefined) return inlineVal;
+      const v = args[++i];
+      if (v === undefined) throw new CliUsageError(`${flag} 缺少参数值`);
+      return v;
+    };
+
+    switch (flag) {
+      case '--check':
+        parsed.check = true;
+        break;
+      case '--yes':
+      case '-y':
+        parsed.yes = true;
+        break;
+      case '--dry-run':
+        parsed.dryRun = true;
+        break;
+      case '--json':
+        parsed.json = true;
+        break;
+      case '--harnesses': {
+        const val = nextVal().trim();
+        if (val === '' || val.toLowerCase() === 'none') {
+          parsed.harnesses = [];
+        } else {
+          const items = val
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const list: HarnessId[] = [];
+          for (const item of items) {
+            if (!isHarnessId(item)) {
+              throw new CliUsageError(`未知子代理：${item}（支持：${HARNESS_IDS.join(', ')}）`);
+            }
+            if (!list.includes(item)) list.push(item);
+          }
+          parsed.harnesses = list;
+        }
+        break;
+      }
+      case '--companion': {
+        const spec = nextVal();
+        const sep = spec.indexOf('=');
+        if (sep < 0) throw new CliUsageError(`--companion 格式应为 <插件>=on|off：${spec}`);
+        const id = spec.slice(0, sep).trim();
+        const mode = spec.slice(sep + 1).trim().toLowerCase();
+        if (!isCompanionId(id)) {
+          throw new CliUsageError(`未知配套插件：${id}（支持：${COMPANION_IDS.join(', ')}）`);
+        }
+        if (mode !== 'on' && mode !== 'off' && mode !== 'true' && mode !== 'false') {
+          throw new CliUsageError(`--companion 取值必须是 on 或 off：${spec}`);
+        }
+        parsed.companions ??= {};
+        parsed.companions[id] = mode === 'on' || mode === 'true';
+        break;
+      }
+      default:
+        throw new CliUsageError(`未知参数：${raw}`);
+    }
+  }
+  return parsed;
+}
+
+async function runSetup(args: string[], io: CliIo, setupOpts?: SetupOptions): Promise<number> {
+  const parsed = parseSetupArgs(args);
+  const report = await inspectSetup(setupOpts);
+
+  if (parsed.check) {
+    if (parsed.json) io.out(JSON.stringify(report, null, 2));
+    else printReport(report, io);
+    return 0;
+  }
+
+  const hasExplicit =
+    parsed.yes || parsed.dryRun || parsed.harnesses !== undefined || parsed.companions !== undefined;
+  const tty = io.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+  if (!hasExplicit && !tty) {
+    if (parsed.json) {
+      io.out(JSON.stringify({ schema: 1, error: 'non_interactive', suggestedCommand: 'lmss setup --yes', report }, null, 2));
+    } else {
+      printReport(report, io);
+      io.out('');
+      io.err('当前为非交互终端，未写入任何配置。可运行 lmss setup --yes 按探测结果应用，或用 lmss setup --dry-run 预览计划。');
+    }
+    return 2;
+  }
+
+  if (!hasExplicit && tty) {
+    return await runInteractiveSetup(report, io, setupOpts);
+  }
+
+  const choices: SetupChoices | undefined =
+    parsed.harnesses !== undefined || parsed.companions !== undefined
+      ? {
+          ...(parsed.harnesses !== undefined ? { harnesses: parsed.harnesses } : {}),
+          ...(parsed.companions !== undefined ? { companions: parsed.companions } : {}),
+        }
+      : undefined;
+
+  const plan = planSetup(report, choices);
+  if (parsed.dryRun) {
+    if (parsed.json) io.out(JSON.stringify(plan, null, 2));
+    else printPlan(plan, io);
+    return 0;
+  }
+
+  const result = await applySetup(plan, setupOpts);
+  if (parsed.json) io.out(JSON.stringify(result, null, 2));
+  else printApplyResult(result, io);
+  return 0;
+}
+
+async function runInteractiveSetup(report: SetupReport, io: CliIo, setupOpts?: SetupOptions): Promise<number> {
+  const selectedHarnesses = new Set<HarnessId>(report.harnesses.filter((h) => h.detected.found).map((h) => h.id));
+  const selectedCompanions = new Map<CompanionId, boolean>(report.companions.map((c) => [c.id, c.hostDetected]));
+
+  const rl = io.ask ? null : createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (prompt: string): Promise<string> => (io.ask ? io.ask(prompt) : rl!.question(prompt));
+
+  try {
+    for (;;) {
+      io.out('让我看看（lmss）环境配置向导：');
+      report.harnesses.forEach((h, idx) => {
+        const mark = selectedHarnesses.has(h.id) ? 'x' : ' ';
+        const status = h.detected.found ? '已探测到' : '未探测到';
+        io.out(`  [${idx + 1}] [${mark}] 子代理：${h.name} (${h.id}) — ${status}`);
+      });
+      report.companions.forEach((c, idx) => {
+        const num = report.harnesses.length + idx + 1;
+        const mark = selectedCompanions.get(c.id) ? 'x' : ' ';
+        const status = c.hostDetected ? (c.installed ? '已安装' : '可安装') : '未检测到 ~/.gemini（不可用）';
+        io.out(`  [${num}] [${mark}] 配套插件：${c.name} (${c.id}) — ${status}`);
+      });
+
+      const answer = (await ask('输入编号切换（如 1 或 1,4），直接回车接受当前勾选，输入 q 取消：')).trim();
+      if (answer === '') break;
+      if (answer.toLowerCase() === 'q' || answer.toLowerCase() === 'quit') {
+        io.out('已取消。');
+        return 0;
+      }
+
+      const tokens = answer.split(/[\s,]+/).filter(Boolean);
+      const total = report.harnesses.length + report.companions.length;
+      for (const tok of tokens) {
+        const n = Number(tok);
+        if (!Number.isInteger(n) || n < 1 || n > total) {
+          io.err(`无效编号：${tok}（范围 1–${total}）`);
+          continue;
+        }
+        if (n <= report.harnesses.length) {
+          const h = report.harnesses[n - 1]!;
+          if (selectedHarnesses.has(h.id)) selectedHarnesses.delete(h.id);
+          else selectedHarnesses.add(h.id);
+        } else {
+          const c = report.companions[n - report.harnesses.length - 1]!;
+          const next = !selectedCompanions.get(c.id);
+          if (next && !c.hostDetected) {
+            io.err(`本机未检测到 Antigravity（缺少 ~/.gemini），无法勾选 ${c.id}。`);
+          } else {
+            selectedCompanions.set(c.id, next);
+          }
+        }
+      }
+    }
+
+    const companionsObj = {} as Record<CompanionId, boolean>;
+    for (const [k, v] of selectedCompanions) companionsObj[k] = v;
+    const plan = planSetup(report, {
+      harnesses: HARNESS_IDS.filter((id) => selectedHarnesses.has(id)),
+      companions: companionsObj,
+    });
+
+    printPlan(plan, io);
+    if (plan.actions.length === 0) {
+      printUnconfiguredHostHints(report, io);
+      return 0;
+    }
+
+    const confirm = (await ask('确认执行以上变更？[Y/n] ')).trim().toLowerCase();
+    if (confirm === 'n' || confirm === 'no') {
+      io.out('已取消。');
+      return 0;
+    }
+
+    const result = await applySetup(plan, setupOpts);
+    printApplyResult(result, io);
+    return 0;
+  } finally {
+    rl?.close();
+  }
+}
+
+async function runToggle(enable: boolean, args: string[], io: CliIo, setupOpts?: SetupOptions): Promise<number> {
+  const cmdName = enable ? 'enable' : 'disable';
+  let json = false;
+  const targets: string[] = [];
+  for (const a of args) {
+    if (a === '--json') json = true;
+    else if (a.startsWith('-')) throw new CliUsageError(`未知参数：${a}`);
+    else targets.push(a);
+  }
+  if (targets.length === 0) {
+    throw new CliUsageError(
+      `用法：lmss ${cmdName} <目标...> [--json]\n  子代理：${HARNESS_IDS.join(' / ')}\n  配套插件：${COMPANION_IDS.join(' / ')}`,
+    );
+  }
+
+  const harnessTargets: HarnessId[] = [];
+  const companionTargets: CompanionId[] = [];
+  for (const t of targets) {
+    if (isHarnessId(t)) {
+      if (!harnessTargets.includes(t)) harnessTargets.push(t);
+    } else if (isCompanionId(t)) {
+      if (!companionTargets.includes(t)) companionTargets.push(t);
+    } else {
+      throw new CliUsageError(
+        `未知目标：${t}（支持子代理：${HARNESS_IDS.join(' / ')}；配套插件：${COMPANION_IDS.join(' / ')}）`,
+      );
+    }
+  }
+
+  const report = await inspectSetup(setupOpts);
+  const currentEnabled = new Set<HarnessId>(report.harnesses.filter((h) => h.enabled).map((h) => h.id));
+  const choices: SetupChoices = {};
+
+  if (harnessTargets.length > 0) {
+    for (const h of harnessTargets) {
+      if (enable) currentEnabled.add(h);
+      else currentEnabled.delete(h);
+    }
+    choices.harnesses = HARNESS_IDS.filter((id) => currentEnabled.has(id));
+  } else {
+    choices.harnesses = 'keep';
+  }
+
+  const companions = {} as Record<CompanionId, boolean>;
+  for (const c of report.companions) companions[c.id] = c.installed;
+  for (const c of companionTargets) companions[c] = enable;
+  choices.companions = companions;
+
+  const plan = planSetup(report, choices);
+  const result = await applySetup(plan, setupOpts);
+
+  const hints: string[] = [];
+  if (harnessTargets.includes('agy') && !companionTargets.includes('agy-panel')) {
+    const agyPanel = result.report.companions.find((c) => c.id === 'agy-panel');
+    if (enable && agyPanel?.hostDetected && !agyPanel.installed) {
+      hints.push('提示：如需在 Antigravity 侧栏查看面板，请运行 lmss enable agy-panel');
+    } else if (!enable && agyPanel?.installed) {
+      hints.push('提示：Antigravity 侧栏插件仍保留；如需一并移除请运行 lmss disable agy-panel');
+    }
+  }
+
+  if (json) {
+    io.out(JSON.stringify({ ...result, hints }, null, 2));
+  } else {
+    if (result.applied.length === 0) {
+      io.out('已是目标状态，无需变更。');
+    } else {
+      for (const item of result.applied) io.out(formatAppliedLine(item));
+    }
+    for (const w of result.warnings) io.err(`注意：${w}`);
+    for (const hint of hints) io.out(hint);
+  }
+  return 0;
+}
+
+function printReport(report: SetupReport, io: CliIo): void {
+  const d = report.lmss.daemon;
+  io.out(`让我看看（lmss）v${report.lmss.version}`);
+  io.out(`  数据目录：${report.lmss.dataDir}`);
+  io.out(`  Daemon：  ${d.running ? `运行中（pid ${d.pid}，http://127.0.0.1:${d.port}/）` : '未运行'}`);
+  io.out('');
+  io.out('子代理（Harnesses）：');
+  for (const h of report.harnesses) {
+    const state = h.enabled ? '已启用' : '未启用';
+    const probe = h.detected.found ? `已找到 ${h.detected.exe}` : `未找到（${h.detected.error}）`;
+    io.out(`  - ${h.id.padEnd(7)} ${h.name.padEnd(12)} [${state}]  ${probe}`);
+  }
+  io.out('');
+  io.out('配套插件（Companions）：');
+  for (const c of report.companions) {
+    const state = c.installed ? '已安装' : c.hostDetected ? '未安装' : '未检测到宿主';
+    io.out(`  - ${c.id}  ${c.name}  [${state}]`);
+  }
+  io.out('');
+  io.out('主控 MCP 接入状态（Hosts）：');
+  for (const host of report.hosts) {
+    const state = host.mcpConfigured ? '已配置' : host.detected ? '未配置' : '未检测到';
+    io.out(`  - ${host.id.padEnd(12)} ${host.name.padEnd(12)} [${state}]  ${host.configPath}`);
+  }
+  printUnconfiguredHostHints(report, io);
+}
+
+function printPlan(plan: SetupPlan, io: CliIo): void {
+  if (plan.actions.length === 0) {
+    io.out('当前配置已是最新，无需变更。');
+  } else {
+    io.out('计划执行以下变更：');
+    for (const a of plan.actions) io.out(`  - ${formatPlanAction(a)}`);
+  }
+  for (const w of plan.warnings) io.err(`注意：${w}`);
+}
+
+function printApplyResult(result: SetupResult, io: CliIo): void {
+  if (result.applied.length === 0) {
+    io.out('当前配置已是最新，无需变更。');
+  } else {
+    for (const item of result.applied) io.out(formatAppliedLine(item));
+  }
+  for (const w of result.warnings) io.err(`注意：${w}`);
+  printUnconfiguredHostHints(result.report, io);
+}
+
+function printUnconfiguredHostHints(report: SetupReport, io: CliIo): void {
+  const todo = report.hosts.filter((h) => h.detected && !h.mcpConfigured);
+  if (todo.length === 0) return;
+  io.out('');
+  io.out('以下主控已检测到但尚未接入 lmss MCP（按官方文档手动配置即可）：');
+  for (const host of todo) {
+    io.out('');
+    io.out(`[${host.name}] ${host.connectHint.kind === 'command' ? '运行命令：' : `写入 ${host.configPath}：`}`);
+    io.out(host.connectHint.text);
+  }
+}
+
+function formatPlanAction(a: SetupAction): string {
+  switch (a.kind) {
+    case 'set-enabled-harnesses':
+      return `设置已启用子代理：[${a.harnesses.join(', ')}]`;
+    case 'install-companion':
+      return `安装配套插件 ${a.id} → ${a.dir}`;
+    case 'remove-companion':
+      return `移除配套插件 ${a.id}（${a.dir}）`;
+  }
+}
+
+function formatAppliedLine(item: SetupResult['applied'][number]): string {
+  switch (item.kind) {
+    case 'set-enabled-harnesses':
+      return `已更新启用子代理：${item.detail}（经 ${item.via === 'daemon' ? '运行中 Daemon' : '本地配置文件'}）`;
+    case 'install-companion':
+      return `已安装配套插件：${item.detail}（若侧栏未出现，重启 Antigravity 即可）`;
+    case 'remove-companion':
+      return item.status === 'applied' ? `已移除配套插件：${item.detail}` : `配套插件本来就没装：${item.detail}`;
   }
 }
 
@@ -144,84 +541,6 @@ async function ui(io: CliIo): Promise<number> {
   }
   const how = openPanelWindow(`http://127.0.0.1:${rt.port}/`);
   io.out(`已${how === 'app' ? '在独立小窗' : '在默认浏览器'}打开「让我看看」面板：http://127.0.0.1:${rt.port}/`);
-  return 0;
-}
-
-async function installAgy(io: CliIo): Promise<number> {
-  const layout = resolveInstallLayout(process.argv[1]);
-  let version = '0.0.0';
-  try {
-    const pkg = JSON.parse(await readFile(path.join(layout.root, 'package.json'), 'utf8')) as { version?: unknown };
-    if (typeof pkg.version === 'string') version = pkg.version;
-  } catch {
-    /* 读不到就用 0.0.0 */
-  }
-  const r = await installAgyPlugin({
-    pluginsDir: agyPluginsDir(),
-    nodeExe: layout.nodeExe,
-    sidecarJs: layout.agySidecarJs,
-    iconPng: path.join(layout.root, 'assets', 'icon-256.png'),
-    version,
-  });
-  io.out(`已写入：${r.dir}`);
-  io.out('已安装。若 Antigravity 侧栏里没出现「让我看看」，重启 Antigravity 即可。面板需要服务在运行（lmss start）。');
-  return 0;
-}
-
-async function uninstallAgy(io: CliIo): Promise<number> {
-  const removed = await uninstallAgyPlugin(agyPluginsDir());
-  io.out(removed ? '已移除' : '本来就没装');
-  return 0;
-}
-
-/** 面板端口：在运行就用运行中的，否则读配置文件，再不行用默认 43900。 */
-async function panelPort(): Promise<number> {
-  const rt = await readRuntimeInfo();
-  if (rt) return rt.port;
-  try {
-    const c = JSON.parse(await readFile(resolveDataFiles(resolveDataDir()).config, 'utf8')) as { port?: unknown };
-    if (typeof c.port === 'number' && Number.isInteger(c.port) && c.port > 0 && c.port < 65536) return c.port;
-  } catch {
-    /* 没有配置文件：用默认端口 */
-  }
-  return DEFAULT_CONFIG.port;
-}
-
-/** DSH 插件安装用到的本机位置：插件模板、生成目录、DSH 自带的 pnpm。 */
-function dshInstallContext(): { layout: ReturnType<typeof resolveInstallLayout>; pluginDir: string; profileDir: string; pnpm: ReturnType<typeof nodePnpmRunner> } {
-  const layout = resolveInstallLayout(process.argv[1]);
-  const pnpmEntry = dshPnpmEntry(resolveDshExe());
-  return {
-    layout,
-    pluginDir: path.join(resolveDataDir(), 'dsh-plugin'),
-    profileDir: dshDesktopProfileDir(),
-    pnpm: nodePnpmRunner(layout.nodeExe, pnpmEntry),
-  };
-}
-
-async function installDsh(io: CliIo): Promise<number> {
-  const ctx = dshInstallContext();
-  const port = await panelPort();
-  const iconPng = await readFile(path.join(ctx.layout.root, 'assets', 'icon-64.png'));
-  const iconDataUri = `data:image/png;base64,${iconPng.toString('base64')}`;
-  await renderDshPlugin(path.join(ctx.layout.root, 'dsh-plugin'), ctx.pluginDir, {
-    nodeExe: ctx.layout.nodeExe,
-    mcpServerJs: ctx.layout.mcpEntryJs,
-    panelUrl: `http://127.0.0.1:${port}/?host=dsh`,
-    iconDataUri,
-  });
-  io.out(`已生成插件：${ctx.pluginDir}`);
-  await installDshPlugin({ profileDir: ctx.profileDir, pluginDir: ctx.pluginDir, pnpm: ctx.pnpm });
-  io.out(`已装进 DeepSeek Harness 桌面端：${ctx.profileDir}`);
-  io.out('完全退出并重开 DeepSeek Harness 后生效：右侧栏「开始」页会出现「让我看看」卡片，DS 也能用 lmss 派活。面板需要服务在运行（lmss start）。');
-  return 0;
-}
-
-async function uninstallDsh(io: CliIo): Promise<number> {
-  const ctx = dshInstallContext();
-  const removed = await uninstallDshPlugin({ profileDir: ctx.profileDir, pnpm: ctx.pnpm });
-  await rm(ctx.pluginDir, { recursive: true, force: true });
-  io.out(removed ? '已从 DeepSeek Harness 桌面端移除，重开 DSH 后生效' : '本来就没装');
   return 0;
 }
 

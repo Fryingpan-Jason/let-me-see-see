@@ -7,8 +7,8 @@
 
 import { copyFile, readFile, writeFile } from 'node:fs/promises';
 
-// 品牌键 → assets/brand-icons/svg/ 里的文件名
-const BRAND_FILES = { claude: 'claude-color', codex: 'openai', agy: 'antigravity-color', dsh: 'deepseek-color' };
+// 品牌键与宿主元数据由编译后的 src/shared/harnesses.ts 提供
+const { BRAND_FILES, HARNESSES, HOST_IDS, HOSTS } = await import('../dist/shared/harnesses.js');
 const CARD_CSS_MARKER = '/* ───────────── 内联聊天卡 ───────────── */';
 const PANEL_CSS_MARKER = '/* ───────────── 双列面板 ───────────── */';
 // 面板脚本拼接顺序（tsc 编到 dist/mcp-app/js/ 下的相对路径，common 永远在最前）：
@@ -50,13 +50,36 @@ const compactCss = (css) =>
 
 const brands = {};
 for (const [key, file] of Object.entries(BRAND_FILES)) {
-  brands[key] = `data:image/svg+xml;base64,${Buffer.from(await read(`assets/brand-icons/svg/${file}.svg`)).toString('base64')}`;
+  const svg = await read(`assets/brand-icons/svg/${file}.svg`);
+  if (!svg.trim()) throw new Error(`品牌图标为空：assets/brand-icons/svg/${file}.svg`);
+  brands[key] = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
 }
+const harnessDisplayNames = {
+  ...Object.fromEntries(Object.values(HARNESSES).map((h) => [h.id, h.displayName])),
+  antigravity: HOSTS.antigravity.displayName,
+};
+const harnessBrands = {
+  ...Object.fromEntries(Object.values(HARNESSES).map((h) => [h.id, h.brand])),
+  antigravity: HOSTS.antigravity.brand,
+};
+const masterHosts = HOST_IDS.map((id) => ({
+  key: id,
+  host: HOSTS[id].displayName,
+  label: HOSTS[id].shortLabel,
+  brand: HOSTS[id].brand,
+}));
 const appIconPng = await readFile(new URL('assets/icon-64.png', root));
 const appIconUri = `data:image/png;base64,${appIconPng.toString('base64')}`;
 await copyFile(new URL('assets/icon.ico', root), new URL('dist/mcp-app/favicon.ico', root));
 await copyFile(new URL('assets/icon-64.png', root), new URL('dist/mcp-app/icon-64.png', root));
-const common = `const BRAND_SVG = ${JSON.stringify(brands)};\nconst APP_ICON_URI = ${JSON.stringify(appIconUri)};\n${stripModuleSyntax(await read('dist/mcp-app/js/common.js'))}`;
+const common = [
+  `const BRAND_SVG = ${JSON.stringify(brands)};`,
+  `const HARNESS_DISPLAY_NAMES = ${JSON.stringify(harnessDisplayNames)};`,
+  `const HARNESS_BRANDS = ${JSON.stringify(harnessBrands)};`,
+  `const MASTER_HOSTS = ${JSON.stringify(masterHosts)};`,
+  `const APP_ICON_URI = ${JSON.stringify(appIconUri)};`,
+  stripModuleSyntax(await read('dist/mcp-app/js/common.js')),
+].join('\n');
 const fullCss = await read('mcp-app/styles.css');
 const cardMarkerIdx = fullCss.indexOf(CARD_CSS_MARKER);
 const panelMarkerIdx = fullCss.indexOf(PANEL_CSS_MARKER);

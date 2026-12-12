@@ -1,5 +1,5 @@
 // Layer 5：插在主控上的 MCP 插座（stdio，服务名固定 lmss）——组合根，把标准工具、面板界面与宿主识别接成一个 MCP Server。
-// 允许导入：node:fs、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/protocol-utils.js、
+// 允许导入：node:fs、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/harnesses.js（仅类型）、../shared/protocol-utils.js、
 //           ./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js、./tools.js、./apps.js、./tool-util.js（仅类型）、
 //           ../shared/panel-snapshot.js（仅再导出 formatHostName）。
 // （绝不导入 registry-store 或 adapters；与 Daemon 只经 HTTP 对话，见 daemon-client.ts。）
@@ -19,8 +19,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { ModelCatalogSnapshot } from '../shared/types.js';
+import type { HarnessId } from '../shared/harnesses.js';
 import { isChildProcess } from '../shared/protocol-utils.js';
-import { loadModelCatalog } from './daemon-client.js';
+import { loadSpawnCatalogState } from './daemon-client.js';
 import { CHILD_REFUSED_MESSAGE, serverInstructions, spawnDescription } from './descriptions.js';
 import { AGY_UI_EXTENSION, agySidecarInstalled, detectMasterHost, detectUiSupport, type PanelMode } from './host-detect.js';
 import { createScopes } from './scopes.js';
@@ -60,7 +61,10 @@ function serverInfo() {
   };
 }
 
-export function buildLmssServer(initialCatalog?: Partial<ModelCatalogSnapshot>): McpServer {
+export function buildLmssServer(
+  initialCatalog?: Partial<ModelCatalogSnapshot>,
+  initialEnabled?: readonly HarnessId[],
+): McpServer {
   const server = new McpServer(serverInfo(), { instructions: serverInstructions(agySidecarInstalled()) });
   const scopes = createScopes();
   let ui = false;
@@ -75,10 +79,9 @@ export function buildLmssServer(initialCatalog?: Partial<ModelCatalogSnapshot>):
   const refreshSpawnDescription = (): void => {
     if (refreshingCatalog) return;
     refreshingCatalog = true;
-    void loadModelCatalog(250)
-      .then((catalog) => {
-        if (!catalog) return;
-        const next = spawnDescription(catalog);
+    void loadSpawnCatalogState(250)
+      .then(({ catalog, enabled }) => {
+        const next = spawnDescription(catalog, enabled);
         if (next !== spawn.description) spawn.update({ description: next });
       })
       .catch(() => undefined)
@@ -92,7 +95,7 @@ export function buildLmssServer(initialCatalog?: Partial<ModelCatalogSnapshot>):
     masterHost,
     uiEnabled: () => ui,
     panelMode: () => panelMode,
-    spawnDescription: spawnDescription(initialCatalog),
+    spawnDescription: spawnDescription(initialCatalog, initialEnabled),
     onCatalogMaybeChanged: refreshSpawnDescription,
   });
 
@@ -146,8 +149,12 @@ function isEntryPoint(): boolean {
 
 if (isEntryPoint()) {
   const transport = new StdioServerTransport();
-  const server = isChildProcess(process.env)
-    ? buildChildModeServer()
-    : buildLmssServer(await loadModelCatalog(250).catch(() => undefined));
+  let server: McpServer | Server;
+  if (isChildProcess(process.env)) {
+    server = buildChildModeServer();
+  } else {
+    const state = await loadSpawnCatalogState(250).catch(() => ({ catalog: undefined, enabled: undefined }));
+    server = buildLmssServer(state.catalog, state.enabled);
+  }
   await server.connect(transport);
 }

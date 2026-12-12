@@ -1,13 +1,16 @@
 // Layer 4：任务操作的错误类型与入参校验（纯函数，无状态）。
-// 允许导入：../shared/types.js、../shared/paths.js。
+// 允许导入：../shared/types.js、../shared/harnesses.js、../shared/paths.js。
 
+import { isHarnessId } from '../shared/harnesses.js';
 import { HARNESS_TYPES, type HarnessType } from '../shared/types.js';
 import { normalizeTaskId, normalizeWinPath, type ValidationError } from '../shared/paths.js';
+
+export { isHarnessId };
 
 export const MAX_NAME_CHARS = 64;
 export const MAX_OWNER_TOKEN_CHARS = 128;
 
-export type TaskErrorCode = 'not_found' | 'owner_mismatch' | 'invalid_state' | 'invalid_input' | 'readback_failed';
+export type TaskErrorCode = 'not_found' | 'owner_mismatch' | 'invalid_state' | 'invalid_input' | 'readback_failed' | 'harness_unavailable';
 
 export class TaskError extends Error {
   constructor(
@@ -28,10 +31,24 @@ export function parseTaskId(raw: string): string {
 }
 
 export function parseHarness(raw: string): HarnessType {
-  if (!(HARNESS_TYPES as readonly string[]).includes(raw)) {
+  if (!isHarnessId(raw)) {
     throw new TaskError('invalid_input', `harness 只能是 ${HARNESS_TYPES.join(' / ')}：${JSON.stringify(raw)}`);
   }
-  return raw as HarnessType;
+  return raw;
+}
+
+export function isHarnessEnabled(raw: string, enabled: readonly HarnessType[]): raw is HarnessType {
+  return isHarnessId(raw) && enabled.includes(raw);
+}
+
+export function assertHarnessEnabled(raw: string, enabled: readonly HarnessType[]): HarnessType {
+  if (!isHarnessId(raw)) {
+    throw new TaskError('harness_unavailable', `不支持的子代理类型：${JSON.stringify(raw)}`);
+  }
+  if (!enabled.includes(raw)) {
+    throw new TaskError('harness_unavailable', `子代理 ${raw} 当前未启用，请运行 lmss enable ${raw}`);
+  }
+  return raw;
 }
 
 export function parseCwd(raw: string): string {

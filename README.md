@@ -2,13 +2,13 @@
 
 “你们聊啥呢，给我也看看”——让任意一家的编码代理当主控，调度任意一家当子代理；在侧边面板实时围观，随时插嘴接手、聊完交还。
 
-*A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity, DeepSeek Harness) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
+*A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
 
 当前版本 0.1.0，早期版本，只支持 Windows。
 
 ## 能做什么
 
-- 主控通过 MCP（`lmss`）派活给子代理：Claude Code、Codex、Antigravity（`agy`）、DeepSeek Harness（`dsh`）。
+- 主控通过 MCP（`lmss`）派活给子代理：Claude Code、Codex、Antigravity（`agy`），按本机安装情况按需启用。
 - 本地面板实时显示每个子代理的过程和改动文件，可嵌进部分桌面端的侧栏。
 - 随时停下子代理自己和它聊，聊完把结果同步给主控。
 - 任务不会“结束”：凭编号随时让原会话继续干。
@@ -27,7 +27,7 @@
 - Node.js 22.15 或更高
 - PowerShell 7
 - Visual Studio 或 Build Tools，带 C++（MSVC x64）组件，用来编译两个小的辅助程序
-- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI、DeepSeek Harness 桌面端
+- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI
 
 ## 安装
 
@@ -44,6 +44,12 @@ pwsh -NoProfile -File scripts\build-job-guard.ps1
 ```powershell
 npm run build
 ```
+
+```powershell
+.\bin\lmss.cmd setup
+```
+
+`setup` 会自动探测本机已安装的 Harness 按需启用、按需安装 Antigravity 侧栏插件，并列出各主控的 MCP 接入命令（不改动用户各家主控配置文件）。
 
 ```powershell
 .\bin\lmss.cmd start
@@ -76,16 +82,10 @@ env_vars = ["LMSS_CHILD"]
 "lmss": { "command": "node", "args": ["C:/path/to/let-me-see-see/dist/mcp/server.js"] }
 ```
 
-想在侧栏看面板，再执行：
+想在侧栏看面板，可在 `lmss setup` 中安装，或单独执行：
 
 ```powershell
-.\bin\lmss.cmd install-agy
-```
-
-**DeepSeek Harness**（同时装好侧栏面板和派活工具，装完重开）：
-
-```powershell
-.\bin\lmss.cmd install-dsh
+.\bin\lmss.cmd enable agy-panel
 ```
 
 接好后，直接对主控说“用 lmss 派一个 codex 子代理去审查这个模块”即可。
@@ -94,9 +94,10 @@ env_vars = ["LMSS_CHILD"]
 
 | 命令 | 作用 |
 | --- | --- |
+| `lmss setup` | 探测本机 Harness、按需启用并配置侧栏插件，给出 MCP 接入指引 |
+| `lmss enable <目标>` / `disable <目标>` | 启用或停用子代理（`claude` / `codex` / `agy`）或侧栏插件（`agy-panel`） |
 | `lmss start` / `stop` | 启动 / 停止后台服务 |
 | `lmss ui` | 打开面板 |
-| `lmss uninstall-agy` / `uninstall-dsh` | 移除对应的插件 |
 | `lmss --help` | 全部命令 |
 
 数据存在 `%LOCALAPPDATA%\let-me-see-see\`，可用环境变量 `LMSS_DATA_DIR` 改位置。

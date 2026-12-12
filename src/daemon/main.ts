@@ -1,15 +1,16 @@
 // Layer 5：Daemon 启动开关——装好所有组件、恢复断电前状态、写 runtime.json、听关闭信号体面收尾。
-// 允许导入：../shared/paths.js、../infra/runtime-file.js、../infra/security.js、../infra/win-process.js、../store/*、
+// 允许导入：../shared/harnesses.js、../shared/paths.js、../infra/runtime-file.js、../infra/security.js、../infra/win-process.js、../store/*、
 //           ../core/task-manager.js、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、
 //           ../infra/job-object.js（入站连接进程组守卫）。
 //
 // 由 `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
 // 端口：config.json 的 port，可用 LMSS_PORT 覆写（只读 process.env，绝不修改）。
 
+import { HARNESS_IDS, type HarnessId } from '../shared/harnesses.js';
 import { resolveDataDir, resolveDataFiles } from '../shared/paths.js';
 import { clearRuntimeInfo, readRuntimeInfo, writeRuntimeInfo } from '../infra/runtime-file.js';
 import { LocalAuthGuard } from '../infra/security.js';
-import { launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin, sweepDshSandboxMarks } from '../infra/win-process.js';
+import { detectHarnessExe, launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
 import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
@@ -42,6 +43,8 @@ export interface StartDaemonOptions {
   desktop?: DesktopIntegration | 'system' | null;
   /** 是否在启动后后台异步刷新模型缓存（如 `agy models`）；默认仅真实桌面 Daemon（desktop === 'system'）开启，测试不触发慢子进程。 */
   refreshModels?: boolean;
+  /** 首次启动且配置未显式指定 enabledHarnesses 时是否自动探测本机已装的子代理；默认仅真实桌面 Daemon（desktop === 'system'）开启。 */
+  detectHarnesses?: boolean | (() => HarnessId[]);
 }
 
 export async function startDaemon(opts: StartDaemonOptions = {}): Promise<DaemonHandle> {
@@ -60,6 +63,15 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   const config = new ConfigStore(files.config);
   await config.load();
+  const shouldDetect = opts.detectHarnesses ?? opts.desktop === 'system';
+  if (!config.hasExplicitEnabledHarnesses() && Boolean(shouldDetect)) {
+    const detected =
+      typeof opts.detectHarnesses === 'function'
+        ? opts.detectHarnesses()
+        : HARNESS_IDS.filter((id) => detectHarnessExe(id).found);
+    await config.patch({ enabledHarnesses: detected });
+    log(`首次启动自动探测已安装子代理：[${detected.join(', ')}]`);
+  }
   const registry = new RegistryStore(files.registry);
   await registry.load();
   const events = new EventStore({
@@ -77,18 +89,6 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   const tm = new TaskManager({ registry, events, config, log, modelsCachePath: files.modelsCache });
   await tm.recoverAfterRestart();
-  // 补清上次没来得及撕的 DSH 沙箱标记（停机时 dsh 子代理还在跑、崩溃等）；后台跑，不拖慢启动
-  if (process.platform === 'win32') {
-    void sweepDshSandboxMarks(dataDir).then(
-      (results) => {
-        for (const r of results) {
-          if (r.outcome === 'cleared') log(`已补清 DSH 沙箱标记：${r.dir}`);
-          else if (r.outcome === 'failed') log(`补清 DSH 沙箱标记失败（下次启动再试）：${r.dir}：${r.error ?? ''}`);
-        }
-      },
-      () => undefined,
-    );
-  }
 
   const port = parsePort(process.env.LMSS_PORT) ?? config.get().port;
   const guard = new LocalAuthGuard(port);

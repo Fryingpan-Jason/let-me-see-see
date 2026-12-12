@@ -171,7 +171,7 @@ function openModelPop(task: TaskView, anchor: HTMLElement): void {
 
 export function renderHeader(task: TaskView): void {
   const info = modelInfo(task);
-  const canSwitch = !ACTIVE.includes(task.state) && task.state !== 'takeover';
+  const canSwitch = task.available !== false && !ACTIVE.includes(task.state) && task.state !== 'takeover';
   const popOpen = S.modelPopFor === task.task_id;
   paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, info, canSwitch, popOpen, S.copiedFor === task.session_id]), () => {
     const h = el('h1', 'title', taskName(task));
@@ -224,7 +224,8 @@ export function renderHeader(task: TaskView): void {
 export function renderAlerts(task: TaskView): void {
   const id = task.task_id;
   const siblings = siblingsRunning(task);
-  const key = JSON.stringify([id, task.state, task.last_error, task.stalled_warning, task.possible_conflicts, siblings.length, S.acting]);
+  const unavailable = task.available === false;
+  const key = JSON.stringify([id, task.state, task.last_error, task.available, task.unavailable_reason, task.stalled_warning, task.possible_conflicts, siblings.length, S.acting]);
   paint(alertsEl, key, () => {
     const items: Node[] = [];
     const add = (kind: 'warn' | 'danger', ico: string, text: string, action?: HTMLButtonElement): void => {
@@ -234,13 +235,16 @@ export function renderAlerts(task: TaskView): void {
       items.push(bar);
     };
     if (task.state === 'paused_round_limit') {
-      add('warn', 'pause', '已跑满自动轮数，暂停等你决定。', pillButton('继续跑 6 轮', 'play', () => run('app_resume_limit', id), 'small'));
+      add('warn', 'pause', '已跑满自动轮数，暂停等你决定。', unavailable ? undefined : pillButton('继续跑 6 轮', 'play', () => run('app_resume_limit', id), 'small'));
     } else if (task.state === 'quota_exhausted') {
-      add('warn', 'alert', task.last_error || '模型额度用尽，稍后可重试。', pillButton('重试', 'retry', () => run('app_retry', id), 'small'));
+      add('warn', 'alert', task.last_error || '模型额度用尽，稍后可重试。', unavailable ? undefined : pillButton('重试', 'retry', () => run('app_retry', id), 'small'));
     } else if (task.state === 'failed') {
-      add('danger', 'alert', task.last_error || '这次运行出错了。', pillButton('重试', 'retry', () => run('app_retry', id), 'small'));
+      add('danger', 'alert', task.last_error || '这次运行出错了。', unavailable ? undefined : pillButton('重试', 'retry', () => run('app_retry', id), 'small'));
     } else if (task.last_error) {
       add('danger', 'alert', task.last_error);
+    }
+    if (unavailable && !task.last_error && task.unavailable_reason) {
+      add('warn', 'alert', task.unavailable_reason);
     }
     if (task.stalled_warning) add('warn', 'alert', '好一阵没有新动静了，可能卡住。');
     if (task.possible_conflicts.length > 0 && siblings.length === 0) {

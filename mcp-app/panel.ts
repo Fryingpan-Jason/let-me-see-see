@@ -136,6 +136,7 @@ if (DIRECT) {
   if (boot?.host_filter && !S.directHost) S.directHost = boot.host_filter;
   // Antigravity 侧栏推主题：{ type: 'theme-change', payload: { cssVariables } }（VS Code 风格变量名）
   window.addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window.parent) return;
     const d = e.data as { type?: string; payload?: { cssVariables?: Record<string, unknown>; conversationId?: unknown } } | null;
     if (d?.type === 'theme-change') applyHostTheme(d.payload?.cssVariables ?? {});
     else if (d?.type === 'workspace-change' && typeof d.payload?.conversationId === 'string') {

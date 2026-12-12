@@ -1,5 +1,7 @@
 // 面板快照的纯函数（MCP Server 的 app_snapshot 与 Daemon 的 /api/panel/call 共用一份）：宿主归属、默认选中、按对话归组。
-// 零导入；入参都是对外 snake_case 任务视图（taskView 的输出），绝不含 owner_token。
+// 允许导入：./harnesses.js；入参都是对外 snake_case 任务视图（taskView 的输出），绝不含 owner_token。
+
+import { HOSTS, type HostId } from './harnesses.js';
 
 type Json = Record<string, unknown>;
 
@@ -18,10 +20,9 @@ function clip(text: string, max: number): string {
 
 /** 宿主规范名 → 面板展示用可读名。 */
 export function formatHostName(host: string | undefined): string {
-  if (host === 'antigravity') return 'Antigravity';
-  if (host === 'claude') return 'Claude';
-  if (host === 'codex') return 'Codex';
-  if (host === 'dsh') return 'DeepSeek Harness';
+  if (host && Object.prototype.hasOwnProperty.call(HOSTS, host)) {
+    return HOSTS[host as HostId].displayName;
+  }
   return '让我看看';
 }
 

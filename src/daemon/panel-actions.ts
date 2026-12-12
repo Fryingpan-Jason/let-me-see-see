@@ -51,7 +51,7 @@ function createOps(deps: HttpServerDeps, tm: TaskManager) {
     detail: async (id: string, known?: KnownTurns) => {
       const d = await tm.getPanelTaskDetail(id, known);
       return {
-        task: taskView(d.task),
+        task: taskView(d.task, deps.config.get().enabledHarnesses),
         initial_prompt: d.initialPrompt,
         turns: d.turns.map(turnView),
         turns_from: d.turnsFrom,
@@ -147,8 +147,13 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
   let configQueue: Promise<unknown> = Promise.resolve();
   const patchConfig = (body: Record<string, unknown>): Promise<unknown> => {
     const run = configQueue.then(async () => {
-      const before = config.get().launchAtLogin;
+      const prev = config.get();
+      const before = prev.launchAtLogin;
+      const prevEnabled = new Set(prev.enabledHarnesses);
       const next = await config.patch(body);
+      if (body.enabledHarnesses !== undefined && next.enabledHarnesses.some((h) => !prevEnabled.has(h))) {
+        void tm.refreshModelCatalog().catch(() => undefined);
+      }
       if (body.launchAtLogin === undefined || (!before && !next.launchAtLogin)) return next;
       try {
         if (!deps.setLaunchAtLogin) throw new Error('当前运行方式不支持开机自启');
@@ -170,7 +175,8 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
   const panelSnapshot = async (a: Body): Promise<Body> => {
     const host = typeof a.host === 'string' && a.host.trim() ? a.host.trim().toLowerCase() : undefined;
     const page = registry.listTasks({ limit: PANEL_LIST_LIMIT });
-    const tasks = page.tasks.map(taskView).filter((t) => belongsToHost(t, host));
+    const enabled = config.get().enabledHarnesses;
+    const tasks = page.tasks.map((t) => taskView(t, enabled)).filter((t) => belongsToHost(t, host));
     let target = defaultSelectedTaskId(tasks);
     const raw = a.selected_task_id;
     if (typeof raw === 'string' || typeof raw === 'number') {

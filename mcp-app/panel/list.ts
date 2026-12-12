@@ -87,19 +87,13 @@ function archivedSection(archived: TaskView[]): HTMLElement {
   return group;
 }
 
-/** 四家主控：主页按它们分区；各家自己的面板用它出标题图标。 */
-const MASTERS = [
-  { key: 'claude', host: 'Claude', label: 'Claude' },
-  { key: 'codex', host: 'Codex', label: 'Codex' },
-  { key: 'agy', host: 'Antigravity', label: 'Antigravity' },
-  { key: 'dsh', host: 'DeepSeek Harness', label: 'DeepSeek' },
-];
+declare const MASTER_HOSTS: Array<{ key: string; host: string; label: string; brand: string }>;
 
 function masterOf(t: TaskView): string {
   const h = (t.master_host ?? '').toLowerCase();
   if (h === 'claude' || h === 'codex') return h;
-  if (h === 'antigravity' || (!h && (t.owner_label ?? '').toLowerCase().startsWith('antigravity'))) return 'agy';
-  return h.startsWith('dsh') || h.includes('deepseek') ? 'dsh' : 'other';
+  if (h === 'antigravity' || h === 'agy' || (!h && (t.owner_label ?? '').toLowerCase().startsWith('antigravity'))) return 'antigravity';
+  return 'other';
 }
 
 interface ConvEntry {
@@ -166,12 +160,12 @@ function convNode({ conv, items }: ConvEntry, isOpen: boolean): HTMLElement {
   return node;
 }
 
-function masterNode(key: string, label: string, count: number, isOpen: boolean, children: Node[]): HTMLElement {
+function masterNode(key: string, brand: string, label: string, count: number, isOpen: boolean, children: Node[]): HTMLElement {
   const node = el('div', isOpen ? 'master open' : 'master');
   const head = el('button', 'master-toggle');
   head.setAttribute('aria-expanded', String(isOpen));
   head.disabled = count === 0;
-  head.append(icon('chevron', 'turn-chev'), brandIcon(key), el('span', 'master-name ellipsis', label), el('span', 'list-count', String(count)));
+  head.append(icon('chevron', 'turn-chev'), brandIcon(brand), el('span', 'master-name ellipsis', label), el('span', 'list-count', String(count)));
   head.onclick = () => {
     convOpenState.set(`master:${key}`, !isOpen);
     render();
@@ -195,11 +189,11 @@ export function renderList(): void {
   const activeTasks = S.tasks.filter((t) => !t.archived);
   const activeCount = activeTasks.length;
   const brief = (t: TaskView): unknown[] => [t.task_id, t.name, t.harness, t.state, t.stalled_warning, ago(t.last_activity_at), t.owner_group ?? ''];
-  const own = MASTERS.find((m) => m.host === S.hostName);
+  const own = MASTER_HOSTS.find((m) => m.host === S.hostName);
 
   const listHead = (title: string, withGear: boolean): HTMLElement => {
     const top = el('div', 'list-head');
-    if (own) top.append(brandIcon(own.key));
+    if (own) top.append(brandIcon(own.brand));
     else if (S.panelMode !== 'conversation') top.append(appIcon());
     top.append(el('span', 'list-title', title));
     if (activeCount > 0 && !own) top.append(el('span', 'list-count', String(activeCount)));
@@ -241,7 +235,7 @@ export function renderList(): void {
   // 主页：按主控分区，最近用过的排前面，没派过活的垫底
   const sections = own
     ? []
-    : [...MASTERS, { key: 'other', host: '', label: '其他' }]
+    : [...MASTER_HOSTS, { key: 'other', host: '', label: '其他', brand: 'other' }]
         .map((m) => {
           const tasks = activeTasks.filter((t) => masterOf(t) === m.key);
           return { ...m, count: tasks.length, entries: convEntries(tasks), open: convOpenState.get(`master:${m.key}`) ?? false };
@@ -266,8 +260,8 @@ export function renderList(): void {
     if (own) return [listHead(`${own.label} 发起的子代理会话`, true), ...nodes(entries), ...tail()];
     const logos = el('div', 'hub-logos');
     logos.setAttribute('aria-hidden', 'true');
-    logos.append(...MASTERS.map((m) => brandIcon(m.key)));
-    return [logos, listHead('让我看看 · 全部对话', true), ...sections.map((s) => masterNode(s.key, s.label, s.count, s.open, nodes(s.entries))), ...tail()];
+    logos.append(...MASTER_HOSTS.map((m) => brandIcon(m.brand)));
+    return [logos, listHead('让我看看 · 全部对话', true), ...sections.map((s) => masterNode(s.key, s.brand, s.label, s.count, s.open, nodes(s.entries))), ...tail()];
   });
 }
 
@@ -312,11 +306,7 @@ export function closeMenu(): void {
 }
 
 function confirmDelete(t: TaskView): void {
-  const h = t.harness.toLowerCase();
-  const native =
-    h === 'codex' || h === 'agy' || h === 'antigravity'
-      ? `也会同步删除 ${harnessName(t.harness)} 原生 CLI 里的这段会话。`
-      : `${harnessName(t.harness)} CLI 不支持单会话删除：这里只会从「让我看看」移除，原生会话文件仍保留在本机。`;
+  const native = '若该子代理已启用且官方 CLI 支持单会话删除，会同步清理原生会话；否则仅从「让我看看」移除。';
   const card = el('div', 'dialog');
   card.setAttribute('role', 'alertdialog');
   card.setAttribute('aria-modal', 'true');

@@ -30,7 +30,7 @@ function isAlive(pid: number): boolean {
 test('--version / --help 任何时候可用；LMSS_CHILD=1（或过渡期旧 AGENTHUB_CHILD=1）时其余子命令一律拒绝（含 stop）', () => {
   assert.deepEqual(cli(['--version']), { code: 0, out: '0.1.0', err: '' });
   assert.match(cli(['--help']).out, /lmss start/);
-  for (const sub of ['start', 'stop', 'ui', 'attach', 'watch']) {
+  for (const sub of ['setup', 'enable', 'disable', 'start', 'stop', 'ui', 'attach', 'watch']) {
     const r = cli([sub], { LMSS_CHILD: '1' });
     assert.equal(r.code, 2, sub);
     assert.match(r.err, /禁止使用 lmss 子命令/);

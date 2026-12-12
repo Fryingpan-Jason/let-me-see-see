@@ -1,9 +1,11 @@
 // Layer 0：全仓数据结构与消息格式字典（前后端与 CLI 共用）。
-// 允许导入：无。
+// 允许导入：./harnesses.js。
 
-export type HarnessType = 'claude' | 'codex' | 'agy' | 'dsh';
+import { HARNESS_IDS, type HarnessId } from './harnesses.js';
 
-export const HARNESS_TYPES: readonly HarnessType[] = ['claude', 'codex', 'agy', 'dsh'];
+export type HarnessType = HarnessId;
+
+export const HARNESS_TYPES: readonly HarnessType[] = HARNESS_IDS;
 
 export type TaskState =
   | 'starting'
@@ -161,6 +163,7 @@ export interface HubConfig {
   agyDisableDefaultCustomizations: boolean; // 默认 false，待阶段 4 实测后定
   autoOpenUiOnSpawn: boolean; // 默认 false：派任务时若没有浏览器连着状态页，自动打开
   launchAtLogin: boolean; // 默认 false：开机自动静默启动（HKCU\...\Run 的 let-me-see-see 项）
+  enabledHarnesses: HarnessType[]; // 当前已启用的子代理 Harness 列表
   profiles: Record<HarnessType, Record<string, HarnessProfile>>;
 }
 
@@ -238,11 +241,11 @@ export const DEFAULT_CONFIG: HubConfig = {
   agyDisableDefaultCustomizations: false,
   autoOpenUiOnSpawn: false,
   launchAtLogin: false,
+  enabledHarnesses: [...HARNESS_IDS],
   profiles: {
     claude: { default: {} },
     codex: { default: {} },
     agy: { default: {} },
-    dsh: { default: {} },
   },
 };
 
@@ -263,5 +266,5 @@ export interface CachedHarnessModels {
   updatedAt: string;
 }
 
-/** 四家当前可见模型快照（供 Daemon /api/models 与 MCP 动态拼进 spawn 描述）。 */
-export type ModelCatalogSnapshot = Record<HarnessType, ModelOption[]>;
+/** 各已启用 Harness 当前可见模型快照（供 Daemon /api/models 与 MCP 动态拼进 spawn 描述）。 */
+export type ModelCatalogSnapshot = Partial<Record<HarnessType, ModelOption[]>>;

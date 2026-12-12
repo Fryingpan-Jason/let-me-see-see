@@ -1,10 +1,11 @@
 // Layer 5：对外 JSON 视图——把内部记录转成 snake_case 契约，并脱敏（绝不带 owner_token）。
-// 允许导入：../shared/types.js、../shared/model-catalog.js、../infra/security.js、../core/task-manager.js（仅类型）。
+// 允许导入：../shared/types.js、../shared/harnesses.js、../shared/model-catalog.js、../infra/security.js、../core/task-manager.js（仅类型）。
 //
 // - 纯函数，无状态；REST 路由、面板动作与 WebSocket 推送共用同一份视图，字段形状只在这里定义。
 // - taskView 只在记录里本来带 ownerToken 时才附 owner_group（令牌的不可逆分组号），不会把令牌本身送出去。
 
 import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
+import { HARNESSES, isHarnessId } from '../shared/harnesses.js';
 import { formatDisplayModel } from '../shared/model-catalog.js';
 import { ownerGroupOf } from '../infra/security.js';
 import type { ModelOptions } from '../core/task-manager.js';
@@ -15,12 +16,26 @@ export function currentModelView(c: ModelOptions['current']): Record<string, unk
   return { model: c.model, display_model: c.displayModel, effort: c.effort, fast: c.fast };
 }
 
-export function taskView(t: TaskRecord | Omit<TaskRecord, 'ownerToken'>): Record<string, unknown> {
+export function taskView(
+  t: TaskRecord | Omit<TaskRecord, 'ownerToken'>,
+  enabledHarnesses?: readonly string[],
+): Record<string, unknown> {
+  let available = true;
+  let unavailableReason: string | null = null;
+  if (!isHarnessId(t.harness)) {
+    available = false;
+    unavailableReason = `不支持的子代理类型：${t.harness}`;
+  } else if (enabledHarnesses && !enabledHarnesses.includes(t.harness)) {
+    available = false;
+    unavailableReason = `${HARNESSES[t.harness].displayName} 当前未启用（运行 lmss enable ${t.harness} 开启）`;
+  }
   return {
     task_id: t.id,
     display_id: `#${t.id}`,
     name: t.name,
     harness: t.harness,
+    available,
+    unavailable_reason: unavailableReason,
     profile: t.profile,
     cwd: t.cwd,
     model: t.model ?? null,
@@ -116,10 +131,10 @@ export function turnView(t: PanelTurnItem): Record<string, unknown> {
 }
 
 /** 推给浏览器的状态页消息：task_updated / hub_event 一律经视图脱敏（绝不带 owner_token）。 */
-export function uiView(msg: UiStreamMessage): Record<string, unknown> {
+export function uiView(msg: UiStreamMessage, enabledHarnesses?: readonly string[]): Record<string, unknown> {
   switch (msg.kind) {
     case 'task_updated':
-      return { kind: 'task_updated', task: taskView(msg.task) };
+      return { kind: 'task_updated', task: taskView(msg.task, enabledHarnesses) };
     case 'task_deleted':
       return { kind: 'task_deleted', task_id: msg.taskId };
     case 'hub_event':

@@ -6,7 +6,7 @@
 // 终端拉起与连接等待都带 handoffEpoch，迟到的结果进锁后比对不一致直接丢弃。
 
 import type { AttachSpec, HubEvent, TaskRecord, TaskState } from '../shared/types.js';
-import { parseTaskId, TaskError } from './task-input.js';
+import { assertHarnessEnabled, isHarnessId, parseTaskId, TaskError } from './task-input.js';
 import type { TaskContext, TaskRuntime } from './task-context.js';
 import type { TaskTurns } from './task-turns.js';
 import type { TaskNativeOps } from './task-native.js';
@@ -29,12 +29,15 @@ export class TaskHandoff {
   async handoff(rawTaskId: string, detach: boolean): Promise<{ taskId: string; state: TaskState; detachMode: boolean }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
-    if (!ctx.getAdapter(ctx.loadTask(id).harness).buildAttachSpec) {
+    const before = ctx.loadTask(id);
+    assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
+    if (!ctx.getAdapter(before.harness).buildAttachSpec) {
       throw new TaskError('invalid_input', `任务 #${id} 的 harness 没有终端界面，不能转到原生终端；请在面板里点「接过来聊」直接接手`);
     }
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     return ctx.withTaskLock(id, async () => {
       const task = ctx.loadTask(id);
+      assertHarnessEnabled(task.harness, ctx.config.get().enabledHarnesses);
       const rt = ctx.runtime(id);
       const prev = task.state;
 
@@ -126,6 +129,9 @@ export class TaskHandoff {
       const task = ctx.loadTask(id);
       if (!attachAcceptable(task, ctx.runtime(id))) {
         throw new TaskError('invalid_state', `任务 #${id} 当前不能接入接手终端（不在接手中，或已有终端连着）`);
+      }
+      if (!isHarnessId(task.harness)) {
+        throw new TaskError('harness_unavailable', `不支持的子代理类型：${JSON.stringify(task.harness)}`);
       }
       const profileDir = ctx.profileDir(task);
       const adapter = ctx.getAdapter(task.harness);
