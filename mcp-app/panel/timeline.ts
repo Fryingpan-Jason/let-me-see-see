@@ -18,7 +18,7 @@ function inline(host: HTMLElement, line: string): void {
 /** 极简 Markdown：代码块、行内代码、粗体、标题、列表。纯 DOM，绝不拼 HTML。 */
 function richText(text: string): HTMLElement {
   const box = el('div', 'rich');
-  text.split('```').forEach((part, i) => {
+  text.replace(/\r\n?/g, '\n').split('```').forEach((part, i) => {
     if (i % 2 === 1) {
       const nl = part.indexOf('\n');
       const first = nl >= 0 ? part.slice(0, nl).trim() : '';

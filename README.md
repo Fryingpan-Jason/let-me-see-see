@@ -123,3 +123,7 @@ npm run pack:installer
 ```
 
 改代码前看 [docs/architecture.md](docs/architecture.md)，设计取舍见 [docs/decisions.md](docs/decisions.md)。
+
+## 许可
+
+本项目代码采用 [MIT License](LICENSE)。单文件安装包内随附的第三方 npm 运行时依赖（如 MCP SDK、`@anthropic-ai/claude-agent-sdk` 等）以及各品牌图标资源均遵循其各自原有的许可证与条款。

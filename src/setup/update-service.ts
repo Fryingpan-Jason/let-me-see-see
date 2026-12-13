@@ -750,7 +750,8 @@ export class UpdateService {
       throw new Error(`GitHub Release 版本标签不合法：${JSON.stringify(raw.tag_name)}`);
     }
 
-    const notes = typeof raw.body === 'string' ? raw.body.slice(0, MAX_RELEASE_NOTES_CHARS) : '';
+    const notes =
+      typeof raw.body === 'string' ? raw.body.replace(/\r\n?/g, '\n').slice(0, MAX_RELEASE_NOTES_CHARS) : '';
     const publishedAt =
       typeof raw.published_at === 'string' && raw.published_at.trim() !== '' ? raw.published_at.trim() : null;
     const rawHtmlUrl = typeof raw.html_url === 'string' ? raw.html_url.trim() : '';

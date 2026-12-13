@@ -424,7 +424,7 @@ test('完整热升级闭环：旁路 .sha256 兜底、活跃任务确认与 forc
       res.end(
         JSON.stringify({
           tag_name: 'v0.2.0',
-          body: '## 更新亮点\n- 新增每日检查更新与一键热升级',
+          body: '## 更新亮点\r\n- 新增每日检查更新与一键热升级',
           published_at: '2026-12-12T14:00:00Z',
           html_url: `${srv.baseUrl}/releases/tag/v0.2.0`,
           assets: [
