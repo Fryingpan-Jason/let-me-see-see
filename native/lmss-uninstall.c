@@ -54,7 +54,7 @@
 #define UNINSTALL_REG_KEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\let-me-see-see"
 #define RUN_REG_KEY         L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RUN_REG_VALUE       L"let-me-see-see"
-#define SHORTCUT_FILE_NAME  L"让我看看.lnk"
+#define SHORTCUT_FILE_NAME  L"让我看看 (lmss).lnk"
 
 #define EXIT_UNINSTALL_ERROR 1
 #define EXIT_REFUSED_OR_ARGS 2

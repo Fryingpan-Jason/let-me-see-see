@@ -17,7 +17,7 @@ const PACK_LZMS_EXE = path.join(INSTALLER_BUILD_DIR, 'pack-lzms.exe');
 const UNINSTALL_EXE = path.join(INSTALLER_BUILD_DIR, 'uninstall.exe');
 const SMOKE_SETUP_EXE = path.join(INSTALLER_BUILD_DIR, 'lmss-setup-smoke.exe');
 const PACK_SCRIPT = path.join(REPO_ROOT, 'scripts', 'pack-installer.ps1');
-const SHORTCUT_NAME = '让我看看.lnk';
+const SHORTCUT_NAME = '让我看看 (lmss).lnk';
 
 function makeCleanEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

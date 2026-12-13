@@ -57,7 +57,7 @@
 #define SETUP_WIN_CLASS L"LmssSetupWindow"
 #define SETUP_WIN_TITLE L"安装 让我看看 (let-me-see-see)"
 #define UNINSTALL_REG_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\let-me-see-see"
-#define SHORTCUT_FILE_NAME L"让我看看.lnk"
+#define SHORTCUT_FILE_NAME L"让我看看 (lmss).lnk"
 #define FOLDER_LEAF_NAME L"let-me-see-see"
 
 #define EXIT_INSTALL_ERROR 1
