@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import {
   acpReplayToTranscript,
   agyConfigUpdates,
@@ -143,11 +144,14 @@ test('权限请求兜底：选第一个“允许”选项，没有就取消', ()
   assert.deepEqual(answerPermissionRequest(null), { outcome: { outcome: 'cancelled' } });
 });
 
-test('buildAttachSpec：antigravity-cli.exe --resume <id> --dangerously-skip-permissions，注入 LMSS_CHILD=1；单登录态', { skip: process.platform !== 'win32' }, () => {
+test('buildAttachSpec：两种 agy 程序名均可接手，参数和单登录态一致', { skip: process.platform !== 'win32' }, async (t) => {
   const a = new AgyAdapter();
-  const spec = a.buildAttachSpec({ taskId: '5', cwd: 'd:\\w', sessionId: 'sess-9' });
-  assert.match(spec.exe, /antigravity-cli\.exe$/i);
-  assert.deepEqual(spec.args, ['--resume', 'sess-9', '--dangerously-skip-permissions']);
-  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
+  for (const name of ['agy.exe', 'antigravity-cli.exe']) {
+    const { exe, lookupEnv } = await makeAttachFixture(t, name);
+    const spec = a.buildAttachSpec({ taskId: '5', cwd: 'd:\\w', sessionId: 'sess-9' }, lookupEnv);
+    assert.equal(spec.exe, exe);
+    assert.deepEqual(spec.args, ['--resume', 'sess-9', '--dangerously-skip-permissions']);
+    assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
+  }
   assert.equal(a.supportsMultiProfile, false);
 });

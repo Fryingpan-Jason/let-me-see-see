@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, findDisabledMcpSections, hasMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
 import type { AdapterCallbacks } from '../../src/adapters/adapter.js';
 
@@ -168,10 +169,11 @@ test('codexThreadToTranscript：用户 / 助手 / 推理 / 命令 / 改文件映
   assert.deepEqual(codexThreadToTranscript(null), []);
 });
 
-test('buildAttachSpec：原生 codex.exe resume <threadId>，全自动 + 工作区可写，注入 LMSS_CHILD=1 与 profile 的 CODEX_HOME', { skip: process.platform !== 'win32' }, () => {
-  const spec = new CodexAdapter().buildAttachSpec({ taskId: '4', cwd: 'd:\\w', sessionId: 'th-1', profileDir: 'D:\\profiles\\codex-work' });
-  assert.match(spec.exe, /codex\.exe$/i);
+test('buildAttachSpec：原生 codex.exe resume <threadId>，全自动 + 工作区可写，注入 LMSS_CHILD=1 与 profile 的 CODEX_HOME', { skip: process.platform !== 'win32' }, async (t) => {
+  const { dir, exe, lookupEnv } = await makeAttachFixture(t, 'codex.exe');
+  const spec = new CodexAdapter().buildAttachSpec({ taskId: '4', cwd: 'd:\\w', sessionId: 'th-1', profileDir: dir }, lookupEnv);
+  assert.equal(spec.exe, exe);
   assert.deepEqual(spec.args.slice(-6), ['resume', 'th-1', '-a', 'never', '-s', 'workspace-write']);
-  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1', CODEX_HOME: 'D:\\profiles\\codex-work' });
+  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1', CODEX_HOME: dir });
   assert.equal(new CodexAdapter().supportsMultiProfile, true);
 });

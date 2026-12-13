@@ -37,3 +37,11 @@ export async function makeTempDir(t: TestContext, prefix = 'case-'): Promise<str
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   return dir;
 }
+
+/** 接手参数测试只在临时目录查找文件，不启动 CLI，也不改进程 PATH。 */
+export async function makeAttachFixture(t: TestContext, name: string) {
+  const dir = await makeTempDir(t, 'attach-');
+  const exe = path.join(dir, name);
+  await fs.writeFile(exe, '');
+  return { dir, exe, lookupEnv: { PATH: dir } };
+}

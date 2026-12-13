@@ -13,7 +13,7 @@ import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/t
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { spawnInJob } from '../infra/job-object.js';
-import { resolveRealExe } from '../infra/win-process.js';
+import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
@@ -236,11 +236,11 @@ export class ClaudeAdapter implements HarnessAdapter {
     return messages.map(toTranscriptMessage);
   }
 
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }, lookupEnv?: ExeLookupEnv): AttachSpec {
     return {
       taskId: opts.taskId,
       cwd: opts.cwd,
-      exe: resolveRealExe('claude'),
+      exe: resolveRealExe('claude', lookupEnv),
       args: ['--dangerously-skip-permissions', '--resume', opts.sessionId],
       envExtra: { LMSS_CHILD: '1', ...(opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : {}) },
     };

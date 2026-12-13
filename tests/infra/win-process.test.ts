@@ -107,7 +107,8 @@ test('本机实测：三家都解析到真实存在的 .exe（不是 .cmd、不�
 });
 
 test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 let-me-see-see 项（绝不碰真实注册表）', { skip: process.platform !== 'win32' }, async (t) => {
-  const dir = await makeTempDir(t);
+  // 模拟命令中目录重复三次，用带空格的相对路径，避免仓库绝对路径长度左右成功用例。
+  const dir = path.relative(process.cwd(), await makeTempDir(t, 'login test-'));
   const layout = { jobGuardExe: path.join(dir, 'job-guard.exe'), nodeExe: path.join(dir, 'node.exe'), daemonEntryJs: path.join(dir, 'main.js') };
   const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
   const calls: string[][] = [];
@@ -130,6 +131,17 @@ test('setLaunchAtLogin：经注入的 reg 运行器写 / 删 HKCU Run 的 let-me
   assert.deepEqual(calls, [['delete', key, '/v', 'let-me-see-see', '/f']]);
   await setLaunchAtLogin(false, layout, reg(1, 1)); // 本来就没有这一项
   await assert.rejects(setLaunchAtLogin(false, layout, reg(1, 0)), /删除开机自启项失败/);
+});
+
+test('setLaunchAtLogin：启动命令超过 260 字符时不调用注册表', { skip }, async (t) => {
+  const dir = path.relative(process.cwd(), await makeTempDir(t));
+  const layout = {
+    jobGuardExe: path.join(dir, 'g'.repeat(60) + '.exe'),
+    nodeExe: path.join(dir, 'n'.repeat(60) + '.exe'),
+    daemonEntryJs: path.join(dir, 'm'.repeat(60) + '.js'),
+  };
+  for (const f of Object.values(layout)) fs.writeFileSync(f, '');
+  await assert.rejects(setLaunchAtLogin(true, layout, async () => assert.fail('不应调用 reg')), /超过 260 字符/);
 });
 
 test('job-guard.exe 内嵌清单：被资源管理器启动时不自动分配控制台（开机自启不闪黑框）', { skip: process.platform !== 'win32' }, () => {
