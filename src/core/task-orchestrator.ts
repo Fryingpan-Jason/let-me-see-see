@@ -33,6 +33,11 @@ import type { TaskProcess } from './task-process.js';
 
 const MAX_TRANSCRIPT_PAGE = 200;
 
+/** 只在发给适配器时拼接，时间线与事件始终保留主控原文。 */
+function promptForDelivery(task: TaskRecord): string {
+  return task.retryAuthWrapper ? `${task.retryAuthWrapper}\n\n${task.lastPrompt}` : task.lastPrompt;
+}
+
 export interface SpawnInput {
   harness: string;
   cwd: string;
@@ -130,12 +135,12 @@ export class TaskOrchestrator {
     };
 
     return ctx.withTaskLock(id, async () => {
+      const wrapper = ctx.config.get().authWrapperPrompt.trim();
+      if (wrapper) task.retryAuthWrapper = wrapper;
       await ctx.save(task);
       const rt = ctx.runtime(id);
-      const wrapper = ctx.config.get().authWrapperPrompt.trim();
-      const wrapped = wrapper === '' ? prompt : `${wrapper}\n\n${prompt}`;
       this.turns.beginTurn(task, rt, 'orchestrator', prompt);
-      const err = await this.lifecycle.startProcess(task, rt, adapter, wrapped, null);
+      const err = await this.lifecycle.startProcess(task, rt, adapter, promptForDelivery(task), null);
       if (err) {
         ctx.apply(task, 'start_failed');
         task.lastError = err;
@@ -352,7 +357,7 @@ export class TaskOrchestrator {
     });
   }
 
-  /** 网页 [重试]：quota_exhausted → working，原样重发 lastPrompt；后台进程已回收则自动 resume。 */
+  /** 网页 [重试]：按本轮实际派发内容重发；后台进程已回收则自动 resume。 */
   async retryQuota(rawTaskId: string): Promise<{ taskId: string; state: TaskState }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
@@ -370,17 +375,18 @@ export class TaskOrchestrator {
       task.lastActivityAt = ctx.iso();
       clearTimeout(rt.idleTimer);
       delete task.archived;
+      const prompt = promptForDelivery(task);
       this.turns.beginTurn(task, rt, 'orchestrator', task.lastPrompt);
       await ctx.save(task);
       if (rt.handle) {
         const h = rt.handle;
-        h.sendTurn(task.lastPrompt).catch((e: Error) => {
+        h.sendTurn(prompt).catch((e: Error) => {
           ctx.log(`任务 #${id} 重试发送失败，强杀进程交给退出回调处理：${e.message}`);
           void h.forceKill().catch(() => undefined);
         });
         ctx.armWatchdog(id, rt);
       } else {
-        const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), task.lastPrompt, task.sessionId);
+        const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), prompt, task.sessionId);
         if (err) {
           ctx.apply(task, 'turn_failed');
           task.lastError = err;
