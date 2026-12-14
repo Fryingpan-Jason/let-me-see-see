@@ -109,6 +109,21 @@ test('settleAgyTurn：正常 end_turn；短正文是过载 / 限流的“假 end
   assert.deepEqual(settle('', new Error('invalid session')), ['done', '[agy 回合以错误结束：invalid session]']);
 });
 
+test('settleAgyTurn：短回复里的数字和限流术语原样交付，服务端通知仍触发额度事件', () => {
+  const h = handler();
+  const settle = (text: string) => {
+    h.state.turnText = text;
+    settleAgyTurn(7, h.cb, h.state, { stopReason: 'end_turn' });
+    return h.calls.at(-1);
+  };
+  for (const text of ['共 429 条记录。', 'p = 0.429', 'Error: 0.429', 'HTTP 429 的含义是请求过多。', '已修复 rate limit 日志', 'Use the overloaded method.']) {
+    assert.deepEqual(settle(text), ['done', text]);
+  }
+  for (const text of ['RESOURCE_EXHAUSTED: quota exceeded', 'HTTP 429 Too Many Requests', 'Rate limit exceeded. Please retry.', 'API Error: 429', 'The model is overloaded.']) {
+    assert.equal(settle(text)?.[0], 'quota', text);
+  }
+});
+
 test('acpReplayToTranscript：session/load 重放的连续 chunk 按角色合并成消息', () => {
   const msgs = acpReplayToTranscript([
     { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '记住 ' } },

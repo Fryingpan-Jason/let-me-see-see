@@ -110,6 +110,18 @@ test('额度用尽：rate_limit_event status=rejected，或 is_error 结果里�
   }
 });
 
+test('成功结果中引用限额文案不算额度用尽，独立的限额通知仍能识别', () => {
+  const { cb, calls } = recorder();
+  const parse = createClaudeStreamParser(5, cb);
+  const text = '已修复 usage limit reached 文案的翻译问题';
+  parse(success(text));
+  assert.deepEqual(calls[0], ['done', 5, text]);
+  parse(success('Claude AI usage limit reached|1796596800'));
+  assert.equal(calls[1]?.[0], 'quota');
+  parse(success('Usage limit reached'));
+  assert.equal(calls[2]?.[0], 'quota');
+});
+
 test('result 无文本时退回本回合 assistant 文本；坏行（#49640 切碎）由 safeParseJsonLine 挡掉', () => {
   const { cb, calls } = recorder();
   const parse = createClaudeStreamParser(6, cb);
