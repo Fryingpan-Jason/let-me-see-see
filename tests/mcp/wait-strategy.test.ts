@@ -7,9 +7,9 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { TOOL_DESCRIPTIONS, serverInstructions, waitDescription, watchCommand } from '../../src/mcp/server.js';
-import { FALLBACK_WAIT_PROFILE, hostConversationId, waitProfileFor } from '../../src/mcp/host-detect.js';
+import { FALLBACK_WAIT_PROFILE, hostConversationId, oneConversationPerProcess, waitProfileFor } from '../../src/mcp/host-detect.js';
 import { WAIT_HEARTBEAT_MS, WAIT_SEGMENT_SEC, resolveWaitSeconds, startWaitHeartbeat, waitInSegments, withWaitHeartbeat, type HeartbeatExtra } from '../../src/mcp/tools.js';
-import { deriveConversationOwnerToken } from '../../src/infra/security.js';
+import { deriveConversationOwnerToken, ownerGroupOf } from '../../src/infra/security.js';
 import { REPO_ROOT, makeDataDir } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
 
@@ -223,6 +223,52 @@ test('Antigravity：模型不传 conversation_id，lmss 从 _meta 取对话号�
   assert.equal(body.status, 'ok');
   assert.ok(body.events.some((e) => e.type === 'turn_completed'));
   assert.deepEqual(progress, [], '秒回时来不及发心跳');
+});
+
+type Spawned = { task_id: string; owner_token: string };
+const spawnVia = async (client: Client, extra: Record<string, unknown> = {}): Promise<Spawned> => {
+  const r = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work', prompt: '干活', ...extra } });
+  return JSON.parse((r.content as Array<{ text: string }>)[0]!.text) as Spawned;
+};
+
+test('Claude Code 没有对话号：同一 MCP 进程里漏传 owner_token 的 spawn（含并发）归一组；传了的以传的为准；绝不跨进程', async (t) => {
+  assert.deepEqual(['claude-code', ' Claude-Code ', 'claude-ai', 'codex-mcp-client', 'antigravity-client', '', undefined].map(oneConversationPerProcess), [
+    true, true, false, false, false, false, false,
+  ]);
+  const s = await startTestServer(t);
+  const client = await connectAs(t, s.dataDir, 'claude-code');
+  // 主控常在同一轮并发派好几个：谁都来不及拿到别人的令牌
+  const batch = await Promise.all([spawnVia(client), spawnVia(client), spawnVia(client)]);
+  const owner = batch[0]!.owner_token;
+  assert.match(owner, /^own_[0-9a-f]{32}$/);
+  assert.deepEqual(batch.map((x) => x.owner_token), [owner, owner, owner]);
+  assert.equal((await spawnVia(client)).owner_token, owner);
+
+  // 会话恢复后主控从上下文里传回旧令牌：照用，之后漏传也跟着它
+  assert.equal((await spawnVia(client, { owner_token: 'own_resumed' })).owner_token, 'own_resumed');
+  assert.equal((await spawnVia(client)).owner_token, 'own_resumed');
+  // 失败的 spawn（误传分组号）不会污染记住的令牌
+  const bad = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work', prompt: 'x', owner_token: ownerGroupOf(owner) } });
+  assert.equal(bad.isError, true);
+  assert.equal((await spawnVia(client)).owner_token, 'own_resumed');
+
+  // 另一个会话 = 另一个进程：各归各的
+  assert.notEqual((await spawnVia(await connectAs(t, s.dataDir, 'claude-code'))).owner_token, owner);
+  // Claude app 普通聊天可能一个进程服务多个对话：不兜底
+  const chat = await connectAs(t, s.dataDir, 'claude-ai');
+  assert.notEqual((await spawnVia(chat)).owner_token, (await spawnVia(chat)).owner_token);
+});
+
+test('wait 误传 owner_group（grp_…）：立刻报错并指明改用 owner_token 或 task_ids，不空等', async (t) => {
+  const s = await startTestServer(t);
+  const client = await connectAs(t, s.dataDir, 'claude-code');
+  const { owner_token } = await spawnVia(client);
+  const started = Date.now();
+  const r = await client.callTool({ name: 'wait', arguments: { owner_token: ownerGroupOf(owner_token), after_seq: 0, timeout_seconds: 30 } });
+  assert.equal(r.isError, true);
+  assert.match((r.content as Array<{ text: string }>)[0]!.text, /owner_group[\s\S]*owner_token[\s\S]*task_ids/);
+  assert.ok(Date.now() - started < 10_000);
+  assert.match(serverInstructions(false), /`owner_group`[\s\S]*never pass it as `owner_token`/);
 });
 
 test('长 wait 分段轮询：单段不超过 240 秒（避开 fetch 的 300 秒响应头上限），有结果立刻返回，等满总时长才报 still_running', async () => {

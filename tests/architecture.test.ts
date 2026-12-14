@@ -240,6 +240,7 @@ const WHITELIST: Record<string, string[]> = {
   ],
   'src/daemon/api-routes.ts': [
     'src/shared/paths.ts',
+    'src/infra/security.ts',
     'src/daemon/http-types.ts',
     'src/daemon/http-util.ts',
     'src/daemon/http-views.ts',

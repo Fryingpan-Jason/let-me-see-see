@@ -107,7 +107,7 @@ export function registerAppSurface(
             content: [
               {
                 type: 'text' as const,
-                text: JSON.stringify({ panel_page_url: page, note: '在你的内置浏览器打开（已有「让我看看」标签就在那个标签里导航过去），不弹外部窗口。' }),
+                text: JSON.stringify({ panel_page_url: page, note: '在你的内置浏览器打开（已有「让我看看」标签就在那个标签里导航过去），并把浏览器窗格切到用户看得见的位置；不弹外部窗口。' }),
               },
             ],
           };
@@ -120,7 +120,13 @@ export function registerAppSurface(
           throw err;
         }
         const pick = wanted ? `，并切到任务 #${wanted}` : '';
-        const text =
+        // Claude：「小窗已开着」可能是别的会话内置浏览器里的面板（按宿主判断），本会话的用户未必看得到；
+        // 同时给出面板地址，让有内置浏览器的主控（Claude 桌面）在自己的浏览器里打开并切到可见
+        const claudePage = getHost() === 'claude' ? await panelPageUrl('claude', wanted) : null;
+        const claudeHint = claudePage
+          ? `\n如果你有内置浏览器（Claude 桌面），这个小窗用户在本会话里看不到：现在就把内置浏览器导航到 ${claudePage}（已有「让我看看」标签就在那个标签里导航），并把浏览器窗格切到可见。`
+          : '';
+        const text0 =
           result === 'reused'
             ? `「让我看看」面板小窗已经开着${pick}。请提醒用户切到那个窗口查看。`
             : result === 'opened'
@@ -128,6 +134,7 @@ export function registerAppSurface(
               : result === 'throttled'
                 ? '面板小窗刚刚打开过，请提醒用户查看已弹出的「让我看看」窗口。'
                 : '「让我看看」所在机器没有桌面环境，无法弹出面板窗口。';
+        const text = text0 + claudeHint;
         return { content: [{ type: 'text' as const, text }] };
       }
       if (panelMode === 'agy-sidecar') {

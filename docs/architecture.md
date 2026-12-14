@@ -100,7 +100,8 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - `/api/setup/*`（`GET /api/setup/state`、`POST /api/setup/plan`、`POST /api/setup/apply`）只允许独立面板页的浏览器通道访问；`agy-sidecar` 与 MCP Apps 不暴露、不转发 setup 写接口。
 - 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
 - 子代理另带 `LMSS_CHILD=1`（过渡期同时兼容检测旧 `AGENTHUB_CHILD=1`）：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
-- 对外视图不含 `owner_token`。
+- 对外视图（REST 列表、推送、`app_*` 工具）不含 `owner_token`，只露不可逆的 `owner_group`。唯二例外是发令牌给主控的 `spawn` / `claim`：`spawn` 的 `structuredContent` 与文字结果都带令牌，聊天卡片 iframe 因此也会收到。这没有新增暴露：MCP Apps 规范里宿主本就把整个结果（含文字）发给 iframe，且 `app_*` 工具不需要令牌也能操作；卡片页面是自带的、零外链，收到后立即丢弃令牌。
+- 收 `owner_token` 的接口遇到 `owner_group`（`grp_` 加 16 位十六进制）一律立刻 400 并说明该传什么，免得 `wait` / `watch` 空等。
 - 面板原页发送 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`，禁止任何来源直接 iframe 嵌入；Antigravity 侧栏经本机 `agy-sidecar` 鉴权转发。
 
 挡不住：同一 Windows 用户的恶意进程（能读主令牌），以及经 WMI / 计划任务启动、逃出进程组的进程。
@@ -131,7 +132,8 @@ Daemon 启动防双开竞态（`startDaemon`）：
 ## 面板与交给主控
 
 - 面板是唯一界面，跑在独立面板页（`GET /`，含图形接入向导与主页新人上手引导）、MCP Apps iframe 以及 Antigravity 侧栏转发页里；其中接入向导只在独立窗口内调用 `/api/setup/*`，侧栏与 MCP Apps 通过工具请求 Daemon 拉起或前置独立向导窗口。
-- 面板按主控对话归组：有对话号时由它确定性推导 `owner_token`，对外只露不可逆摘要。对话号由 MCP 从宿主随调用带来的 `_meta` 自己取（Codex `threadId`、Antigravity `antigravity.google/conversation_id`，见 `mcp/host-detect.ts` 的 `hostConversationId`），以宿主为准，不靠模型传；其余宿主靠主控在后续 `spawn` 传回第一个 `owner_token`。
+- 面板按主控对话归组：有对话号时由它确定性推导 `owner_token`，对外只露不可逆摘要。对话号由 MCP 从宿主随调用带来的 `_meta` 自己取（Codex `threadId`、Antigravity `antigravity.google/conversation_id`，见 `mcp/host-detect.ts` 的 `hostConversationId`），以宿主为准，不靠模型传。Claude Code（`claude-code`）的 `_meta` 只有 `progressToken` 与 `claudecode/toolUseId`，没有对话号，但每个会话各起一个 MCP 进程，所以主控漏传时由该进程补上自己的会话令牌（`mcp/scopes.ts` 的 `createSessionOwner`，先生成再派发，并发的首批 `spawn` 也归一组；主控传了就以传的为准并记住；只在内存里，不跨进程）。已知边界：CLI 里 `/clear` 不重启 MCP 进程，清空后漏传令牌仍归到原来那组。其余宿主靠主控在后续 `spawn` 传回第一个 `owner_token`。
+- 聊天卡片（`mcp-app/card.ts`）按宿主分开：Antigravity 点卡片让侧栏定位任务；Claude 桌面端拒绝 `http://127.0.0.1` 链接，卡片不放按钮（`spawn` 对 `claude` 不给 `panel_url`），只提示「右侧点 Browser，或托盘「打开「让我看看」」/ 浏览器打开本机地址」，面板由主控在内置浏览器打开并把窗格切到可见（服务说明之外，`spawn` 结果另带 `show_panel` 就近提醒；`open_panel` 弹小窗时也附上面板地址，因为「小窗已开着」按宿主判断，可能是别的会话浏览器里的面板）；其余小窗模式宿主保留「打开面板」按钮（`ui/open-link` 弹小窗，宿主不肯就 `ui/update-model-context` 垫底）。
 - 运行中不能插话，先停下再聊。人类回合不计无人值守轮数，过程不推给主控的 `wait`。
 - 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。
 - 详情支持增量拉取：面板报上已持有的回合前缀，后端只回尾部。
@@ -139,6 +141,8 @@ Daemon 启动防双开竞态（`startDaemon`）：
 ## MCP
 
 标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`；`spawn` 描述在启动与派发后毫秒级读取 Daemon `GET /api/models`（或本地 `models-cache.json`）动态渲染各家当前主力模型。Daemon 没开时工具只返回提示，绝不自动拉起。
+
+返回带 `structuredContent` 时，有的宿主只把它给模型、丢掉文字结果（Claude Code 实测如此），所以对 `claude` 宿主，`spawn` 的 `structuredContent` = 文字结果的全部字段（`owner_token`、`latest_seq`、`panel_page_url` 等）+ 卡片字段；其余宿主只给卡片白名单字段，行为不变。不把卡片数据挪进 `_meta`：各宿主是否转发给 iframe 没有实测过。
 
 主控等子代理（`mcp/host-detect.ts` 的 `WaitProfile`，数值来自本机实测，各家 app 与 cli 一致）：
 

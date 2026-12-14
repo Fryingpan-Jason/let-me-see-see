@@ -1,5 +1,6 @@
 // 聊天里的内联卡：复用零依赖 SEP-1865 桥，交代派给谁、用什么模型、干什么。
-// Antigravity：点击通知侧栏面板定位该任务；Claude 等：只看，带「打开面板」按钮弹独立小窗。
+// Antigravity：点击通知侧栏面板定位该任务；Claude：只看，附一行提示告诉用户面板在哪看（宿主拒绝本机链接，面板由主控按服务说明开在内置浏览器）；
+// 其余小窗模式宿主：只看，带「打开面板」按钮弹独立小窗。
 
 import { brandIcon, createMcpAppBridge, dot, el, icon, modelInfo, taskName } from './common.js';
 
@@ -16,9 +17,9 @@ interface CardData {
   resolved_fast?: boolean | null;
   state?: string;
   prompt_preview?: string;
-  /** 面板小窗模式（Claude 等）：「打开面板」按钮经宿主 ui/open-link 打开的本机地址。 */
+  /** 面板小窗模式（Claude 以外）：「打开面板」按钮经宿主 ui/open-link 打开的本机地址。 */
   panel_url?: string;
-  /** 面板页面本身的地址：宿主拒绝 open-link 时交给主控在内置浏览器打开。 */
+  /** 面板页面本身的地址：Claude 卡片取其中的本机地址提示用户；其余宿主拒绝 open-link 时交给主控在内置浏览器打开。 */
   panel_page_url?: string;
 }
 
@@ -50,7 +51,7 @@ async function openPanel(): Promise<void> {
     () => false,
   );
   if (opened) return showFeedback('正在打开「让我看看」面板小窗…');
-  // 2. 宿主不肯（Claude 桌面只放行 https）：不在对话里留消息，悄悄写进主控上下文，主控下一次行动时在内置浏览器打开
+  // 2. 宿主不肯：不在对话里留消息，悄悄写进主控上下文，主控下一次行动时在内置浏览器打开
   const id = data.task_id ?? '';
   const page = data.panel_page_url ?? '';
   const told = await app
@@ -79,8 +80,14 @@ function showFeedback(text: string): void {
   }, 4200);
 }
 
+/** 面板提示（Claude）：右侧 Browser，或托盘 / 浏览器打开本机地址（地址取自 panel_page_url 的源）。 */
+function panelTip(page: string): string {
+  const origin = /^https?:\/\/[^/?#]+/.exec(page)?.[0] ?? '';
+  return `面板在右侧：点侧栏的 Browser 查看；没有的话右键托盘图标「打开「让我看看」」${origin ? `，或在浏览器打开 ${origin}` : ''}`;
+}
+
 function render(): void {
-  const clickable = !error && Boolean(data.task_id) && !data.panel_url;
+  const clickable = !error && Boolean(data.task_id) && !data.panel_url && !data.panel_page_url;
   const card = el('div', error ? 'card failed' : clickable ? 'card clickable' : 'card');
   if (clickable) {
     card.tabIndex = 0;
@@ -112,6 +119,7 @@ function render(): void {
   const subText = error || feedback || data.prompt_preview?.replace(/\s+/g, ' ') || '';
   const subCls = error ? 'card-sub error ellipsis' : feedback ? 'card-sub feedback ellipsis' : 'card-sub ellipsis';
   body.append(line, el('div', subCls, subText));
+  if (!error && !data.panel_url && data.panel_page_url) body.append(el('div', 'card-tip', panelTip(data.panel_page_url)));
 
   card.append(mark, body);
   if (!error && data.panel_url) {
@@ -121,7 +129,7 @@ function render(): void {
     btn.append(icon('external'));
     btn.onclick = () => void openPanel();
     card.append(btn);
-  } else if (!error) {
+  } else if (!error && !data.panel_page_url) {
     const hint = el('div', 'card-hint');
     hint.append(el('span', '', clickable ? '点击定位到右侧面板' : '右侧「让我看看」面板查看'));
     card.append(hint);
@@ -149,7 +157,8 @@ app.ontoolresult = (result) => {
     const first = result.content?.[0];
     error = first?.type === 'text' && first.text ? first.text.slice(0, 160) : '没有拿到结果';
   } else if (result.structuredContent) {
-    const next = result.structuredContent as CardData;
+    // 结果里带着给主控用的 owner_token：卡片用不上，不留存
+    const { owner_token: _unused, ...next } = result.structuredContent as CardData & { owner_token?: unknown };
     data = { ...data, ...next, model: next.model ?? data.model ?? null, effort: next.effort ?? data.effort ?? null };
   }
   render();

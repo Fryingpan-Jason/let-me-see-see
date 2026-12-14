@@ -1,8 +1,10 @@
 // Layer 5：7 个标准工具（spawn / wait / reply / status / cancel / transcript / claim）及 spawn 的内联卡片字段。
-// 允许导入：@modelcontextprotocol/sdk、zod、../shared/harnesses.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js（仅类型）、./tool-util.js。
+// 允许导入：@modelcontextprotocol/sdk、zod、../shared/harnesses.js、./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js、./tool-util.js。
 //
 // - 描述文案取自 descriptions.ts；全部经 callDaemon 转发给 Daemon，本进程不碰任何任务状态。
-// - spawn 成功后把返回的 owner_token 绑进 scopes；声明了 MCP Apps 能力的客户端另得到内联卡片（structuredContent），卡片只取白名单字段，绝不带归属令牌。
+// - spawn 成功后把返回的 owner_token 绑进 scopes；声明了 MCP Apps 能力的客户端另得到内联卡片（structuredContent）。
+//   Claude 只把 structuredContent 给模型（实测），所以对它 structuredContent = 主控要的全部字段 + 卡片字段；其余宿主只给卡片白名单字段。
+// - 归属令牌的来源优先级：主控传的 owner_token → 宿主 / 主控给的对话号 → 本会话令牌（仅「一进程一会话」的宿主）→ Daemon 新发。
 // - 注册顺序即 tools/list 顺序：spawn、wait、reply、status、cancel、transcript、claim。
 // - wait：秒数按宿主策略（默认 / 上限，见 host-detect 的 WaitProfile）；宿主带 progressToken 时挂起期间发心跳（withWaitHeartbeat），结束一律清定时器。
 
@@ -12,10 +14,14 @@ import { HARNESS_IDS } from '../shared/harnesses.js';
 import { FETCH_TIMEOUT_GRACE_MS, callDaemon, daemonOrigin, panelPageUrl, query } from './daemon-client.js';
 import { TOOL_DESCRIPTIONS } from './descriptions.js';
 import { FALLBACK_WAIT_PROFILE, hostConversationId, type PanelMode, type WaitProfile } from './host-detect.js';
-import type { Scopes } from './scopes.js';
+import { createSessionOwner, type Scopes } from './scopes.js';
 import { clip, idOf, run, taskIdSchema, type Json } from './tool-util.js';
 
 const PREVIEW_CHARS = 120;
+
+/** Claude 主控的 spawn 结果里就近提醒怎么给用户看面板（服务说明里也有，但主控常忽略）。 */
+export const CLAUDE_SHOW_PANEL =
+  'Built-in browser (Claude desktop): navigate it to panel_page_url now (reuse the let-me-see-see tab) and bring the browser pane into view; do not call open_panel. No built-in browser: call open_panel.';
 
 /** wait 挂起期间发 notifications/progress 的间隔。 */
 export const WAIT_HEARTBEAT_MS = 15_000;
@@ -91,6 +97,8 @@ export interface ToolHostState {
   /** 客户端是否声明了 MCP Apps 能力（决定 spawn 是否带内联卡片）。 */
   uiEnabled(): boolean;
   panelMode(): PanelMode;
+  /** 当前宿主是否一个 MCP 进程只服务一个会话且不带对话号（initialize 之后才确定）；缺省按否。 */
+  sessionScoped?(): boolean;
   /** 当前宿主的等待策略（initialize 之后才确定）；缺省按未知宿主保底。 */
   waitProfile?(): WaitProfile;
   /** 动态渲染好的 spawn 工具描述；缺省退回静态内建描述。 */
@@ -99,12 +107,13 @@ export interface ToolHostState {
   onCatalogMaybeChanged?: () => void;
 }
 
-/** spawn 内联卡片要的精简字段；只取白名单，绝不带归属令牌。 */
+/** spawn 内联卡片要的精简字段（显示用）；主控要用的字段由调用方另外并进 structuredContent。 */
 async function spawnCard(spawned: Json, args: Json, panelHost: string | null): Promise<Json> {
   let task: Json = {};
   let panelUrl: string | null = null;
-  if (panelHost !== null) {
-    // 面板小窗模式（Claude 等）：卡片「打开面板」按钮经宿主 ui/open-link 打开这个本机地址，Daemon 再弹小窗
+  if (panelHost !== null && panelHost !== 'claude') {
+    // 面板小窗模式（Claude 以外）：卡片「打开面板」按钮经宿主 ui/open-link 打开这个本机地址，Daemon 再弹小窗。
+    // Claude 桌面拒绝本机 http 链接，按钮没用：不给 panel_url，卡片改成文字提示，面板由主控按服务说明开在内置浏览器
     const origin = await daemonOrigin();
     const q = new URLSearchParams({ task: String(spawned.task_id ?? '') });
     if (panelHost) q.set('host', panelHost);
@@ -135,6 +144,7 @@ async function spawnCard(spawned: Json, args: Json, panelHost: string | null): P
 /** 注册 7 个标准工具；返回 spawn（initialize 之后按能力给它挂卡片 _meta）与 wait（initialize 之后按宿主改写描述）。 */
 export function registerStandardTools(server: McpServer, scopes: Scopes, state: ToolHostState): { spawn: RegisteredTool; wait: RegisteredTool } {
   const { getHost, masterHost } = state;
+  const sessionOwner = createSessionOwner();
 
   const spawn = server.registerTool(
     'spawn',
@@ -158,12 +168,18 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
     async (a, extra) => {
       // Codex / Antigravity 的对话号由宿主随调用带来（不靠模型传）：以它为准，同一对话的子代理归一组
       const threadId = a.owner_token ? undefined : hostConversationId(getHost(), extra._meta);
-      const input = threadId ? { ...a, conversation_id: threadId } : a;
+      const sessionScoped = state.sessionScoped?.() === true;
+      const input = threadId
+        ? { ...a, conversation_id: threadId }
+        : sessionScoped && !a.owner_token && !a.conversation_id?.trim()
+          ? { ...a, owner_token: sessionOwner.get() }
+          : a;
       const r = await run(() => callDaemon('POST', '/api/tasks', { ...input, ...masterHost() }));
       if (r.isError) return r;
       state.onCatalogMaybeChanged?.();
       const spawned = JSON.parse(r.content[0]!.text) as Json;
       if (typeof spawned.owner_token === 'string' && spawned.owner_token) {
+        if (sessionScoped) sessionOwner.remember(spawned.owner_token);
         scopes.bind(spawned.owner_token, { label: a.conversation_title ?? a.owner_label, conversationId: input.conversation_id?.trim() });
       }
       if (!state.uiEnabled()) return r;
@@ -172,7 +188,14 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         // 主控也要看到面板地址：有内置浏览器的宿主（Claude 桌面）按服务说明把它开在右侧
         r.content[0]!.text = JSON.stringify({ ...spawned, panel_page_url: card.panel_page_url });
       }
-      return { ...r, structuredContent: card };
+      // Claude 只把 structuredContent 给模型（实测），所以只对它并进主控要用的字段（owner_token / latest_seq 等）；其余宿主保持只给卡片字段。
+      // Claude 另附 show_panel：服务说明离得太远，主控常改调 open_panel 弹小窗（Claude 桌面里用户看不到），就近再提醒一次
+      // 卡片 iframe 因此看得到 owner_token，但没有新增暴露：按 MCP Apps 规范宿主本就把整个结果（含上面的文字）发给它，
+      // 且它能调的 app_* 工具不需要令牌；卡片收到后立即丢弃（见 mcp-app/card.ts）
+      if (getHost() !== 'claude') return { ...r, structuredContent: card };
+      const forModel: Json = { ...spawned, ...(card.panel_page_url ? { panel_page_url: card.panel_page_url, show_panel: CLAUDE_SHOW_PANEL } : {}) };
+      r.content[0]!.text = JSON.stringify(forModel);
+      return { ...r, structuredContent: { ...forModel, ...card } };
     },
   );
 

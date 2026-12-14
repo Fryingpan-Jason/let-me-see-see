@@ -195,7 +195,7 @@ test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)�
   });
 });
 
-test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，改由 Daemon 弹独立小窗；spawn 卡片带「打开面板」地址', async (t) => {
+test('只声明标准 MCP Apps（Claude）：open_panel 不带面板 UI，改由 Daemon 弹独立小窗；spawn 卡片不带「打开面板」地址，只带面板页地址供提示', async (t) => {
   const opened: string[] = [];
   const s = await startTestServer(t, { openUiUrl: (u) => void opened.push(u) });
   const client = await connect(t, s.dataDir, UI, 'claude-ai');
@@ -205,16 +205,22 @@ test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，�
 
   const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
   const card = sp.structuredContent as { task_id: string; panel_url?: string; panel_page_url?: string };
-  assert.equal(card.panel_url, `http://127.0.0.1:${s.port}/open-panel?task=${card.task_id}&host=claude`);
+  assert.equal(card.panel_url, undefined, 'Claude 桌面拒绝本机链接：卡片不放「打开面板」按钮');
   const page = `http://127.0.0.1:${s.port}/?host=claude&task=${card.task_id}`;
   assert.equal(card.panel_page_url, page);
   assert.equal(JSON.parse(textOf(sp)).panel_page_url, page, '主控在文字结果里也看得到面板地址');
-  assert.match(client.getInstructions() ?? '', /built-in browser[\s\S]*panel_page_url/, '服务说明进主控提示词：有内置浏览器就开在里面');
-
+  const text = JSON.parse(textOf(sp)) as Record<string, unknown>;
+  for (const key of ['task_id', 'owner_token', 'latest_seq', 'state', 'panel_page_url']) {
+    assert.ok(text[key] !== undefined, key);
+    assert.deepEqual((sp.structuredContent as Record<string, unknown>)[key], text[key], `只看 structuredContent 的主控也拿得到 ${key}`);
+  }
+  assert.match(String(text.show_panel), /built-in browser[\s\S]*panel_page_url[\s\S]*do not call open_panel/i, 'Claude 的 spawn 结果就近提醒在内置浏览器打开面板');
+  assert.match(client.getInstructions() ?? '', /built-in browser[\s\S]*panel_page_url[\s\S]*bring the browser pane into view/, '服务说明进主控提示词：有内置浏览器就开在里面，并切到可见');
 
   const r = await client.callTool({ name: 'open_panel', arguments: { task_id: card.task_id } });
   assert.notEqual(r.isError, true);
   assert.match(textOf(r), /独立小窗/);
+  assert.match(textOf(r), new RegExp(`内置浏览器[\\s\\S]*/\\?host=claude&task=${card.task_id}`), 'Claude 调 open_panel 也给出面板地址，提醒在内置浏览器打开');
   assert.equal(r.structuredContent, undefined);
   assert.deepEqual(opened, [`http://127.0.0.1:${s.port}/?host=claude&task=${card.task_id}`]);
 
@@ -223,6 +229,18 @@ test('只声明标准 MCP Apps（Claude 等）：open_panel 不带面板 UI，�
   assert.equal(JSON.parse(textOf(quiet)).panel_page_url, page);
   assert.equal(opened.length, 1, 'window: false 不弹窗');
   assert.equal((await s.req('POST', '/api/panel/call', { body: { name: 'app_snapshot', args: { host: 'claude' } } })).body.pending_select_task_id, card.task_id);
+});
+
+test('只声明标准 MCP Apps（Claude 以外的小窗宿主）：卡片照旧带「打开面板」地址，structuredContent 只有卡片字段', async (t) => {
+  const s = await startTestServer(t, { openUiUrl: () => undefined });
+  const client = await connect(t, s.dataDir, UI, 'some-other-host');
+  const sp = await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:/work/proj', prompt: 'hi' } });
+  const card = sp.structuredContent as Record<string, unknown>;
+  assert.equal(card.panel_url, `http://127.0.0.1:${s.port}/open-panel?task=${String(card.task_id)}&host=some-other-host`);
+  assert.equal(card.owner_token, undefined, '只对 Claude 把主控字段并进 structuredContent');
+  assert.equal(card.latest_seq, undefined);
+  assert.equal(JSON.parse(textOf(sp)).show_panel, undefined, 'show_panel 只给 Claude');
+  assert.ok(JSON.parse(textOf(sp)).owner_token, '文字结果照旧带令牌');
 });
 
 test('conversation_id 与 conversation_title：多次 spawn 与 open_panel 确定性归组并透传可读标题', async (t) => {

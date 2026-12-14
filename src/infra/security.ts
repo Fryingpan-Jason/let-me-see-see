@@ -64,3 +64,8 @@ export function ownerGroupOf(ownerToken: string): string {
   const digest = createHash('sha256').update(ownerToken, 'utf8').digest('hex').slice(0, 16);
   return `grp_${digest}`;
 }
+
+/** 是不是上面那种公开分组号（主控常从 status 里拿它误当 owner_token）。 */
+export function isOwnerGroupId(value: unknown): boolean {
+  return typeof value === 'string' && /^grp_[0-9a-f]{16}$/.test(value.trim());
+}
