@@ -309,3 +309,50 @@ test('停用某家 Harness 后：modelCatalog 裁剪、spawn/reply/sendHumanTurn
   assert.deepEqual([deleted.deleted, deleted.nativeDeleted, nativeDeleteCalls], [true, false, 0]);
   assert.equal(s.registry.getTask(id), undefined);
 });
+
+test('回合结果 outcome：适配器报错的回合带 outcome=error，不传按 unknown；状态与轮数照旧（#4）', async (t) => {
+  const s = await startTestServer(t);
+  const { taskId: id } = await s.working();
+  s.adapter.last.cb.onTurnCompleted(s.adapter.last.generation, '[Codex 回合以错误结束：boom]', 'error');
+  await waitFor(() => s.registry.getTask(id)!.state !== 'working');
+  await s.settle(id);
+  assert.equal(s.registry.getTask(id)!.state, 'idle');
+  assert.equal(s.registry.getTask(id)!.autoRounds, 1, '出错的回合照旧计入无人值守轮数');
+  const q = s.events.query({ taskIds: [id], afterSeq: 0 });
+  assert.equal(q.status, 'ok');
+  const ended = (q.status === 'ok' ? q.events : []).filter((e) => e.type === 'turn_completed');
+  assert.equal(ended.at(-1)?.outcome, 'error');
+  assert.match(ended.at(-1)!.replyText!, /^\[Codex 回合以错误结束：boom\]/, '正文里的错误提示保留');
+
+  const reply = await s.req('POST', `/api/tasks/${id}/reply`, { body: { owner_token: s.registry.getTask(id)!.ownerToken, message: '再来' } });
+  assert.equal(reply.status, 200, reply.text);
+  await s.settle(id);
+  s.adapter.last.cb.onTurnCompleted(s.adapter.last.generation, '旧适配器不报 outcome');
+  await waitFor(() => s.registry.getTask(id)!.state !== 'working');
+  await s.settle(id);
+  const wait = await s.req('GET', `/api/events/wait?owner_token=${s.registry.getTask(id)!.ownerToken}&after_seq=0&timeout_seconds=0`);
+  const outcomes = (wait.body.events as Array<{ type: string; outcome?: string }>).filter((e) => e.type === 'turn_completed').map((e) => e.outcome);
+  assert.deepEqual(outcomes, ['error', 'unknown'], 'wait 结果里能直接看到 outcome');
+  const detail = await s.req('GET', `/api/tasks/${id}/panel-detail`);
+  assert.deepEqual((detail.body.turns as Array<{ outcome: string | null }>).map((x) => x.outcome).slice(-2), ['error', 'unknown'], '面板时间线同一状态');
+});
+
+test('配置核实：适配器报的结果落到任务卡片与对外视图；strict_config 随派发记下并传给适配器（#5）', async (t) => {
+  const s = await startTestServer(t);
+  const r = await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:\\work\\proj', prompt: 'x', model: 'opus', strict_config: true } });
+  assert.equal(r.status, 200, r.text);
+  const id = r.body.task_id as string;
+  assert.equal(s.adapter.last.opts.strictConfig, true);
+  s.adapter.last.cb.onSessionReady(s.adapter.last.generation, 'sess-x');
+  s.adapter.last.cb.onConfigCheck!(s.adapter.last.generation, { status: 'mismatch', requestedModel: 'opus', actualModel: 'sonnet', detail: '模型请求 opus，实际 sonnet' });
+  await s.settle(id);
+  assert.equal(s.registry.getTask(id)!.configCheck?.status, 'mismatch');
+  const list = await s.req('GET', `/api/tasks?task_id=${id}`);
+  const view = (list.body.tasks as Array<Record<string, any>>)[0]!;
+  assert.equal(view.strict_config, true);
+  assert.deepEqual(view.config_check, { status: 'mismatch', requested_model: 'opus', requested_effort: null, actual_model: 'sonnet', actual_effort: null, detail: '模型请求 opus，实际 sonnet' });
+  // 不开严格模式时不往适配器传
+  const plain = await s.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:\\work\\proj2', prompt: 'x' } });
+  assert.equal(plain.status, 200, plain.text);
+  assert.equal(s.adapter.last.opts.strictConfig, undefined);
+});

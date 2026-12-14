@@ -11,8 +11,8 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
-import type { AttachSpec, ModelOption, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
-import { formatDisplayModel, isAgyOrchestratorModel } from '../shared/model-catalog.js';
+import type { AttachSpec, ConfigCheck, ModelOption, TranscriptBlock, TranscriptMessage, TurnOutcome } from '../shared/types.js';
+import { formatDisplayModel, isAgyOrchestratorModel, splitAgyModel } from '../shared/model-catalog.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
@@ -71,6 +71,47 @@ export const CLIENT_CAPABILITIES = { fs: { readTextFile: false, writeTextFile: f
  */
 export function agyConfigUpdates(model?: string, effort?: string): Array<{ configId: string; value: string }> {
   return [...(model ? [{ configId: 'model', value: model }] : []), ...(effort ? [{ configId: 'thought_level', value: effort }] : [])];
+}
+
+/**
+ * 对比请求的模型 / 强度和 agy 回报的实际值（#5）。只核实明确指定的项；什么都没指定时返回 null。
+ * 模型比较基础 ID（`claude-opus-5-5-high` 拆成 `claude-opus-5-5` + `high`），强度取显式 effort 或模型后缀。
+ */
+export function checkAgyConfig(requested: { model?: string; effort?: string }, actual: RuntimeModelInfo, rejected: readonly string[]): ConfigCheck | null {
+  const req = requested.model ? splitAgyModel(requested.model) : null;
+  const reqEffort = requested.effort ?? req?.effort;
+  if (!req && !reqEffort) return null;
+  const act = actual.model ? splitAgyModel(actual.model) : null;
+  const actEffort = actual.effort ?? act?.effort;
+  const base: ConfigCheck = {
+    status: 'ok',
+    ...(requested.model ? { requestedModel: requested.model } : {}),
+    ...(reqEffort ? { requestedEffort: reqEffort } : {}),
+    ...(actual.model ? { actualModel: actual.model } : {}),
+    ...(actEffort ? { actualEffort: actEffort } : {}),
+  };
+  if (rejected.length > 0) return { ...base, status: 'rejected', detail: rejected.join('；') };
+  const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+  const diffs: string[] = [];
+  let missing = false;
+  if (req) {
+    if (!act) missing = true;
+    else if (!same(req.base, act.base)) diffs.push(`模型请求 ${req.base}，实际 ${act.base}`);
+  }
+  if (reqEffort) {
+    if (!actEffort) missing = true;
+    else if (!same(reqEffort, actEffort)) diffs.push(`强度请求 ${reqEffort}，实际 ${actEffort}`);
+  }
+  if (diffs.length > 0) return { ...base, status: 'mismatch', detail: diffs.join('；') };
+  if (missing) return { ...base, status: 'unverified', detail: 'agy 没有回报实际模型或强度' };
+  return base;
+}
+
+/** 严格模式下拒绝发送任务的原因；不拦就返回 null。没回报实际值（unverified）只告警不拦：拿不到值不等于设错了。 */
+export function strictConfigBlock(check: ConfigCheck | null): string | null {
+  if (!check || (check.status !== 'rejected' && check.status !== 'mismatch')) return null;
+  const what = check.status === 'rejected' ? `agy 拒绝了模型 / 强度设置：${check.detail ?? ''}` : `agy 回报的配置与请求不一致：${check.detail ?? ''}`;
+  return `严格模式：${what}。任务没有发送；可改用清单里的模型重新 spawn，或去掉 strict_config 接受当前配置。`;
 }
 
 /** 万一仍收到权限请求（理论上 --dangerously-skip-permissions 下不会）：选第一个“允许”选项，与全自动语义一致。 */
@@ -195,19 +236,26 @@ export function settleAgyTurn(generation: number, cb: AdapterCallbacks, state: A
   state.turnText = '';
   if (outcome instanceof Error) {
     if (OVERLOAD_RE.test(outcome.message)) cb.onQuotaExhausted(generation, `agy：${outcome.message}`);
-    else cb.onTurnCompleted(generation, `[agy 回合以错误结束：${outcome.message}]${text ? `\n${text}` : ''}`);
+    else cb.onTurnCompleted(generation, `[agy 回合以错误结束：${outcome.message}]${text ? `\n${text}` : ''}`, 'error');
     return;
   }
   const stop = outcome.stopReason ?? 'end_turn';
   if (stop === 'end_turn' && isOverloadNotice(text)) {
     cb.onQuotaExhausted(generation, `agy：${text}`); // 假 end_turn：正文其实是过载 / 限流报错
   } else if (stop === 'cancelled') {
-    cb.onTurnCompleted(generation, `[agy 回合被取消]${text ? `\n${text}` : ''}`);
+    cb.onTurnCompleted(generation, `[agy 回合被取消]${text ? `\n${text}` : ''}`, 'cancelled');
   } else if (stop !== 'end_turn') {
-    cb.onTurnCompleted(generation, `[agy 回合结束：${stop}]${text ? `\n${text}` : ''}`);
+    cb.onTurnCompleted(generation, `[agy 回合结束：${stop}]${text ? `\n${text}` : ''}`, agyStopOutcome(stop));
   } else {
-    cb.onTurnCompleted(generation, text);
+    cb.onTurnCompleted(generation, text, 'success');
   }
+}
+
+/** ACP 的其余 stopReason：撞上 token / 轮数上限算没写完，模型拒答算出错，认不出的不猜。 */
+function agyStopOutcome(stop: string): TurnOutcome {
+  if (stop === 'max_tokens' || stop === 'max_turn_requests') return 'incomplete';
+  if (stop === 'refusal') return 'error';
+  return 'unknown';
 }
 
 /** session/load 重放的 session/update 序列 → 统一历史消息（同一角色的连续 chunk 合并成一条）。 */
@@ -306,6 +354,9 @@ export async function initializeAcp(peer: JsonRpcPeer): Promise<number> {
   }
 }
 
+/** 严格模式拦下发送：进程带着这条原因退出（不冠「握手失败」）。 */
+class StrictConfigError extends Error {}
+
 async function closeProc(proc: AgyProcess): Promise<void> {
   proc.guarded.child.stdin!.end();
   let timer: NodeJS.Timeout | undefined;
@@ -323,8 +374,9 @@ export class AgyAdapter implements HarnessAdapter {
     const onUpdate = createAgyUpdateHandler(generation, cb, state);
     let expectedExit = false;
     let handshakeError: string | undefined;
+    let strictReason: string | undefined; // 放最前：上报时会截断，原因不能被 stderr 挤掉
     const proc = spawnAgy(opts.cwd, opts.agyDisableDefaultCustomizations === true, onUpdate, (code, extra) => {
-      const tail = [proc.stderrTail(), handshakeError, extra].filter(Boolean).join('\n').trim();
+      const tail = [strictReason, proc.stderrTail(), handshakeError, extra].filter(Boolean).join('\n').trim();
       cb.onProcessExited(generation, code, expectedExit, tail || undefined);
     });
     const { peer, guarded } = proc;
@@ -340,21 +392,36 @@ export class AgyAdapter implements HarnessAdapter {
         state.sessionId = r.sessionId;
         runtime = agyRuntimeInfo(r);
       }
+      const rejected: string[] = [];
       for (const u of agyConfigUpdates(opts.model, opts.effort)) {
-        // 失败只告知，不中断会话
+        // 默认失败只告知、照常发送；严格模式在下面拦
         await peer.request('session/set_config_option', { sessionId: state.sessionId, ...u }, HANDSHAKE_TIMEOUT_MS).then(
           (r) => {
             const next = agyRuntimeInfo(r);
             if (next.model) runtime = next;
           },
-          (e: Error) => cb.onActivity(generation, `设置 ${u.configId}=${u.value} 失败：${e.message}`, 'set_config_option', 'failed'),
+          (e: Error) => {
+            rejected.push(`${u.configId}=${u.value}：${e.message}`);
+            cb.onActivity(generation, `设置 ${u.configId}=${u.value} 失败：${e.message}`, 'set_config_option', 'failed');
+          },
         );
       }
+      // 先报会话号：严格模式拦下时任务仍有会话，回到待命并发 turn_failed（新建与恢复同一条规则），而不是变成启动失败
       cb.onSessionReady(generation, state.sessionId!);
       if (runtime.model || runtime.effort) cb.onRuntimeInfo?.(generation, runtime);
+      const check = checkAgyConfig({ ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}) }, runtime, rejected);
+      if (check) {
+        cb.onConfigCheck?.(generation, check);
+        if (check.status === 'mismatch' || check.status === 'unverified') {
+          cb.onActivity(generation, check.status === 'mismatch' ? `配置与请求不一致：${check.detail}` : '没能核实实际模型 / 强度', 'set_config_option', 'failed');
+        }
+      }
+      const block = opts.strictConfig ? strictConfigBlock(check) : null;
+      if (block) throw new StrictConfigError(block);
     })();
     ready.catch((err: Error) => {
-      handshakeError = `agy 握手失败：${err.message}`;
+      if (err instanceof StrictConfigError) strictReason = err.message;
+      else handshakeError = `agy 握手失败：${err.message}`;
       void guarded.forceKillTree();
     });
 

@@ -10,7 +10,9 @@ import {
   AgyAdapter,
   answerPermissionRequest,
   buildAgyArgs,
+  checkAgyConfig,
   createAgyUpdateHandler,
+  strictConfigBlock,
   initializeAcp,
   settleAgyTurn,
   type AgyTurnState,
@@ -100,14 +102,43 @@ test('settleAgyTurn：正常 end_turn；短正文是过载 / 限流的“假 end
     assert.equal(h.state.turnText, '', '每回合结束清空累计文本');
     return h.calls[0];
   };
-  assert.deepEqual(settle('PAPAYA-5', { stopReason: 'end_turn' }), ['done', 'PAPAYA-5']);
+  assert.deepEqual(settle('PAPAYA-5', { stopReason: 'end_turn' }), ['done', 'PAPAYA-5', 'success']);
   assert.equal(settle('Error: server_overloaded, please retry later', { stopReason: 'end_turn' })![0], 'quota');
   assert.equal(settle('429 Too Many Requests: RESOURCE_EXHAUSTED', { stopReason: 'end_turn' })![0], 'quota');
   assert.equal(settle(`HTTP 429 的含义是请求过多。${'详细解释'.repeat(120)}`, { stopReason: 'end_turn' })![0], 'done');
-  assert.deepEqual(settle('1\n2', { stopReason: 'cancelled' }), ['done', '[agy 回合被取消]\n1\n2']);
-  assert.deepEqual(settle('', { stopReason: 'max_tokens' }), ['done', '[agy 回合结束：max_tokens]']);
+  assert.deepEqual(settle('1\n2', { stopReason: 'cancelled' }), ['done', '[agy 回合被取消]\n1\n2', 'cancelled']);
+  assert.deepEqual(settle('', { stopReason: 'max_tokens' }), ['done', '[agy 回合结束：max_tokens]', 'incomplete']);
+  assert.deepEqual(settle('', { stopReason: 'max_turn_requests' })![2], 'incomplete');
+  assert.deepEqual(settle('', { stopReason: 'refusal' })![2], 'error');
+  assert.deepEqual(settle('', { stopReason: 'something_new' })![2], 'unknown');
   assert.equal(settle('', new Error('model is overloaded'))![0], 'quota');
-  assert.deepEqual(settle('', new Error('invalid session')), ['done', '[agy 回合以错误结束：invalid session]']);
+  assert.deepEqual(settle('', new Error('invalid session')), ['done', '[agy 回合以错误结束：invalid session]', 'error']);
+});
+
+test('checkAgyConfig / strictConfigBlock：只核实明确指定的项，拒绝 / 不一致拦、没回报只告警（#5）', () => {
+  // 没指定什么都不核实
+  assert.equal(checkAgyConfig({}, { model: 'gemini-4-neon-high' }, []), null);
+  // 带档位后缀的模型：基础模型与档位都对上
+  const ok = checkAgyConfig({ model: 'claude-opus-5-5-high' }, { model: 'claude-opus-5-5-high', effort: 'high' }, []);
+  assert.equal(ok?.status, 'ok');
+  assert.equal(ok?.requestedEffort, 'high');
+  assert.equal(strictConfigBlock(ok), null);
+  // 显式拒绝
+  const rejected = checkAgyConfig({ model: 'gemini-9-x' }, {}, ['model=gemini-9-x：unknown model']);
+  assert.equal(rejected?.status, 'rejected');
+  assert.match(strictConfigBlock(rejected)!, /严格模式：agy 拒绝了模型 \/ 强度设置：model=gemini-9-x：unknown model/);
+  // 回报不一致：模型不同，或强度不同
+  const otherModel = checkAgyConfig({ model: 'claude-opus-5-5', effort: 'high' }, { model: 'gemini-4-hydrogen-high', effort: 'high' }, []);
+  assert.equal(otherModel?.status, 'mismatch');
+  assert.match(otherModel!.detail!, /模型请求 claude-opus-5-5，实际 gemini-4-hydrogen/);
+  const otherEffort = checkAgyConfig({ model: 'gemini-4-neon-high' }, { model: 'gemini-4-neon-low' }, []);
+  assert.equal(otherEffort?.status, 'mismatch');
+  assert.match(otherEffort!.detail!, /强度请求 high，实际 low/);
+  assert.match(strictConfigBlock(otherEffort)!, /^严格模式：agy 回报的配置与请求不一致/);
+  // 设置没报错但没回报实际值：未核实，严格模式也不拦
+  const unverified = checkAgyConfig({ model: 'gemini-4-neon', effort: 'high' }, {}, []);
+  assert.equal(unverified?.status, 'unverified');
+  assert.equal(strictConfigBlock(unverified), null);
 });
 
 test('settleAgyTurn：短回复里的数字和限流术语原样交付，服务端通知仍触发额度事件', () => {
@@ -118,7 +149,7 @@ test('settleAgyTurn：短回复里的数字和限流术语原样交付，服务�
     return h.calls.at(-1);
   };
   for (const text of ['共 429 条记录。', 'p = 0.429', 'Error: 0.429', 'HTTP 429 的含义是请求过多。', '已修复 rate limit 日志', 'Use the overloaded method.']) {
-    assert.deepEqual(settle(text), ['done', text]);
+    assert.deepEqual(settle(text), ['done', text, 'success']);
   }
   for (const text of ['RESOURCE_EXHAUSTED: quota exceeded', 'HTTP 429 Too Many Requests', 'Rate limit exceeded. Please retry.', 'API Error: 429', 'The model is overloaded.']) {
     assert.equal(settle(text)?.[0], 'quota', text);

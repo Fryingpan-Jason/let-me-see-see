@@ -38,6 +38,8 @@ export interface Turn {
   completed_at: string | null;
   interrupted: boolean;
   error: string | null;
+  /** 客户端怎么结束这一轮：success / error / cancelled / incomplete / unknown；旧回合没有。 */
+  outcome?: string | null;
 }
 
 export interface Detail {

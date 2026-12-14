@@ -66,7 +66,7 @@ test('正常回合：turn/started 记回合号，delta 逐段上屏，turn/compl
     threadId: 'th',
     turn: { id: 't1', status: 'completed', error: null, items: [{ type: 'agentMessage', text: '想一想', phase: 'commentary' }, { type: 'agentMessage', text: 'MANGO-3', phase: 'final_answer' }] },
   });
-  assert.deepEqual(h.calls, [['delta', 'MAN'], ['delta', 'GO-3'], ['done', 'MANGO-3']]);
+  assert.deepEqual(h.calls, [['delta', 'MAN'], ['delta', 'GO-3'], ['done', 'MANGO-3', 'success']]);
   assert.equal(h.state.activeTurnId, null);
 });
 
@@ -91,7 +91,7 @@ test('额度用尽：turn 失败且 codexErrorInfo 属额度类 → onQuotaExhau
     const h = handler();
     h.on('error', { error: { message: 'busy', codexErrorInfo: 'serverOverloaded' }, willRetry: true, threadId: 'th', turnId: 't' });
     h.on('turn/completed', { turn: { id: 't', status: 'completed', items: [{ type: 'agentMessage', text: 'ok' }] } });
-    assert.deepEqual(h.calls, [['done', 'ok']], '会重试的错误不影响最终成功');
+    assert.deepEqual(h.calls, [['done', 'ok', 'success']], '会重试的错误不影响最终成功');
   }
   for (const info of ['usageLimitExceeded', 'rateLimitExceeded', 'serverOverloaded']) {
     const h = handler();
@@ -101,13 +101,13 @@ test('额度用尽：turn 失败且 codexErrorInfo 属额度类 → onQuotaExhau
   {
     const h = handler();
     h.on('turn/completed', { turn: { id: 't', status: 'failed', items: [], error: { message: 'sandbox denied', codexErrorInfo: 'sandboxError' } } });
-    assert.deepEqual(h.calls, [['done', '[Codex 回合以错误结束：sandbox denied]']]);
+    assert.deepEqual(h.calls, [['done', '[Codex 回合以错误结束：sandbox denied]', 'error']]);
   }
   {
     const h = handler();
     h.on('item/agentMessage/delta', { delta: '1\n2\n' });
     h.on('turn/completed', { turn: { id: 't', status: 'interrupted', items: [] } });
-    assert.deepEqual(h.calls.at(-1), ['done', '[Codex 回合被打断]\n1\n2']);
+    assert.deepEqual(h.calls.at(-1), ['done', '[Codex 回合被打断]\n1\n2', 'cancelled']);
   }
 });
 
@@ -125,11 +125,11 @@ test('finalText 只认本轮最终 agentMessage：turn.items 为空时，中间 
     h.on('item/agentMessage/delta', { itemId: 'f', delta: '改好了' });
     h.on('item/completed', { item: { type: 'agentMessage', id: 'f', text: '改好了', phase: 'final_answer' } });
     h.on('turn/completed', done);
-    assert.deepEqual(h.calls.at(-1), ['done', '改好了']);
+    assert.deepEqual(h.calls.at(-1), ['done', '改好了', 'success']);
     // 下一回合不带上一回合的残留
     h.on('item/agentMessage/delta', { itemId: 'n', delta: '第二轮' });
     h.on('turn/completed', done);
-    assert.deepEqual(h.calls.at(-1), ['done', '第二轮']);
+    assert.deepEqual(h.calls.at(-1), ['done', '第二轮', 'success']);
   }
   {
     const h = handler(); // 没有 phase 标记：取最后一条消息
@@ -137,7 +137,7 @@ test('finalText 只认本轮最终 agentMessage：turn.items 为空时，中间 
     h.on('item/agentMessage/delta', { itemId: 'b', delta: '结' });
     h.on('item/agentMessage/delta', { itemId: 'b', delta: '论' });
     h.on('turn/completed', done);
-    assert.deepEqual(h.calls.at(-1), ['done', '结论']);
+    assert.deepEqual(h.calls.at(-1), ['done', '结论', 'success']);
   }
 });
 

@@ -119,7 +119,9 @@ Daemon 启动防双开竞态（`startDaemon`）：
 
 - Claude 的流里偶尔混入坏行，解析要容忍。打断后退出码 1 是正常的。
 - Codex 关闭前要发 `thread/unsubscribe`；默认显式传 `serviceTier: "default"`。
-- agy 过载时可能返回看似正常的 `end_turn`，要识别成额度用尽；模型在会话建好后用 `session/set_config_option` 设。
+- agy 过载时可能返回看似正常的 `end_turn`，要识别成额度用尽；模型在会话建好后用 `session/set_config_option` 设。设完按回报值核实（`checkAgyConfig`），结果记在任务卡片的 `configCheck`（视图 `config_check`：`ok` / `mismatch` / `rejected` / `unverified`）；默认照常发送，派发时带 `strict_config` 的任务在 `rejected` / `mismatch` 时不发送，进程带原因退出，任务回待命并发 `turn_failed`（新建与恢复同一条规则；`unverified` 只告警不拦）。
+
+回合结束统一经 `onTurnCompleted(generation, finalText, outcome)` 上报：`outcome` 只说明客户端怎么返回（`success` / `error` / `cancelled` / `incomplete` / `unknown`，不传记 `unknown`），正文里的错误前缀照旧保留。它随 `turn_completed` / `round_limit_reached` 事件进 `wait`、面板时间线与回放；出错的回合照旧计入无人值守轮数。进程崩溃仍走 `turn_failed`，额度仍走 `quota_exhausted`。
 
 ## 安装与开关（`src/setup/`）
 

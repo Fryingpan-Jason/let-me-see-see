@@ -4,7 +4,7 @@
 // - 纯函数，无状态；REST 路由、面板动作与 WebSocket 推送共用同一份视图，字段形状只在这里定义。
 // - taskView 只在记录里本来带 ownerToken 时才附 owner_group（令牌的不可逆分组号），不会把令牌本身送出去。
 
-import type { HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
+import type { ConfigCheck, HandbackPackage, HubEvent, PanelTurnItem, TaskRecord, UiStreamMessage } from '../shared/types.js';
 import { HARNESSES, isHarnessId } from '../shared/harnesses.js';
 import { formatDisplayModel } from '../shared/model-catalog.js';
 import { ownerGroupOf } from '../infra/security.js';
@@ -45,6 +45,8 @@ export function taskView(
     display_model: t.displayModel ?? (t.resolvedModel ? formatDisplayModel(t.harness, t.resolvedModel) : null),
     resolved_effort: t.resolvedEffort ?? null,
     resolved_fast: t.resolvedFast ?? null,
+    strict_config: t.strictConfig === true,
+    config_check: t.configCheck ? configCheckView(t.configCheck) : null,
     master_host: t.masterHost ?? null,
     conversation_id: t.conversationId ?? null,
     conversation_title: t.conversationTitle ?? null,
@@ -72,6 +74,17 @@ export function taskView(
   };
 }
 
+function configCheckView(c: ConfigCheck): Record<string, unknown> {
+  return {
+    status: c.status,
+    requested_model: c.requestedModel ?? null,
+    requested_effort: c.requestedEffort ?? null,
+    actual_model: c.actualModel ?? null,
+    actual_effort: c.actualEffort ?? null,
+    detail: c.detail ?? null,
+  };
+}
+
 export function eventView(e: HubEvent): Record<string, unknown> {
   return {
     seq: e.seq,
@@ -84,6 +97,7 @@ export function eventView(e: HubEvent): Record<string, unknown> {
     ...(e.humanNote !== undefined ? { human_note: e.humanNote } : {}),
     ...(e.conflictFiles !== undefined ? { conflict_files: e.conflictFiles } : {}),
     ...(e.error !== undefined ? { error: e.error } : {}),
+    ...(e.outcome !== undefined ? { outcome: e.outcome } : {}),
     // userText / steps 只供时间线回填，不进事件视图（免得主控把自己的指令又读一遍）
     ...(e.actor !== undefined ? { actor: e.actor } : {}),
     ...(e.files !== undefined ? { files: e.files } : {}),
@@ -127,6 +141,7 @@ export function turnView(t: PanelTurnItem): Record<string, unknown> {
     completed_at: t.completedAt,
     interrupted: t.interrupted,
     error: t.error ?? null,
+    outcome: t.outcome ?? null,
   };
 }
 

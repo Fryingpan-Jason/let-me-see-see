@@ -50,6 +50,7 @@ export interface SpawnInput {
   profile?: string;
   parentTaskId?: string;
   fast?: boolean;
+  strictConfig?: boolean;
   masterHost?: string;
   masterSessionId?: string;
   conversationId?: string;
@@ -112,6 +113,7 @@ export class TaskOrchestrator {
       ...(input.model ? { model: input.model.trim() } : {}),
       ...(input.effort ? { effort: parseEffort(input.effort) } : {}),
       fast: input.fast === true,
+      ...(input.strictConfig === true ? { strictConfig: true } : {}),
       ...(input.masterHost?.trim() ? { masterHost: truncateText(input.masterHost.trim(), MAX_NAME_CHARS).text } : {}),
       ...(input.masterSessionId?.trim() ? { masterSessionId: truncateText(input.masterSessionId.trim(), MAX_OWNER_TOKEN_CHARS).text } : {}),
       ...(conversationId ? { conversationId } : {}),

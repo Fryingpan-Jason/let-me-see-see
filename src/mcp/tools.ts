@@ -163,6 +163,10 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         profile: z.string().optional(),
         owner_label: z.string().optional(),
         fast: z.boolean().optional().describe('Codex only, costs extra'),
+        strict_config: z
+          .boolean()
+          .optional()
+          .describe('agy only: do not run the prompt if the requested model/effort is rejected or reported differently (for model-comparison work)'),
       },
     },
     async (a, extra) => {

@@ -95,6 +95,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           ...optStr(b, 'conversation_id', 'conversationId'),
           ...optStr(b, 'conversation_title', 'conversationTitle'),
           fast: optBool(b, 'fast') === true,
+          ...(optBool(b, 'strict_config') === true ? { strictConfig: true } : {}),
         });
         windows.maybeAutoOpenUi();
         sendJson(res, 200, {

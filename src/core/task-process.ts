@@ -53,6 +53,7 @@ export class TaskProcess {
           ...(task.model ? { model: task.model } : {}),
           ...(task.effort ? { effort: task.effort } : {}),
           fast: task.fast === true,
+          ...(task.strictConfig ? { strictConfig: true } : {}),
           name: task.name,
           ...(profileDir ? { profileDir } : {}),
           agyDisableDefaultCustomizations: cfg.agyDisableDefaultCustomizations,
@@ -107,6 +108,13 @@ export class TaskProcess {
           await ctx.save(task);
         }),
 
+      onConfigCheck: (gen, check) =>
+        run(gen, 'onConfigCheck', async (task) => {
+          if (JSON.stringify(task.configCheck) === JSON.stringify(check)) return;
+          task.configCheck = check;
+          await ctx.save(task);
+        }),
+
       onThinking: (gen, text) =>
         run(gen, 'onThinking', (task, rt) => {
           if (rt.turn) appendThinking(rt.turn, text);
@@ -149,21 +157,23 @@ export class TaskProcess {
           if (rt.turn) addTurnFiles(rt.turn, [normalizedPath]);
         }),
 
-      onTurnCompleted: (gen, finalText) =>
+      onTurnCompleted: (gen, finalText, rawOutcome) =>
         run(gen, 'onTurnCompleted', async (task, rt) => {
           if (task.state !== 'working') {
             ctx.log(`任务 #${taskId} 在 ${task.state} 态收到回合结束，按规则丢弃`); // 含 handing_off 期间自然结束的回合
             return;
           }
           clearTimeout(rt.watchdogTimer);
+          const outcome = rawOutcome ?? 'unknown';
           if (isPanelTurn(task)) {
             const turn = rt.turn ?? turns.beginTurn(task, rt, 'human', '');
             if (rt.finishingTurn === turn) return;
             rt.finishingTurn = turn;
-            turns.finishHumanTurn(taskId, task.cwd, turn, finalText);
+            turns.finishHumanTurn(taskId, task.cwd, turn, finalText, outcome);
             return;
           }
-          const fields = turns.endTurn(rt, { finalText });
+          // 出错 / 取消的回合照旧计入无人值守轮数：反复失败时也会停在上限，不会无限重试
+          const fields = turns.endTurn(rt, { finalText, outcome });
           ctx.flushTouched(task, rt);
           const cfg = ctx.config.get();
           const reply = truncateText(finalText, cfg.maxWaitTextChars);
@@ -179,6 +189,7 @@ export class TaskProcess {
           await ctx.save(task);
           await ctx.emit(task, hitLimit ? 'round_limit_reached' : 'turn_completed', {
             ...fields,
+            outcome,
             replyText: reply.text,
             ...(reply.truncated ? { truncated: true } : {}),
             ...(conflicts.length > 0 ? { conflictFiles: conflicts } : {}),
