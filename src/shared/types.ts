@@ -113,7 +113,8 @@ export interface TaskRecord {
   interruptedMidTurn?: boolean; // 接手时打断了进行中的回合
   archived?: boolean; // 仅影响面板分组；任务本身没有终点
   lastHandbackId?: string | null;
-  lastPrompt: string; // 供 quota_exhausted [重试] 原样重发
+  lastPrompt: string; // 主控指令原文，供时间线和限额重试使用
+  retryAuthWrapper?: string; // 首轮派发时的授权语，旧任务或未启用时缺省
   lastTurnSummary: string;
   lastError?: string;
   touchedFiles: string[];
