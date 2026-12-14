@@ -17,7 +17,7 @@ import type { AttachSpec, ModelOption, TranscriptBlock, TranscriptMessage } from
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
-import { resolveRealExe } from '../infra/win-process.js';
+import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import {
   isSessionUuid,
   type AdapterCallbacks,
@@ -519,12 +519,12 @@ export class CodexAdapter implements HarnessAdapter {
     }
   }
 
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string; fast?: boolean }, lookupEnv?: ExeLookupEnv): AttachSpec {
     const home = codexHome(opts.profileDir);
     return {
       taskId: opts.taskId,
       cwd: opts.cwd,
-      exe: resolveRealExe('codex'),
+      exe: resolveRealExe('codex', lookupEnv),
       args: [
         ...muteMcpArgs(codexDisabledMcpSections(home)),
         ...(opts.fast ? [] : ['-c', 'service_tier="default"']),

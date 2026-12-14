@@ -2,6 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import type { AdapterCallbacks, HarnessAdapter, RuntimeModelInfo } from '../../src/adapters/adapter.js';
 import { AgyAdapter, agyRuntimeInfo, buildAgyDeleteArgs, createAgyUpdateHandler } from '../../src/adapters/agy.js';
 import { ClaudeAdapter, buildClaudeArgs, createClaudeStreamParser } from '../../src/adapters/claude.js';
@@ -77,8 +78,9 @@ test('原生能力如实声明：Claude 没有归档 / 删除；agy 只有删除
   assert.equal(typeof new CodexAdapter().archiveSession, 'function');
 });
 
-test('Codex 原生终端接手：默认带 service_tier="default"，fast 任务不带', { skip: process.platform !== 'win32' }, () => {
-  const spec = (fast: boolean) => new CodexAdapter().buildAttachSpec({ taskId: '1', cwd: 'd:\\w', sessionId: ID, fast }).args;
+test('Codex 原生终端接手：默认带 service_tier="default"，fast 任务不带', { skip: process.platform !== 'win32' }, async (t) => {
+  const { dir, lookupEnv } = await makeAttachFixture(t, 'codex.exe');
+  const spec = (fast: boolean) => new CodexAdapter().buildAttachSpec({ taskId: '1', cwd: 'd:\\w', sessionId: ID, profileDir: dir, fast }, lookupEnv).args;
   assert.ok(spec(false).includes('service_tier="default"'));
   assert.ok(!spec(true).includes('service_tier="default"'));
 });

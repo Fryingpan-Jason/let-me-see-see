@@ -16,7 +16,7 @@ import { formatDisplayModel, isAgyOrchestratorModel } from '../shared/model-cata
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
-import { resolveRealExe } from '../infra/win-process.js';
+import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import {
   isSessionUuid,
   type AdapterCallbacks,
@@ -450,11 +450,11 @@ export class AgyAdapter implements HarnessAdapter {
   }
 
   /** 交互式原生接手：agy --resume <sessionId> --dangerously-skip-permissions（实测 agy --help）。 */
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }, lookupEnv?: ExeLookupEnv): AttachSpec {
     return {
       taskId: opts.taskId,
       cwd: opts.cwd,
-      exe: resolveRealExe('agy'),
+      exe: resolveRealExe('agy', lookupEnv),
       args: ['--resume', opts.sessionId, '--dangerously-skip-permissions'],
       envExtra: { LMSS_CHILD: '1' },
     };

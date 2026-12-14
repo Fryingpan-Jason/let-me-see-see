@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import { ClaudeAdapter, buildClaudeArgs, createClaudeStreamParser, toTranscriptMessage, userTurnLine } from '../../src/adapters/claude.js';
 import { extractLatestAssistantText, type AdapterCallbacks } from '../../src/adapters/adapter.js';
 import { safeParseJsonLine } from '../../src/shared/protocol-utils.js';
@@ -45,10 +46,11 @@ test('参数：全自动 + 空 MCP 配置（纯 JSON，无单引号）+ 新会�
   assert.deepEqual(JSON.parse(userTurnLine('第一行\n"引号"')), { type: 'user', message: { role: 'user', content: '第一行\n"引号"' } });
 });
 
-test('buildAttachSpec：交互式接手也全自动（--dangerously-skip-permissions）并注入 LMSS_CHILD=1', { skip: process.platform !== 'win32' }, () => {
-  const spec = new ClaudeAdapter().buildAttachSpec({ taskId: '3', cwd: 'd:\\work', sessionId: SID });
+test('buildAttachSpec：交互式接手也全自动（--dangerously-skip-permissions）并注入 LMSS_CHILD=1', { skip: process.platform !== 'win32' }, async (t) => {
+  const { exe, lookupEnv } = await makeAttachFixture(t, 'claude.exe');
+  const spec = new ClaudeAdapter().buildAttachSpec({ taskId: '3', cwd: 'd:\\work', sessionId: SID }, lookupEnv);
   assert.deepEqual(spec.args, ['--dangerously-skip-permissions', '--resume', SID]);
-  assert.match(spec.exe, /claude\.exe$/i);
+  assert.equal(spec.exe, exe);
   assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
   assert.equal(spec.cwd, 'd:\\work');
 });
