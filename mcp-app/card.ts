@@ -83,7 +83,7 @@ function showFeedback(text: string): void {
 /** 面板提示（Claude）：右侧 Browser，或托盘 / 浏览器打开本机地址（地址取自 panel_page_url 的源）。 */
 function panelTip(page: string): string {
   const origin = /^https?:\/\/[^/?#]+/.exec(page)?.[0] ?? '';
-  return `面板在右侧：点侧栏的 Browser 查看；没有的话右键托盘图标「打开「让我看看」」${origin ? `，或在浏览器打开 ${origin}` : ''}`;
+  return `看面板：Code 会话点右侧的 Browser；没有的话右键托盘图标「打开「让我看看」」${origin ? `，或在浏览器打开 ${origin}` : ''}`;
 }
 
 function render(): void {

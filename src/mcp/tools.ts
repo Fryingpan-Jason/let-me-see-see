@@ -297,14 +297,23 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       description: TOOL_DESCRIPTIONS.claim,
       inputSchema: { task_id: taskIdSchema, owner_token: z.string().optional(), owner_label: z.string().optional() },
     },
-    (a) =>
-      run(() =>
+    async (a) => {
+      // 与 spawn 同一套会话令牌：认领来的任务要和本会话派的归一组，一次 wait 才收得齐
+      const sessionScoped = state.sessionScoped?.() === true;
+      const ownerToken = a.owner_token || (sessionScoped ? sessionOwner.get() : undefined);
+      const r = await run(() =>
         callDaemon('POST', `/api/tasks/${idOf(a.task_id)}/claim`, {
-          ...(a.owner_token ? { owner_token: a.owner_token } : {}),
+          ...(ownerToken ? { owner_token: ownerToken } : {}),
           ...(a.owner_label ? { owner_label: a.owner_label } : {}),
           ...masterHost(),
         }),
-      ),
+      );
+      if (!r.isError && sessionScoped) {
+        const claimed = JSON.parse(r.content[0]!.text) as Json;
+        if (typeof claimed.owner_token === 'string' && claimed.owner_token) sessionOwner.remember(claimed.owner_token);
+      }
+      return r;
+    },
   );
 
   return { spawn, wait };

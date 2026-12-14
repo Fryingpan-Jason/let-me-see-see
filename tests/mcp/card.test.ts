@@ -105,7 +105,7 @@ test('Claude 卡片：不放「打开面板」按钮，提示右侧 Browser、�
   const c = await openCard({}, CAPS, false);
   await flush();
   assert.equal(c.root.find('card-open'), undefined);
-  assert.equal(c.root.find('card-tip')!.textContent, '面板在右侧：点侧栏的 Browser 查看；没有的话右键托盘图标「打开「让我看看」」，或在浏览器打开 http://127.0.0.1:43900');
+  assert.equal(c.root.find('card-tip')!.textContent, '看面板：Code 会话点右侧的 Browser；没有的话右键托盘图标「打开「让我看看」」，或在浏览器打开 http://127.0.0.1:43900');
   assert.deepEqual(c.asked(), []);
   assert.ok(!JSON.stringify(c.sent).includes('own_secret'));
 });

@@ -25,7 +25,7 @@ export function createSessionOwner() {
   let token: string | undefined;
   return {
     get: (): string => (token ??= `own_${crypto.randomUUID().replace(/-/g, '')}`),
-    /** spawn 成功后记下实际用的令牌：会话恢复后主控传回旧令牌，之后漏传也跟着它走。 */
+    /** spawn / claim 成功后记下实际用的令牌：会话恢复后主控传回旧令牌，之后漏传也跟着它走。 */
     remember(used: string): void {
       token = used;
     },

@@ -259,6 +259,30 @@ test('Claude Code 没有对话号：同一 MCP 进程里漏传 owner_token 的 s
   assert.notEqual((await spawnVia(chat)).owner_token, (await spawnVia(chat)).owner_token);
 });
 
+test('Claude Code 漏传 owner_token 的 claim：认领进本会话组；传了的以传的为准；失败不污染', async (t) => {
+  const s = await startTestServer(t);
+  const other = await spawnVia(await connectAs(t, s.dataDir, 'claude-code'));
+  const client = await connectAs(t, s.dataDir, 'claude-code');
+  const claim = async (args: Record<string, unknown>) => {
+    const r = await client.callTool({ name: 'claim', arguments: args });
+    return { isError: r.isError === true, text: (r.content as Array<{ text: string }>)[0]!.text };
+  };
+  const tokenOf = (r: { text: string }): string => (JSON.parse(r.text) as Spawned).owner_token;
+
+  // 先认领后派发（会话恢复、令牌丢了）：两者归一组
+  const owner = tokenOf(await claim({ task_id: other.task_id }));
+  assert.notEqual(owner, other.owner_token);
+  assert.equal((await spawnVia(client)).owner_token, owner);
+
+  // 显式传的令牌照用，之后漏传跟着它
+  assert.equal(tokenOf(await claim({ task_id: other.task_id, owner_token: 'own_resumed' })), 'own_resumed');
+  assert.equal((await spawnVia(client)).owner_token, 'own_resumed');
+
+  // 认领失败不改记住的令牌
+  assert.equal((await claim({ task_id: '999999', owner_token: 'own_wrong' })).isError, true);
+  assert.equal((await spawnVia(client)).owner_token, 'own_resumed');
+});
+
 test('wait 误传 owner_group（grp_…）：立刻报错并指明改用 owner_token 或 task_ids，不空等', async (t) => {
   const s = await startTestServer(t);
   const client = await connectAs(t, s.dataDir, 'claude-code');

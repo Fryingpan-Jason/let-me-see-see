@@ -124,7 +124,7 @@ export function registerAppSurface(
         // 同时给出面板地址，让有内置浏览器的主控（Claude 桌面）在自己的浏览器里打开并切到可见
         const claudePage = getHost() === 'claude' ? await panelPageUrl('claude', wanted) : null;
         const claudeHint = claudePage
-          ? `\n如果你有内置浏览器（Claude 桌面），这个小窗用户在本会话里看不到：现在就把内置浏览器导航到 ${claudePage}（已有「让我看看」标签就在那个标签里导航），并把浏览器窗格切到可见。`
+          ? `\n如果你有内置浏览器（Claude 桌面），以它里面的面板为准（上面说的小窗未必在本会话用户眼前）：现在就把内置浏览器导航到 ${claudePage}（已有「让我看看」标签就在那个标签里导航），并把浏览器窗格切到可见。`
           : '';
         const text0 =
           result === 'reused'
