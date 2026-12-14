@@ -25,7 +25,7 @@
 
 - Windows
 - Node.js 22.15 或更高（安装包会在安装后自动检查；未安装时 `lmss.exe` 会给出下载引导）
-- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI
+- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI。若 Claude Desktop 或 Microsoft Store 版 Codex 已包含对应 CLI，也可自动识别，无需另装或修改 PATH。
 - （仅从源码构建或打包时需要）PowerShell 7 与 Visual Studio / Build Tools（带 C++ MSVC x64 组件）
 
 ## 安装

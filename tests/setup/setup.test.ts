@@ -18,6 +18,7 @@ import {
 } from '../../src/setup/setup-service.js';
 import { startDaemon } from '../../src/daemon/main.js';
 import { readEnabledHarnesses } from '../../src/infra/config-file.js';
+import { readFreshLookupEnv } from '../../src/infra/win-host.js';
 import type { InstallLayout } from '../../src/infra/win-process.js';
 import { REPO_ROOT, getFreePort, makeDataDir } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
@@ -100,6 +101,26 @@ function captureIo(extra: Partial<CliIo> = {}): { io: CliIo; out: string[]; err:
     },
   };
 }
+
+test('inspectSetup：注册表 PATH 不可读时，刷新副本仍能向子代理和主控报告两个桌面端 CLI', { skip: process.platform !== 'win32' }, async (t) => {
+  const fx = await makeFixture(t);
+  const claude = path.join(fx.homeDir, 'Claude', 'claude-code', '2.1.0', 'claude.exe');
+  const codex = path.join(fx.root, 'app', 'resources', 'codex.exe');
+  for (const exe of [claude, codex]) {
+    await fs.mkdir(path.dirname(exe), { recursive: true });
+    await fs.writeFile(exe, '');
+  }
+  const env = readFreshLookupEnv({ ...fx.env, APPDATA: fx.homeDir }, (args) => {
+    if (args[3] === 'Path') throw new Error('拒绝访问');
+    if (args[3] === 'PackageRootFolder') return '    PackageRootFolder    REG_SZ    ' + fx.root;
+    return args[1] + '\\OpenAI.Codex_1.0.0.0_x64__test';
+  });
+  const report = await inspectSetup({ ...fx.setupOpts, env });
+  for (const [id, exe] of Object.entries({ claude, codex })) {
+    assert.deepEqual(report.harnesses.find((h) => h.id === id)?.detected, { found: true, exe });
+    assert.equal(report.hosts.find((h) => h.id === id)?.cliAvailable, true);
+  }
+});
 
 test('inspectSetup：纯只读探测 Harness、三家主控 MCP 配置与配套插件，绝不回显用户配置正文', async (t) => {
   const fx = await makeFixture(t, { exes: ['claude.exe', 'agy.exe'], withGemini: true, withCodexDir: true });

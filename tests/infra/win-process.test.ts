@@ -1,11 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { readFreshLookupEnv } from '../../src/infra/win-host.js';
 import { detectHarnessExe, ExeNotFoundError, launchAttachTerminal, openConsoleStdio, resolveRealExe, setLaunchAtLogin, unwrapScoopShim } from '../../src/infra/win-process.js';
 import { REPO_ROOT, makeTempDir } from '../helpers.js';
 
 const skip = process.platform !== 'win32';
+
+function makeFile(...parts: string[]): string {
+  const file = path.join(...parts);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  return file;
+}
 
 test('unwrapScoopShim：有 .shim 返回真实 exe；没有原样返回；指向非 .exe 或不存在则报错', { skip }, async (t) => {
   const dir = await makeTempDir(t);
@@ -46,6 +56,140 @@ test('resolveRealExe：PATH 找不到时 claude 退回 %USERPROFILE%\\.local\\bi
   fs.writeFileSync(claude, '');
   assert.equal(resolveRealExe('claude', { PATH: '', USERPROFILE: home }), claude);
   assert.throws(() => resolveRealExe('agy', { PATH: '' }), ExeNotFoundError);
+});
+
+test('Claude Desktop：跨安装目录按数字版本、同版本按 exe 修改时间选取，忽略残缺版本与无关目录', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const env = { LOCALAPPDATA: dir, APPDATA: path.join(dir, 'roaming') };
+  const data = path.join(dir, 'Claude-Data');
+  const msix = path.join(data, 'claude_one', 'claude-code');
+  const classic = path.join(env.APPDATA, 'Claude', 'claude-code');
+  makeFile(data, 'other', 'claude-code', '9.0.0', 'claude.exe');
+  makeFile(msix, '2.2.0-beta', 'claude.exe');
+  makeFile(msix, '2.2.0', 'abc', 'claude.cmd');
+  fs.mkdirSync(path.join(msix, '2.3.0', 'claude.exe'), { recursive: true });
+  makeFile(msix, '2.1.9', 'claude.exe');
+  const hashed = makeFile(msix, '2.1.10', 'abc', 'claude.exe');
+  fs.utimesSync(hashed, 100, 100);
+  assert.equal(resolveRealExe('claude', env), hashed);
+
+  const direct = makeFile(data, 'claude_two', 'claude-code', '2.1.10', 'claude.exe');
+  fs.utimesSync(direct, 200, 200);
+  assert.equal(resolveRealExe('claude', env), direct);
+  fs.utimesSync(hashed, 300, 300);
+  assert.equal(resolveRealExe('claude', env), hashed);
+  const newest = makeFile(classic, '2.1.11', 'claude.exe');
+  assert.equal(resolveRealExe('claude', env), newest);
+  assert.equal(resolveRealExe('claude', { APPDATA: env.APPDATA }), newest);
+  assert.throws(() => resolveRealExe('claude', { PATH: '' }), /Claude Desktop/);
+});
+
+test('Claude：当前 PATH > .local\\bin > 刷新 PATH > 桌面端，提前刷新不改变顺序', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const env = { PATH: path.join(dir, 'bin'), USERPROFILE: dir, LOCALAPPDATA: dir };
+  const desktop = makeFile(dir, 'Claude-Data', 'claude_test', 'claude-code', '2.1.0', 'abc', 'claude.exe');
+  const freshCli = makeFile(dir, 'new', 'claude.exe');
+  let calls = 0;
+  const query = () => {
+    calls++;
+    return '    Path    REG_EXPAND_SZ    %USERPROFILE%\\new\r\n';
+  };
+  const onPath = makeFile(env.PATH, 'claude.exe');
+  const local = makeFile(dir, '.local', 'bin', 'claude.exe');
+  assert.equal(resolveRealExe('claude', env, query), onPath);
+  assert.equal(calls, 0);
+  const fresh = readFreshLookupEnv(env, query);
+  assert.equal(resolveRealExe('claude', fresh), onPath);
+  fs.unlinkSync(onPath);
+  assert.equal(resolveRealExe('claude', env, query), local);
+  assert.equal(resolveRealExe('claude', fresh), local);
+  assert.equal(calls, 2);
+  fs.unlinkSync(local);
+  assert.equal(resolveRealExe('claude', env, query), freshCli);
+  assert.equal(resolveRealExe('claude', fresh), freshCli);
+  fs.unlinkSync(freshCli);
+  assert.deepEqual(detectHarnessExe('claude', fresh), { found: true, exe: desktop });
+  assert.equal(calls, 4);
+});
+
+const packagesKey = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+
+test('隔离环境：即使本机查不到 Store 包，也要验证没有调用 reg.exe', { skip }, (t) => {
+  const exec = t.mock.method(childProcess, 'execFileSync', () => '');
+  syncBuiltinESMExports();
+  try {
+    const env = { PATH: 'C:\\nowhere' };
+    assert.throws(() => resolveRealExe('codex', env), ExeNotFoundError);
+    assert.equal(detectHarnessExe('codex', env).found, false);
+    assert.equal(detectHarnessExe('claude', env).found, false);
+    assert.equal(exec.mock.callCount(), 0);
+  } finally {
+    exec.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('Store Codex：按数字版本逐个查询主包，跳过运行库、无效版本、不可读和缺失 exe 的包', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const previous = 'OpenAI.Codex_1.9.0.0_x64__test';
+  const latest = 'OpenAI.Codex_1.10.0.0_x64__test';
+  const missing = 'OpenAI.Codex_1.11.0.0_x64__test';
+  const denied = 'OpenAI.Codex_1.12.0.0_x64__test';
+  const names = [previous, latest, 'OpenAI.CodexPrimaryRuntime.foo_9.0.0.0_x64__test', 'OpenAI.Codex_9.bad_x64__test', missing, denied];
+  const root = path.join(dir, 'Store Apps');
+  const old = makeFile(root, previous, 'app', 'resources', 'codex.exe');
+  const current = makeFile(root, latest, 'app', 'resources', 'codex.exe');
+  makeFile(root, missing, 'app', 'resources', 'codex.cmd');
+  const calls: string[][] = [];
+  const query = (args: string[]) => {
+    calls.push(args);
+    if (args[3] === 'Path') return '';
+    if (args[1] === packagesKey) {
+      return names.map((name) => packagesKey.replace('HKCU', 'HKEY_CURRENT_USER') + '\\' + name).join('\r\n');
+    }
+    const name = path.win32.basename(args[1]!);
+    if (name === denied) throw new Error('拒绝访问');
+    return '    PackageRootFolder    REG_SZ    ' + path.join(root, name) + '\r\n';
+  };
+  assert.equal(resolveRealExe('codex', { PATH: '' }, query), current);
+  assert.deepEqual(calls.slice(2), [
+    ['query', packagesKey],
+    ...[denied, missing, latest].map((name) => ['query', packagesKey + '\\' + name, '/v', 'PackageRootFolder']),
+  ]);
+  fs.unlinkSync(current);
+  assert.equal(resolveRealExe('codex', { PATH: '' }, query), old);
+  assert.throws(() => resolveRealExe('codex', {}, () => { throw new Error('拒绝访问'); }), /Microsoft Store/);
+});
+
+test('Codex：当前 PATH 的 npm 原生程序和直接入口均优先于刷新 PATH，最后才查 Store', { skip }, async (t) => {
+  const dir = await makeTempDir(t);
+  const env = { PATH: path.join(dir, 'bin') };
+  makeFile(env.PATH, 'codex.cmd');
+  const npm = makeFile(env.PATH, 'node_modules', '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
+  const direct = makeFile(env.PATH, 'codex.exe');
+  const freshCli = makeFile(dir, 'new', 'codex.exe');
+  const store = makeFile(dir, 'app', 'resources', 'codex.exe');
+  const queries: string[] = [];
+  const query = (args: string[]) => {
+    queries.push(args[3] ?? 'Packages');
+    if (args[3] === 'Path') return '    Path    REG_SZ    ' + path.dirname(freshCli);
+    if (args[1] === packagesKey) return packagesKey + '\\OpenAI.Codex_1.0.0.0_x64__test';
+    return '    PackageRootFolder    REG_SZ    ' + dir;
+  };
+  assert.equal(resolveRealExe('codex', env, query), npm);
+  fs.unlinkSync(npm);
+  assert.equal(resolveRealExe('codex', env, query), direct);
+  assert.deepEqual(queries, []);
+  const fresh = readFreshLookupEnv(env, query);
+  assert.equal(resolveRealExe('codex', fresh), direct);
+  fs.unlinkSync(direct);
+  assert.equal(resolveRealExe('codex', env, query), freshCli);
+  assert.equal(resolveRealExe('codex', fresh), freshCli);
+  assert.deepEqual(queries, ['Path', 'Path', 'Path', 'Path']);
+  fs.unlinkSync(freshCli);
+  assert.deepEqual(detectHarnessExe('codex', fresh), { found: true, exe: store });
+  assert.deepEqual(queries.slice(4), ['Packages', 'PackageRootFolder']);
+  assert.equal(detectHarnessExe('codex', { ...fresh }).found, false);
 });
 
 test('launchAttachTerminal：优先 wt 真身（参数 -- node cli attach id）；任一参数含 ";" 或无 wt 时走新控制台兜底；非法 id 拒绝', { skip }, async (t) => {
