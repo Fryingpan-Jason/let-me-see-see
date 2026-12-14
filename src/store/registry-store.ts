@@ -15,6 +15,8 @@ interface RegistryFile {
 
 export interface ListTasksParams {
   ownerToken?: string;
+  /** 额外过滤条件（如按对话分组号）：store 不认识分组号怎么算，由调用方给出判断。 */
+  match?: (task: TaskRecord) => boolean;
   excludeArchived?: boolean;
   limit: number;
   before?: string; // 上一页返回的 nextBefore（不透明游标）
@@ -87,6 +89,7 @@ export class RegistryStore {
     const after = params.before ? decodeCursor(params.before) : null;
     const sorted = [...this.tasks.values()]
       .filter((t) => params.ownerToken === undefined || t.ownerToken === params.ownerToken)
+      .filter((t) => params.match === undefined || params.match(t))
       .filter((t) => !params.excludeArchived || t.archived !== true)
       .sort(compareByActivityDesc)
       .filter((t) => after === null || compareByActivityDesc(t, after) > 0);

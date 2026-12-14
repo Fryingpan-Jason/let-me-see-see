@@ -23,6 +23,14 @@ const PREVIEW_CHARS = 120;
 export const CLAUDE_SHOW_PANEL =
   'Built-in browser (Claude desktop): navigate it to panel_page_url now (reuse the let-me-see-see tab) and bring the browser pane into view; do not call open_panel. No built-in browser: call open_panel.';
 
+/**
+ * ChatGPT 桌面端（Codex 内嵌面板模式）的 spawn 结果里就近提醒开面板（#7）：
+ * 那里的面板只有主控调 open_panel 才会出现，聊天卡片自己打不开；只靠服务说明时主控会漏掉，用户就看不到任务。
+ * 内嵌面板不经 Daemon，Daemon 不知道它开没开，所以每次都附，措辞让主控只在本对话还没开时调。
+ */
+export const CODEX_SHOW_PANEL =
+  'ChatGPT: the user only sees subagents once you call `open_panel`; the chat card cannot open it. If the let-me-see-see panel is not open in this conversation yet, call `open_panel` with this `task_id` now, before `wait`.';
+
 /** wait 挂起期间发 notifications/progress 的间隔。 */
 export const WAIT_HEARTBEAT_MS = 15_000;
 
@@ -196,6 +204,11 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       // Claude 另附 show_panel：服务说明离得太远，主控常改调 open_panel 弹小窗（Claude 桌面里用户看不到），就近再提醒一次
       // 卡片 iframe 因此看得到 owner_token，但没有新增暴露：按 MCP Apps 规范宿主本就把整个结果（含上面的文字）发给它，
       // 且它能调的 app_* 工具不需要令牌；卡片收到后立即丢弃（见 mcp-app/card.ts）
+      if (state.panelMode() === 'codex') {
+        // ChatGPT 把文字结果与 structuredContent 都给模型：两处都带上提醒；卡片不认这个字段，照常渲染
+        r.content[0]!.text = JSON.stringify({ ...(JSON.parse(r.content[0]!.text) as Json), show_panel: CODEX_SHOW_PANEL });
+        return { ...r, structuredContent: { ...card, show_panel: CODEX_SHOW_PANEL } };
+      }
       if (getHost() !== 'claude') return { ...r, structuredContent: card };
       const forModel: Json = { ...spawned, ...(card.panel_page_url ? { panel_page_url: card.panel_page_url, show_panel: CLAUDE_SHOW_PANEL } : {}) };
       r.content[0]!.text = JSON.stringify(forModel);

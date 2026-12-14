@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { NOT_RUNNING_MESSAGE, SCOPE_EXPIRED_MESSAGE, detectMasterHost, formatHostName } from '../../src/mcp/server.js';
+import { CODEX_SHOW_PANEL } from '../../src/mcp/tools.js';
 import { deriveConversationOwnerToken } from '../../src/infra/security.js';
 import { REPO_ROOT, makeDataDir } from '../helpers.js';
 import { startTestServer } from '../server-harness.js';
@@ -114,23 +115,40 @@ test('ChatGPT 桌面端：open_panel 内嵌面板带侧栏入口；按 _meta.thr
   const { owner_token } = JSON.parse(textOf(spawned)) as { owner_token: string };
   assert.equal(owner_token, deriveConversationOwnerToken('thread-1'));
   assert.equal((spawned.structuredContent as { panel_url?: string }).panel_url, undefined, '卡片不再弹外部窗口');
+  // 面板只有 open_panel 才会出现：spawn 结果两处都就近提醒主控（#7）
+  assert.equal((spawned.structuredContent as { show_panel?: string }).show_panel, CODEX_SHOW_PANEL);
+  assert.equal((JSON.parse(textOf(spawned)) as { show_panel?: string }).show_panel, CODEX_SHOW_PANEL);
+  assert.equal((spawned.structuredContent as { task_id?: string }).task_id, JSON.parse(textOf(spawned)).task_id, '卡片字段照旧');
 
   const opened = await client.callTool({ name: 'open_panel', arguments: {}, _meta: { threadId: 'thread-1' } });
   const bound = opened.structuredContent as { scope_id: string | null; tasks_count: number };
   assert.match(bound.scope_id ?? '', /^scope_/);
   assert.equal(bound.tasks_count, 1);
 
-  // ChatGPT 重启 = 新的 MCP 进程，旧面板拿着旧 scope_id 回来：按对话号认回，之后的操作照常可用
-  const restarted = await connect(t, s.dataDir, UI, 'codex-mcp-client');
-  const stale = { scope_id: bound.scope_id! };
-  const unknown = await restarted.callTool({ name: 'app_snapshot', arguments: stale });
-  assert.equal((unknown.structuredContent as { scope: string }).scope, 'expired', '没有对话号时仍按失效处理');
-  const restored = await restarted.callTool({ name: 'app_snapshot', arguments: stale, _meta: { threadId: 'thread-1' } });
-  const snapshot = restored.structuredContent as { scope: string; tasks: Array<{ task_id: string }> };
-  assert.equal(snapshot.scope, 'conversation');
-  assert.equal(snapshot.tasks.length, 1);
-  const detail = await restarted.callTool({ name: 'app_task_detail', arguments: { ...stale, task_id: snapshot.tasks[0]!.task_id } });
+  assert.doesNotMatch(JSON.stringify(opened), /own_/, 'scope_id 由分组推出，不带令牌');
+
+  // ChatGPT 桌面端几乎每个请求都新起一个 lmss 进程：面板随后的调用落在别的进程里，
+  // 不带对话号、甚至带着别的对话号（分支对话 / 侧栏标签页），也要看到本对话的任务（#7）
+  const fresh = await connect(t, s.dataDir, UI, 'codex-mcp-client');
+  const scoped = { scope_id: bound.scope_id! };
+  for (const meta of [undefined, { threadId: 'some-other-thread' }]) {
+    const r = await fresh.callTool({ name: 'app_snapshot', arguments: scoped, ...(meta ? { _meta: meta } : {}) });
+    const snap = r.structuredContent as { scope: string; tasks: Array<{ task_id: string }> };
+    assert.equal(snap.scope, 'conversation', JSON.stringify(meta));
+    assert.deepEqual(snap.tasks.map((x) => x.task_id), [JSON.parse(textOf(spawned)).task_id], JSON.stringify(meta));
+  }
+  const detail = await fresh.callTool({ name: 'app_task_detail', arguments: { ...scoped, task_id: JSON.parse(textOf(spawned)).task_id } });
   assert.notEqual(detail.isError, true);
+  // 别的对话的任务仍然不让这个 scope 碰
+  const other = await fresh.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work', prompt: '别的' }, _meta: { threadId: 'thread-2' } });
+  const denied = await fresh.callTool({ name: 'app_task_detail', arguments: { ...scoped, task_id: JSON.parse(textOf(other)).task_id } });
+  assert.equal(denied.isError, true, '跨对话的任务按不存在处理');
+
+  // 旧版随机 scope_id（升级前开着的面板）：没有对话号仍按失效处理，带了对话号按原号认回
+  const legacy = { scope_id: `scope_${'a'.repeat(32)}` };
+  assert.equal(((await fresh.callTool({ name: 'app_snapshot', arguments: legacy })).structuredContent as { scope: string }).scope, 'expired');
+  const restored = await fresh.callTool({ name: 'app_snapshot', arguments: legacy, _meta: { threadId: 'thread-1' } });
+  assert.equal((restored.structuredContent as { tasks: unknown[] }).tasks.length, 1);
 });
 
 test('Antigravity 界面客户端：零依赖 card (< 20KB) 与 panel (< 96KB)、open_panel 带 aux_pane + global；零 innerHTML / eval / 外链', async (t) => {
@@ -239,7 +257,8 @@ test('只声明标准 MCP Apps（Claude 以外的小窗宿主）：卡片照旧�
   assert.equal(card.panel_url, `http://127.0.0.1:${s.port}/open-panel?task=${String(card.task_id)}&host=some-other-host`);
   assert.equal(card.owner_token, undefined, '只对 Claude 把主控字段并进 structuredContent');
   assert.equal(card.latest_seq, undefined);
-  assert.equal(JSON.parse(textOf(sp)).show_panel, undefined, 'show_panel 只给 Claude');
+  assert.equal(JSON.parse(textOf(sp)).show_panel, undefined, 'show_panel 只给 Claude 与 ChatGPT 内嵌面板');
+  assert.equal(card.show_panel, undefined);
   assert.ok(JSON.parse(textOf(sp)).owner_token, '文字结果照旧带令牌');
 });
 
@@ -283,7 +302,7 @@ test('conversation_id 与 conversation_title：多次 spawn 与 open_panel 确�
   await client.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd: 'D:\\work\\proj', prompt: '其他对话', name: 'other-work', conversation_id: 'conv-other' } });
 
   const openByConv = (await client.callTool({ name: 'open_panel', arguments: { conversation_id: convId, task_id: '2' } })).structuredContent as any;
-  assert.match(openByConv.scope_id, /^scope_[0-9a-f]{32}$/);
+  assert.match(openByConv.scope_id, /^scope_[0-9a-f]{16}$/);
   assert.equal(openByConv.selected_task_id, '2');
   assert.equal(openByConv.tasks_count, 2, '只包含 convId 这一组的 2 个任务');
 
@@ -319,7 +338,7 @@ test('面板全链路：spawn → open_panel → 单次往返 snapshot → 单�
 
   const opened = await app('open_panel', { owner_token: owner, task_id: '#1' });
   assert.deepEqual([opened.selected_task_id, opened.tasks_count], ['1', 1]);
-  assert.match(opened.scope_id, /^scope_[0-9a-f]{32}$/);
+  assert.match(opened.scope_id, /^scope_[0-9a-f]{16}$/);
   assert.equal((await app('open_panel', { owner_token: owner })).scope_id, opened.scope_id, '同一对话复用同一个 scope');
   scope = opened.scope_id;
   const snap = await app('app_snapshot');

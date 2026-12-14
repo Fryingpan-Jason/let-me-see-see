@@ -199,9 +199,11 @@ export function registerAppSurface(
   const authorize = async (a: ById): Promise<string> => {
     const id = idOf(a.task_id);
     if (!a.scope_id) return id;
-    const owner = scopes.owner(a.scope_id);
-    if (!owner) throw new Error(SCOPE_EXPIRED_MESSAGE);
-    await callDaemon('GET', `/api/tasks${query({ task_id: id, owner_token: owner })}`);
+    const entry = scopes.get(a.scope_id);
+    if (!entry) throw new Error(SCOPE_EXPIRED_MESSAGE);
+    const found = (await callDaemon('GET', `/api/tasks${query({ task_id: id, owner_group: entry.groupId })}`)) as { tasks?: Json[] };
+    // 再核一遍：升级过渡期旧 Daemon 不认 owner_group，不能因此放行别的对话的任务
+    if (found.tasks?.[0]?.owner_group !== entry.groupId) throw new Error(`任务 ${id} 不存在或不属于这个对话`);
     return id;
   };
   const act = (a: ById, action: string, body: unknown = {}) =>
@@ -240,7 +242,7 @@ export function registerAppSurface(
           const reqScope = a.scope_id?.trim() || undefined;
           const currentHost = getHost();
           const hostName = formatHostName(currentHost);
-          // ChatGPT 重启后旧面板仍带着旧 scope_id，但调用里有对话号：认回本对话，不让用户看到“绑定已失效”
+          // 由分组推出的 scope_id 任何进程都认得；只有旧版随机 scope_id 才需要靠调用里的对话号认回，不让用户看到“绑定已失效”
           const threadId = reqScope && !scopes.get(reqScope) ? hostConversationId(currentHost, extra._meta) : undefined;
           if (reqScope && threadId) scopes.restore(reqScope, deriveConversationOwnerToken(threadId), threadId);
 
@@ -251,13 +253,14 @@ export function registerAppSurface(
             }
             try {
               const [list, health, summary, rawUpdate] = (await Promise.all([
-                callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_token: entry.ownerToken })}`),
+                callDaemon('GET', `/api/tasks${query({ include_archived: 1, limit: PANEL_LIST_LIMIT, owner_group: entry.groupId })}`),
                 callDaemon('GET', '/api/health'),
                 callDaemon('GET', '/api/setup/summary').catch((): SetupSummaryPayload => ({})),
                 callDaemon('GET', '/api/update/status').catch(() => undefined),
               ])) as [{ tasks: Json[]; next_before: string | null; latest_seq: number; status_url: string }, Json, SetupSummaryPayload, unknown];
               const update = rawUpdate && typeof rawUpdate === 'object' ? (rawUpdate as Json) : undefined;
-              const tasks = list.tasks ?? [];
+              // 再按分组过滤一遍：升级过渡期旧 Daemon 不认 owner_group 会返回全部任务
+              const tasks = (list.tasks ?? []).filter((t) => t.owner_group === entry.groupId);
               const onboarding = toOnboarding(summary, tasks.length > 0, currentHost);
 
               let pendingSelect: string | null = null;

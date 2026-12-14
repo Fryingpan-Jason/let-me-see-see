@@ -8,7 +8,7 @@
 // - 收 owner_token 的接口一律先过 notOwnerGroup：误传公开分组号 owner_group 立刻 400，不让 wait / watch 空等到超时。
 
 import { normalizeTaskId } from '../shared/paths.js';
-import { isOwnerGroupId } from '../infra/security.js';
+import { isOwnerGroupId, ownerGroupOf } from '../infra/security.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, intParam, numParam, optBool, optStr, readJsonBody, sendJson, str, type Body, type Route } from './http-util.js';
 import { eventView, humanChatView, taskView } from './http-views.js';
@@ -28,6 +28,13 @@ function notOwnerGroup<T>(ownerToken: T): T {
     );
   }
   return ownerToken;
+}
+
+/** 面板按对话分组查任务（scope_id 由分组推出，任何 MCP 进程都能用，#7）；格式不对当场 400。 */
+function groupParam(raw: string | null): string | undefined {
+  if (raw === null || raw === '') return undefined;
+  if (!isOwnerGroupId(raw)) throw new HttpError(400, 'owner_group 格式不对（应为 grp_ 加 16 位十六进制）');
+  return raw.trim();
 }
 
 export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, windows: PanelWindows): Route[] {
@@ -117,11 +124,15 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const latest = events.getLatestSeq();
         const taskId = q.get('task_id');
         const enabled = config.get().enabledHarnesses;
+        const group = groupParam(q.get('owner_group'));
+        const inGroup = group ? (t: { ownerToken: string }) => ownerGroupOf(t.ownerToken) === group : undefined;
         if (taskId) {
           const task = registry.getTask(normalizeTaskId(taskId));
           const asOwner = notOwnerGroup(q.get('owner_token'));
-          // 同时带了 owner_token 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
-          if (!task || (asOwner && task.ownerToken !== asOwner)) throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
+          // 同时带了 owner_token / owner_group 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
+          if (!task || (asOwner && task.ownerToken !== asOwner) || (inGroup && !inGroup(task))) {
+            throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
+          }
           sendJson(res, 200, { tasks: [taskView(task, enabled)], next_before: null, latest_seq: latest, status_url: statusUrl(deps.port) });
           return;
         }
@@ -132,6 +143,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           // 默认连归档的一起返回（带 archived 字段，面板自己折叠）；include_archived=0 才过滤掉
           ...(q.get('include_archived') === '0' ? { excludeArchived: true } : {}),
           ...(owner ? { ownerToken: owner } : {}),
+          ...(inGroup ? { match: inGroup } : {}),
           ...(before ? { before } : {}),
         });
         sendJson(res, 200, {
