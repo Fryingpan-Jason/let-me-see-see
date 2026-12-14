@@ -1,12 +1,14 @@
 // Layer 5：REST 路由表——主控接口（spawn / wait / reply / cancel / claim / status / transcript）、面板接口、配置接口。
-// 允许导入：../shared/paths.js、./http-types.js、./http-util.js、./http-views.js、./panel-actions.js（仅类型）、./panel-windows.js（仅类型）。
+// 允许导入：../shared/paths.js、../infra/security.js、./http-types.js、./http-util.js、./http-views.js、./panel-actions.js（仅类型）、./panel-windows.js（仅类型）。
 //
 // - 只描述“哪个路径、哪种方法、要哪种凭证、调谁”：每条路由的鉴权类别在这里定死，真正的校验由 router 经 request-guard 完成。
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager（或 panel-actions 的 ops）。
 // - 面板接口里只认 Bearer 的几条（panel-takeover / human-turn / panel-detail / archive / delete / panel/open）绝不开放给免登录浏览器通道；
 //   接手类控制接口（handoff / handback / resume-limit / retry / abort）两种凭证任一即可。
+// - 收 owner_token 的接口一律先过 notOwnerGroup：误传公开分组号 owner_group 立刻 400，不让 wait / watch 空等到超时。
 
 import { normalizeTaskId } from '../shared/paths.js';
+import { isOwnerGroupId, ownerGroupOf } from '../infra/security.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, intParam, numParam, optBool, optStr, readJsonBody, sendJson, str, type Body, type Route } from './http-util.js';
 import { eventView, humanChatView, taskView } from './http-views.js';
@@ -16,6 +18,24 @@ import type { PanelWindows } from './panel-windows.js';
 const MAX_WAIT_SEC = 600;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_TASK_EVENTS = 500;
+
+/** owner_group（grp_…）只是面板分组号，谁的归属都匹配不上：当场报错并告诉主控该用什么。 */
+function notOwnerGroup<T>(ownerToken: T): T {
+  if (isOwnerGroupId(ownerToken)) {
+    throw new HttpError(
+      400,
+      '传入的是 owner_group（grp_…，只是面板分组号），不是 owner_token：请改用 spawn 返回的 owner_token（own_…），或按任务编号等待（wait 传 task_ids，命令行用 lmss watch <task_id>）；令牌丢了用 claim 认领',
+    );
+  }
+  return ownerToken;
+}
+
+/** 面板按对话分组查任务（scope_id 由分组推出，任何 MCP 进程都能用，#7）；格式不对当场 400。 */
+function groupParam(raw: string | null): string | undefined {
+  if (raw === null || raw === '') return undefined;
+  if (!isOwnerGroupId(raw)) throw new HttpError(400, 'owner_group 格式不对（应为 grp_ 加 16 位十六进制）');
+  return raw.trim();
+}
 
 export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, windows: PanelWindows): Route[] {
   const { tm, registry, events, config } = deps;
@@ -66,6 +86,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       auth: 'bearer',
       handler: async ({ req, res }) => {
         const b = await readJsonBody(req);
+        notOwnerGroup(b.owner_token);
         const r = await tm.spawn({
           harness: str(b.harness, 'harness'),
           cwd: str(b.cwd, 'cwd'),
@@ -81,6 +102,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           ...optStr(b, 'conversation_id', 'conversationId'),
           ...optStr(b, 'conversation_title', 'conversationTitle'),
           fast: optBool(b, 'fast') === true,
+          ...(optBool(b, 'strict_config') === true ? { strictConfig: true } : {}),
         });
         windows.maybeAutoOpenUi();
         sendJson(res, 200, {
@@ -102,21 +124,26 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const latest = events.getLatestSeq();
         const taskId = q.get('task_id');
         const enabled = config.get().enabledHarnesses;
+        const group = groupParam(q.get('owner_group'));
+        const inGroup = group ? (t: { ownerToken: string }) => ownerGroupOf(t.ownerToken) === group : undefined;
         if (taskId) {
           const task = registry.getTask(normalizeTaskId(taskId));
-          const asOwner = q.get('owner_token');
-          // 同时带了 owner_token 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
-          if (!task || (asOwner && task.ownerToken !== asOwner)) throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
+          const asOwner = notOwnerGroup(q.get('owner_token'));
+          // 同时带了 owner_token / owner_group 就按归属过滤（面板按对话隔离靠它），不属于就当不存在
+          if (!task || (asOwner && task.ownerToken !== asOwner) || (inGroup && !inGroup(task))) {
+            throw new HttpError(404, `任务 ${taskId} 不存在或不属于这个对话`);
+          }
           sendJson(res, 200, { tasks: [taskView(task, enabled)], next_before: null, latest_seq: latest, status_url: statusUrl(deps.port) });
           return;
         }
-        const owner = q.get('owner_token');
+        const owner = notOwnerGroup(q.get('owner_token'));
         const before = q.get('before');
         const page = registry.listTasks({
           limit: intParam(q.get('limit'), DEFAULT_LIST_LIMIT),
           // 默认连归档的一起返回（带 archived 字段，面板自己折叠）；include_archived=0 才过滤掉
           ...(q.get('include_archived') === '0' ? { excludeArchived: true } : {}),
           ...(owner ? { ownerToken: owner } : {}),
+          ...(inGroup ? { match: inGroup } : {}),
           ...(before ? { before } : {}),
         });
         sendJson(res, 200, {
@@ -179,7 +206,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       auth: 'bearer',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
-        const r = await tm.reply(params[0]!, str(b.owner_token, 'owner_token'), str(b.message, 'message'));
+        const r = await tm.reply(params[0]!, notOwnerGroup(str(b.owner_token, 'owner_token')), str(b.message, 'message'));
         sendJson(res, 200, {
           task_id: r.taskId,
           state: r.state,
@@ -193,7 +220,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       auth: 'bearer',
       handler: async ({ req, res, params }) => {
         const b = await readJsonBody(req);
-        const r = await tm.cancel(params[0]!, str(b.owner_token, 'owner_token'));
+        const r = await tm.cancel(params[0]!, notOwnerGroup(str(b.owner_token, 'owner_token')));
         sendJson(res, 200, { task_id: r.taskId, state: r.state });
       },
     },
@@ -205,7 +232,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const b = await readJsonBody(req);
         const r = await tm.claim(
           params[0]!,
-          typeof b.owner_token === 'string' ? b.owner_token : undefined,
+          typeof b.owner_token === 'string' ? notOwnerGroup(b.owner_token) : undefined,
           typeof b.owner_label === 'string' ? b.owner_label : undefined,
           typeof b.master_host === 'string' ? b.master_host : undefined,
         );
@@ -218,7 +245,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       auth: 'bearer',
       handler: async ({ url, res }) => {
         const q = url.searchParams;
-        const owner = q.get('owner_token') || undefined;
+        const owner = notOwnerGroup(q.get('owner_token')) || undefined;
         const taskIds = q.get('task_ids')
           ? q.get('task_ids')!.split(',').filter((s) => s.trim() !== '').map((s) => normalizeTaskId(s))
           : undefined;

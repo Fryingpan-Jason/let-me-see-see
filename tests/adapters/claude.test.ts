@@ -61,7 +61,7 @@ test('正常回合：init 报 session、text_delta 逐段上屏、result 结束�
   for (const o of [init, { type: 'system', subtype: 'status', status: 'requesting' }, delta('O'), delta('K'),
     { type: 'assistant', message: { content: [{ type: 'text', text: 'OK' }] } }, allowed, success('OK')]) parse(o);
   parse(init); // 同一进程重复 init 不重复上报
-  assert.deepEqual(calls, [['session', 7, SID], ['delta', 7, 'O'], ['delta', 7, 'K'], ['done', 7, 'OK']]);
+  assert.deepEqual(calls, [['session', 7, SID], ['delta', 7, 'O'], ['delta', 7, 'K'], ['done', 7, 'OK', 'success']]);
 });
 
 test('工具调用：报活动；只有写文件类工具记改动文件（路径规范化）；tool_result 报完成 / 失败', () => {
@@ -89,6 +89,10 @@ test('打断后的 error_during_execution：照常作为回合结束上报（附
   assert.equal(calls.length, 1);
   assert.equal(calls[0]![0], 'done');
   assert.match(String(calls[0]![2]), /^\[Claude 回合以错误结束：error_during_execution：\[ede_diagnostic\]/);
+  assert.equal(calls[0]![3], 'error');
+  // 撞上轮数上限：没写完，不算出错（#4）
+  parse({ type: 'result', subtype: 'error_max_turns', is_error: true, result: '' });
+  assert.equal(calls[1]![3], 'incomplete');
 });
 
 test('额度用尽：rate_limit_event status=rejected，或 is_error 结果里带 usage limit / 429 / overloaded', () => {
@@ -117,7 +121,7 @@ test('成功结果中引用限额文案不算额度用尽，独立的限额通�
   const parse = createClaudeStreamParser(5, cb);
   const text = '已修复 usage limit reached 文案的翻译问题';
   parse(success(text));
-  assert.deepEqual(calls[0], ['done', 5, text]);
+  assert.deepEqual(calls[0], ['done', 5, text, 'success']);
   parse(success('Claude AI usage limit reached|1796596800'));
   assert.equal(calls[1]?.[0], 'quota');
   parse(success('Usage limit reached'));
@@ -133,7 +137,7 @@ test('result 无文本时退回本回合 assistant 文本；坏行（#49640 切�
     if (r.ok) parse(r.value);
   }
   parse({ type: 'result', subtype: 'success', is_error: false });
-  assert.deepEqual(calls, [['done', 6, '答案']]);
+  assert.deepEqual(calls, [['done', 6, '答案', 'success']]);
 });
 
 test('历史映射与 extractLatestAssistantText：跳过 thinking-only 与工具消息，取最后一条有文本的 assistant', () => {

@@ -7,14 +7,14 @@ description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（sp
 
 「让我看看」（`let-me-see-see`，MCP 服务名 `lmss`）让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
 
-首次 `spawn` 后按当前宿主展示面板（已装 Antigravity 侧栏插件时侧栏会自动跟随对话，**不要**调 `open_panel`；有内置浏览器的宿主如 Claude 桌面端导航到 `panel_page_url`；Codex / ChatGPT 或无内置浏览器的宿主再调一次 `open_panel`）。
+首次 `spawn` 后按当前宿主展示面板（已装 Antigravity 侧栏插件时侧栏会自动跟随对话，**不要**调 `open_panel`；有内置浏览器的宿主如 Claude 桌面端导航到 `panel_page_url`，并把浏览器窗格切到用户看得见的位置；Codex / ChatGPT 或无内置浏览器的宿主再调一次 `open_panel`）。
 
 ## 1. 什么时候委派给另一家
 
 - **值得委派**：任务能独立描述清楚、有明确产出（改好某模块、跑通某测试、写一份调研），且另一家更擅长或你想并行推进。
 - **适合并行**：两件互不依赖的事，分给两个子代理同时做，你用 `wait` 收结果。
 - **不要委派**：一两步就能做完的小事；需要和用户来回确认的事；你需要立刻拿结果才能继续的那一步（等子代理反而更慢）。
-- 派发时 `prompt` 写清目标、边界和“完成长什么样”；Codex 与 Antigravity 会自动按当前对话归组（无需手传 `conversation_id`），其他宿主在后续 `spawn` 时沿用首次返回的 `owner_token`，一次 `wait` 就能收齐。
+- 派发时 `prompt` 写清目标、边界和“完成长什么样”；Codex 与 Antigravity 会自动按当前对话归组（无需手传 `conversation_id`），其他宿主在后续 `spawn` 时沿用首次返回的 `owner_token`，一次 `wait` 就能收齐（`status` 里的 `owner_group` 只是面板分组号，不能当 `owner_token` 用）。
 - **按任务意图起名**：`name` 写清楚要干什么（如 `fix-login-bug`、`audit-auth-flow`），**不要**按模型或 Harness 名字起名（如 `codex-1`、`claude-review`）。
 - **省钱与上下文纪律**：新的独立工作单元优先带着简明交接摘要重新 `spawn` 一个干净子代理——尤其是旧会话已经空闲超过 **55 分钟**（prompt cache 已失效）时——不要反复 `reply` 一个上下文已经很庞大的老会话。
 - 子代理只被授权在 `cwd` 内读写与跑常规本地命令；提交、推送、安装、发布、付费等动作它会停下来回报你，由你转告用户决定。

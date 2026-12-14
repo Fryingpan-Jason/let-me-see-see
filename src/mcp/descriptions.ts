@@ -38,6 +38,12 @@ function buildModelTierPolicy(enabledHarnesses: readonly HarnessId[]): string {
       `- Complex (architecture, hard debugging, cross-module refactors): ${joinTier('complex')}.`,
     );
   }
+  if (active.includes('claude') && active.includes('agy')) {
+    // agy 也列出 claude-* 模型：用户只说「Opus 5.5」时主控曾按字面选了 agy（#8）。按 decisions「每家模型用它自家的官方 Harness」默认走官方渠道
+    lines.push(
+      '- Channel: a Claude model (Opus / Sonnet / Haiku) named without a channel goes to `harness: "claude"` with its alias (`opus`, `sonnet`, `haiku`). Use agy\'s `claude-*` IDs only when the user asks for Antigravity.',
+    );
+  }
   lines.push(
     active.includes('agy')
       ? '- Escalation: reserve `xhigh`/`max`/`ultra` for extreme deadlocks or explicit user request (high quota/latency cost; agy carbon caps at `high`).'
@@ -64,9 +70,9 @@ export function serverInstructions(agySidebar: boolean): string {
     'When calling `spawn`, proactively pass `model` and `effort` matched to task difficulty using the live model list in `spawn` (downgrade simple tasks; do not omit them or web-search models).\n' +
     'The user watches subagents in the let-me-see-see panel. Show it right after your first `spawn`, and whenever the user asks:\n' +
     (agySidebar ? '- Antigravity: nothing to do, the sidebar panel follows your conversation. Do not call `open_panel`.\n' : '') +
-    '- If you have a built-in browser (e.g. Claude desktop): navigate it to `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the let-me-see-see tab.\n' +
+    '- If you have a built-in browser (e.g. Claude desktop): navigate it to `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the let-me-see-see tab, then always bring the browser pane into view (in Claude desktop: show the `preview` pane). Navigating alone leaves the pane hidden, and the chat card cannot open it, so do both yourself without waiting to be asked.\n' +
     '- Codex / ChatGPT, or no built-in browser: call `open_panel`.\n' +
-    'Pass the first `owner_token` on every later `spawn` so they stay in one group (Codex and Antigravity conversations are grouped automatically).\n' +
+    'Pass the first `owner_token` on every later `spawn` so they stay in one group (Codex and Antigravity conversations are grouped automatically). `owner_group` (`grp_…`) is only a display id: never pass it as `owner_token`.\n' +
     'For long subagent tasks, read the `wait` description: some hosts can sleep on a background command instead of repeated `wait` calls.'
   );
 }
@@ -100,7 +106,8 @@ export function waitDescription(profile: WaitDescriptionProfile, watch?: string,
   const base =
     'Wait for your subagents to finish or need attention; returns as soon as something happens. Pass `owner_token` and `after_seq` (`latest_seq` from `spawn`, then each `last_seq`). ' +
     `\`timeout_seconds\` defaults to ${profile.defaultSec} (max ${profile.maxSec}). On \`still_running\`, call again with the same \`after_seq\`. ` +
-    'On `user_takeover` the user is driving: do other work instead of polling. On `handback_completed`, read `handback_package`. On `cursor_expired`, call `status`.';
+    'On `user_takeover` the user is driving: do other work instead of polling. On `handback_completed`, read `handback_package`. On `cursor_expired`, call `status`. ' +
+    'A finished turn carries `outcome`: only `success` is a normal reply; `error` / `cancelled` / `incomplete` / `unknown` mean the client did not finish cleanly.';
   if (!watch) return base;
   return (
     `${base}\n` +

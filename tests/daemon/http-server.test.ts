@@ -165,6 +165,21 @@ test('wait：超时返回 still_running；游标超前返回 cursor_expired；�
   assert.equal(exp.body.message, '游标过期，请调用 status 同步');
   assert.equal((await c.req('GET', '/api/events/wait?after_seq=0')).status, 400);
 
+  // 公开分组号 owner_group 当令牌传：所有收 owner_token 的接口都立刻 400，不空等、也不会拿它当新任务的归属
+  const grp = 'grp_0123456789abcdef';
+  for (const [method, p, body] of [
+    ['GET', `/api/events/wait?owner_token=${grp}&timeout_seconds=30`, undefined],
+    ['GET', `/api/tasks?owner_token=${grp}`, undefined],
+    ['POST', '/api/tasks', { harness: 'claude', cwd: 'D:\\w', prompt: 'x', owner_token: grp }],
+    ['POST', '/api/tasks/1/reply', { message: 'x', owner_token: grp }],
+    ['POST', '/api/tasks/1/cancel', { owner_token: grp }],
+    ['POST', '/api/tasks/1/claim', { owner_token: grp }],
+  ] as const) {
+    const bad = await c.req(method, p, body ? { body } : {});
+    assert.equal(bad.status, 400, p);
+    assert.match(bad.body.error, /不是 owner_token/, p);
+  }
+
   const r = http.request({ host: '127.0.0.1', port: c.port, path: '/api/events/wait?owner_token=own_a&timeout_seconds=30', headers: { Host: `127.0.0.1:${c.port}`, Authorization: `Bearer ${c.token}` } });
   r.on('error', () => undefined);
   r.end();

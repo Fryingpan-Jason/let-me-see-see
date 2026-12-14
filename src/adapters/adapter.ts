@@ -3,20 +3,23 @@
 //
 // 适配器只管跟官方 CLI 说 JSON 话，通过回调向上报事件；绝不导入 store / core。
 
-import type { AttachSpec, HarnessType, ModelOption, TranscriptMessage } from '../shared/types.js';
+import type { AttachSpec, ConfigCheck, HarnessType, ModelOption, TranscriptMessage, TurnOutcome } from '../shared/types.js';
 
 export interface AdapterCallbacks {
   onSessionReady(generation: number, sessionId: string): void;
   onTextDelta(generation: number, text: string): void;
   onActivity(generation: number, summary: string, toolName?: string, status?: 'started' | 'completed' | 'failed', detail?: string): void;
   onFileTouched(generation: number, normalizedPath: string): void;
-  onTurnCompleted(generation: number, finalText: string): void;
+  /** 回合结束；outcome 是客户端的返回方式（不传按 unknown 记），finalText 照旧保留错误提示与部分正文。 */
+  onTurnCompleted(generation: number, finalText: string, outcome?: TurnOutcome): void;
   onQuotaExhausted(generation: number, reason: string): void;
   onProcessExited(generation: number, exitCode: number | null, expected: boolean, stderrTail?: string): void;
   /** CLI 报出的真实运行参数；字段缺省表示这次没报。 */
   onRuntimeInfo?(generation: number, info: RuntimeModelInfo): void;
   /** 推理摘要增量。 */
   onThinking?(generation: number, text: string): void;
+  /** 指定的模型 / 强度核实结果（会话建好、设置完之后报一次）；不核实的适配器不调。 */
+  onConfigCheck?(generation: number, check: ConfigCheck): void;
 }
 
 export interface RuntimeModelInfo {
@@ -58,6 +61,8 @@ export interface StartSessionOpts {
   name?: string; // 任务短名；支持会话命名的 CLI 会带上
   resumeSessionId?: string | null;
   initialPrompt: string;
+  /** 严格模式：指定的模型 / 强度被拒或回报不一致时不发送任务，让进程带着原因退出（目前只有 agy 支持）。 */
+  strictConfig?: boolean;
   agyDisableDefaultCustomizations?: boolean;
 }
 

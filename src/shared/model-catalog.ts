@@ -150,12 +150,13 @@ function cleanDesc(raw: string | undefined): string {
 }
 
 const HARNESS_CATALOG_FORMATTERS: Record<HarnessType, (list: readonly ModelOption[]) => string> = {
-  // claude（官方浮动别名）
+  // claude（官方浮动别名）：别名后附显示名，主控按「Opus 5.5」这类说法也能对上这一行，不至于只在 agy 的完整 ID 里找到（#8）
   claude: (claudeList) => {
     const claudeEfforts = summarizeEfforts(claudeList[0]?.efforts ?? WIDE);
     const claudeItems = claudeList.map((m) => {
       const tag = claudeRoleTag(m.id);
-      return tag ? `${m.id} (${tag})` : m.id;
+      const named = m.label && m.label !== m.id ? `${m.id} = ${m.label}` : m.id;
+      return tag ? `${named} (${tag})` : named;
     });
     return `- claude (efforts: ${claudeEfforts}): ${claudeItems.join(' | ')}`;
   },

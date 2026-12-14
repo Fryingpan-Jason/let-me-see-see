@@ -30,6 +30,7 @@ import {
   agySidecarInstalled,
   detectMasterHost,
   detectUiSupport,
+  oneConversationPerProcess,
   waitProfileFor,
   type PanelMode,
   type WaitProfile,
@@ -120,6 +121,7 @@ export function buildLmssServer(
     uiEnabled: () => ui,
     panelMode: () => panelMode,
     waitProfile: () => waitProfile,
+    sessionScoped: () => oneConversationPerProcess(server.server.getClientVersion()?.name),
     spawnDescription: spawnDescription(initialCatalog, initialEnabled),
     onCatalogMaybeChanged: refreshSpawnDescription,
   });

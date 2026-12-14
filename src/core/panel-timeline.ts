@@ -1,7 +1,7 @@
 // Layer 4：面板时间线与交还包的纯逻辑（无 I/O、无状态）——把适配器回调和事件日志折算成“指令 → 过程 → 结论”。
 // 允许导入：../shared/types.js、../shared/protocol-utils.js。
 
-import type { HandbackPackage, HubEvent, HubEventType, PanelTurnItem, TaskRecord, TurnActor, TurnStep } from '../shared/types.js';
+import type { HandbackPackage, HubEvent, HubEventType, PanelTurnItem, TaskRecord, TurnActor, TurnOutcome, TurnStep } from '../shared/types.js';
 import { truncateText } from '../shared/protocol-utils.js';
 
 export const MAX_TIMELINE_TURNS = 100;
@@ -77,12 +77,17 @@ export function addTurnFiles(turn: PanelTurnItem, files: Iterable<string>): void
   turn.files = [...new Set([...turn.files, ...files])];
 }
 
-export function closeTurn(turn: PanelTurnItem, at: string, result: { finalText?: string; interrupted?: boolean; error?: string }): void {
+export function closeTurn(
+  turn: PanelTurnItem,
+  at: string,
+  result: { finalText?: string; interrupted?: boolean; error?: string; outcome?: TurnOutcome },
+): void {
   turn.completedAt = at;
   turn.finalText = result.finalText ?? turn.streamingText;
   turn.streamingText = '';
   turn.interrupted = result.interrupted ?? false;
   if (result.error !== undefined) turn.error = result.error;
+  if (result.outcome !== undefined) turn.outcome = result.outcome;
 }
 
 /** 回合结束事件要附带的字段：重启后靠它们把时间线回填出来。 */
@@ -118,6 +123,7 @@ export function rebuildTimeline(task: TaskRecord, events: HubEvent[]): PanelTurn
       finalText: e.replyText ?? '',
       interrupted: INTERRUPTING_TYPES.has(e.type),
       ...(e.error !== undefined ? { error: e.error } : {}),
+      ...(e.outcome !== undefined ? { outcome: e.outcome } : {}),
     });
   }
   if (items.length === 0 && task.lastTurnSummary !== '') {

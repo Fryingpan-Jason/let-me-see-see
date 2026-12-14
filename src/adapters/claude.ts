@@ -9,7 +9,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/types.js';
+import type { AttachSpec, TranscriptBlock, TranscriptMessage, TurnOutcome } from '../shared/types.js';
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { spawnInJob } from '../infra/job-object.js';
@@ -123,9 +123,9 @@ export function createClaudeStreamParser(generation: number, cb: AdapterCallback
         } else if (o.is_error === true) {
           const errs = Array.isArray(o.errors) && o.errors.length > 0 ? `：${o.errors.join('；')}` : '';
           const body = resultText || turnText;
-          cb.onTurnCompleted(generation, `[Claude 回合以错误结束：${String(o.subtype ?? 'error')}${errs}]${body ? `\n${body}` : ''}`);
+          cb.onTurnCompleted(generation, `[Claude 回合以错误结束：${String(o.subtype ?? 'error')}${errs}]${body ? `\n${body}` : ''}`, claudeErrorOutcome(o.subtype));
         } else {
-          cb.onTurnCompleted(generation, resultText !== '' ? resultText : turnText);
+          cb.onTurnCompleted(generation, resultText !== '' ? resultText : turnText, o.subtype === undefined || o.subtype === 'success' ? 'success' : 'unknown');
         }
         turnText = '';
         quotaReason = null;
@@ -135,6 +135,11 @@ export function createClaudeStreamParser(generation: number, cb: AdapterCallback
         return; // control_response、未知类型：忽略
     }
   };
+}
+
+/** result 的错误 subtype：撞上轮数 / 预算上限（error_max_*）算没写完，其余算出错。 */
+function claudeErrorOutcome(subtype: unknown): TurnOutcome {
+  return typeof subtype === 'string' && subtype.startsWith('error_max_') ? 'incomplete' : 'error';
 }
 
 function contentBlocks(message: unknown): Array<Record<string, any>> {

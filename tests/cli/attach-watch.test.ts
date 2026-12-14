@@ -111,6 +111,13 @@ test('watch：阻塞到新事件后打印 JSON 退出 0；--timeout 到点退出
   assert.match(idle.err, /等待超时/);
   assert.deepEqual(JSON.parse(idle.out), { status: 'timeout', last_seq: json.last_seq }, '超时也在 stdout 给 JSON，带续等游标');
   assert.equal((await runCli(['watch'], { LMSS_DATA_DIR: s.dataDir }).done).code, 2);
+
+  // 主控误把 status 里的 owner_group 当令牌：立刻退出并在 stdout 说清楚，而不是空等到超时
+  const grp = await runCli(['watch', '--owner', 'grp_0123456789abcdef', '--timeout', '60'], { LMSS_DATA_DIR: s.dataDir }).done;
+  assert.equal(grp.code, 1);
+  const why = JSON.parse(grp.out) as { status: string; message: string };
+  assert.equal(why.status, 'error');
+  assert.match(why.message, /owner_group[\s\S]*owner_token[\s\S]*lmss watch <task_id>/);
 });
 
 test('watch：从没连上过 Daemon 时立刻退出 1，stdout 仍是一行 JSON（主控后台命令靠它读结果）', async (t) => {

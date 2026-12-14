@@ -35,6 +35,26 @@ export type HubEventType =
   | 'human_message' // 面板接管时用户发给子代理的一句话
   | 'failed';
 
+/**
+ * 回合怎么结束的（只看客户端怎么返回，不判断任务目标是否达成，那仍由主控判断）：
+ * success 正常返回；error 客户端明确报错；cancelled 被取消 / 打断；incomplete 撞上长度或轮数上限等没写完；unknown 认不出。
+ * 只附在适配器上报的回合结束事件（turn_completed / round_limit_reached）上；turn_failed、quota_exhausted 的事件类型本身已说明结果。
+ */
+export type TurnOutcome = 'success' | 'error' | 'cancelled' | 'incomplete' | 'unknown';
+
+/**
+ * 指定的模型 / 思考强度有没有生效（目前只有 agy 核实：它的模型是会话建好后另行设置的）。
+ * ok 回报值与请求一致；mismatch 回报值不同；rejected 客户端拒绝了设置；unverified 设置没报错但客户端没回报实际值。
+ */
+export interface ConfigCheck {
+  status: 'ok' | 'mismatch' | 'rejected' | 'unverified';
+  requestedModel?: string;
+  requestedEffort?: string;
+  actualModel?: string;
+  actualEffort?: string;
+  detail?: string;
+}
+
 export type TurnActor = 'orchestrator' | 'human';
 export type EventActor = TurnActor | 'subagent';
 /** 用户怎么接手的：侧边面板直接聊，或弹原生终端（逃生口）。 */
@@ -62,6 +82,7 @@ export interface PanelTurnItem {
   completedAt: string | null;
   interrupted: boolean;
   error?: string;
+  outcome?: TurnOutcome; // 旧事件回填出来的回合没有
 }
 
 /** 交还给主控的分层带预算数据包。 */
@@ -90,6 +111,10 @@ export interface TaskRecord {
   displayModel?: string; // 它的人类可读显示名
   resolvedEffort?: string;
   resolvedFast?: boolean;
+  /** 严格模式：指定的模型 / 强度被拒或回报不一致时不发送任务（默认关；目前只对 agy 生效）。 */
+  strictConfig?: boolean;
+  /** 最近一次启动进程时的配置核实结果；没指定模型 / 强度或该家不核实时没有。 */
+  configCheck?: ConfigCheck;
   masterHost?: string; // 派发它的主控（按 MCP clientInfo 识别：antigravity / claude / codex…）
   masterSessionId?: string;
   conversationId?: string; // 宿主原生对话 ID（用于确定性归组，不靠模型手动传 owner_token）
@@ -135,6 +160,7 @@ export interface HubEvent {
   humanNote?: string;
   conflictFiles?: string[];
   error?: string;
+  outcome?: TurnOutcome; // 见 TurnOutcome；旧事件没有
   actor?: EventActor; // 'human' 的事件是面板私聊过程，不推给主控的 wait
   userText?: string; // 该回合的指令原文（时间线回填用，不进对外事件视图）
   turnStartedAt?: string;

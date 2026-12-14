@@ -4,6 +4,7 @@
 // - 宿主只靠 initialize 里的 clientInfo.name 与 capabilities.extensions 判断；认不出的宿主名原样记下（截 64 字符）。
 // - Codex（_meta.threadId）与 Antigravity（_meta['antigravity.google/conversation_id']）每次调工具都带对话号，
 //   lmss 自己取来归组，不靠模型传；别的宿主一律 undefined。
+// - oneConversationPerProcess：没有对话号、但一个 MCP 进程只服务一个对话的宿主（Claude Code），由 scopes 的 createSessionOwner 兜底归组。
 // - waitProfileFor：按原始 clientInfo.name 给出 wait 默认 / 上限秒数与是否可用后台 watch（实测依据见函数注释）。
 // - agySidecarInstalled 由 infra/agy-plugin.ts 提供并在此再导出。
 
@@ -61,6 +62,15 @@ export function waitProfileFor(clientName: string | undefined): WaitProfile {
   if (name.includes('codex')) return { defaultSec: 270, maxSec: 280, watchShell: null };
   if (name.includes('antigravity')) return { defaultSec: 150, maxSec: 160, watchShell: 'powershell' };
   return FALLBACK_WAIT_PROFILE;
+}
+
+/**
+ * 这个宿主是不是「一个会话起一个 MCP 进程」，且调用里不带对话号（_meta 只有 progressToken 与 claudecode/toolUseId，2026-12-12 实测）。
+ * 只认 Claude Code：Claude app 里每个 Code 会话各有一个 claude.exe、各自拉起 MCP（2026-12-13 实测进程树）；CLI 同为每个进程自带 stdio MCP，但 /clear 后进程不换。
+ * Claude app 普通聊天（`claude-ai`）不在此列：没有证据表明它每个对话各起一个进程，混用会把不相干的对话并到一组。
+ */
+export function oneConversationPerProcess(clientName: string | undefined): boolean {
+  return clientName?.trim().toLowerCase().startsWith('claude-code') ?? false;
 }
 
 export const AGY_CONVERSATION_META = 'antigravity.google/conversation_id';

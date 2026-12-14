@@ -145,6 +145,13 @@ function replyingNode(label: string): HTMLElement {
   return box;
 }
 
+/** 客户端没正常结束的回合在回复下方标一句（正文里已有的错误前缀照旧保留）。 */
+const OUTCOME_NOTES: Record<string, string> = {
+  error: '子代理客户端报告本轮出错',
+  cancelled: '本轮被取消',
+  incomplete: '本轮没写完（撞上长度或轮数上限）',
+};
+
 function turnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLElement {
   const box = el('section', 'turn');
   if (prompt) box.append(senderNode(taskId, t, prompt));
@@ -158,6 +165,7 @@ function turnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLE
   if (t.files.length) reply.append(filesNode(t.files));
   if (t.error) reply.append(el('div', 'reply-error', t.error));
   if (t.interrupted) reply.append(el('div', 'reply-note', '本轮已中断'));
+  else if (!t.error && t.outcome && OUTCOME_NOTES[t.outcome]) reply.append(el('div', 'reply-note', OUTCOME_NOTES[t.outcome]!));
   if (reply.childElementCount) box.append(reply);
   return box;
 }

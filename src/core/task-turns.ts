@@ -4,12 +4,14 @@
 // 锁内方法（beginTurn / endTurn / endHumanTurn / stopHumanTurn 等）只能在 withTaskLock 里调用；
 // finishHumanTurn / afterTurnScan 自己在锁外抓差量，再逐个进锁并重新读取卡片。
 
-import type { HandbackPackage, HubEvent, PanelTurnItem, TakeoverChannel, TaskRecord, TaskState, TurnActor } from '../shared/types.js';
+import type { HandbackPackage, HubEvent, PanelTurnItem, TakeoverChannel, TaskRecord, TaskState, TurnActor, TurnOutcome } from '../shared/types.js';
 import { truncateText } from '../shared/protocol-utils.js';
 import { addTurnFiles, closeTurn, fitHandbackBudget, newTurn, rebuildTimeline, sliceHumanTurns, turnEventFields } from './panel-timeline.js';
 import { isPanelTurn, SUMMARY_CHARS, type TaskContext, type TaskRuntime } from './task-context.js';
 
 const HUMAN_STOPPED = '用户停下了这一轮';
+
+type TurnResult = { finalText?: string; error?: string; interrupted?: boolean; outcome?: TurnOutcome };
 
 export class TaskTurns {
   constructor(private readonly ctx: TaskContext) {}
@@ -27,7 +29,7 @@ export class TaskTurns {
   }
 
   /** 结束进行中的回合，返回要附在结束事件上的字段（没有进行中的回合则为空）。 */
-  endTurn(rt: TaskRuntime, result: { finalText?: string; error?: string; interrupted?: boolean }): Partial<HubEvent> {
+  endTurn(rt: TaskRuntime, result: TurnResult): Partial<HubEvent> {
     const turn = rt.turn;
     if (!turn) return {};
     rt.turn = null;
@@ -96,7 +98,7 @@ export class TaskTurns {
     rt: TaskRuntime,
     turn: PanelTurnItem,
     type: 'turn_completed' | 'turn_failed' | 'quota_exhausted',
-    result: { finalText?: string; error?: string; interrupted?: boolean },
+    result: TurnResult,
     added: string[],
   ): Promise<void> {
     const ctx = this.ctx;
@@ -120,6 +122,7 @@ export class TaskTurns {
     await ctx.emit(task, type, {
       ...fields,
       actor: 'human',
+      ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
       ...(reply ? { replyText: reply.text, ...(reply.truncated ? { truncated: true } : {}) } : {}),
       ...(result.error !== undefined ? { error: result.error } : {}),
     });
@@ -127,7 +130,7 @@ export class TaskTurns {
   }
 
   /** 人类回合出结果：锁外抓工作区差量（Codex 用 shell 写文件不报工具事件），再进锁收尾。 */
-  finishHumanTurn(taskId: string, cwd: string, turn: PanelTurnItem, finalText: string): void {
+  finishHumanTurn(taskId: string, cwd: string, turn: PanelTurnItem, finalText: string, outcome?: TurnOutcome): void {
     const ctx = this.ctx;
     void (async () => {
       const added = await ctx.tracker.refreshWorkspaceDiff(cwd, taskId, ctx.activeIn(cwd)).catch(() => []);
@@ -135,7 +138,7 @@ export class TaskTurns {
         const task = ctx.loadTask(taskId);
         const rt = ctx.runtime(taskId);
         if (rt.turn !== turn || !isPanelTurn(task)) return; // 期间被停下或停机了
-        await this.endHumanTurn(task, rt, turn, 'turn_completed', { finalText }, added);
+        await this.endHumanTurn(task, rt, turn, 'turn_completed', { finalText, ...(outcome !== undefined ? { outcome } : {}) }, added);
       });
     })().catch((e: Error) => ctx.log(`任务 #${taskId} 收尾人类回合出错：${e.message}`));
   }

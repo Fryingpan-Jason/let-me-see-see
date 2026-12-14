@@ -259,11 +259,11 @@ export function createCodexEventHandler(
         if (turn.status === 'failed' && (pendingQuota !== null || (typeof info === 'string' && QUOTA_ERROR_CODES.has(info)) || QUOTA_TEXT_RE.test(msg))) {
           cb.onQuotaExhausted(generation, pendingQuota ?? `Codex：${typeof info === 'string' ? info : ''} ${msg}`.trim());
         } else if (turn.status === 'failed') {
-          cb.onTurnCompleted(generation, `[Codex 回合以错误结束：${msg || 'unknown'}]${finalText ? `\n${finalText}` : ''}`);
+          cb.onTurnCompleted(generation, `[Codex 回合以错误结束：${msg || 'unknown'}]${finalText ? `\n${finalText}` : ''}`, 'error');
         } else if (turn.status === 'interrupted') {
-          cb.onTurnCompleted(generation, `[Codex 回合被打断]${finalText ? `\n${finalText}` : ''}`);
+          cb.onTurnCompleted(generation, `[Codex 回合被打断]${finalText ? `\n${finalText}` : ''}`, 'cancelled');
         } else {
-          cb.onTurnCompleted(generation, finalText);
+          cb.onTurnCompleted(generation, finalText, turn.status === 'completed' ? 'success' : 'unknown');
         }
         pendingQuota = null;
         return;
