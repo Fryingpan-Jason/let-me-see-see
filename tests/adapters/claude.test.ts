@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import { ClaudeAdapter, buildClaudeArgs, createClaudeStreamParser, toTranscriptMessage, userTurnLine } from '../../src/adapters/claude.js';
 import { extractLatestAssistantText, type AdapterCallbacks } from '../../src/adapters/adapter.js';
 import { safeParseJsonLine } from '../../src/shared/protocol-utils.js';
@@ -45,10 +46,11 @@ test('参数：全自动 + 空 MCP 配置（纯 JSON，无单引号）+ 新会�
   assert.deepEqual(JSON.parse(userTurnLine('第一行\n"引号"')), { type: 'user', message: { role: 'user', content: '第一行\n"引号"' } });
 });
 
-test('buildAttachSpec：交互式接手也全自动（--dangerously-skip-permissions）并注入 LMSS_CHILD=1', { skip: process.platform !== 'win32' }, () => {
-  const spec = new ClaudeAdapter().buildAttachSpec({ taskId: '3', cwd: 'd:\\work', sessionId: SID });
+test('buildAttachSpec：交互式接手也全自动（--dangerously-skip-permissions）并注入 LMSS_CHILD=1', { skip: process.platform !== 'win32' }, async (t) => {
+  const { exe, lookupEnv } = await makeAttachFixture(t, 'claude.exe');
+  const spec = new ClaudeAdapter().buildAttachSpec({ taskId: '3', cwd: 'd:\\work', sessionId: SID }, lookupEnv);
   assert.deepEqual(spec.args, ['--dangerously-skip-permissions', '--resume', SID]);
-  assert.match(spec.exe, /claude\.exe$/i);
+  assert.equal(spec.exe, exe);
   assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
   assert.equal(spec.cwd, 'd:\\work');
 });
@@ -108,6 +110,18 @@ test('额度用尽：rate_limit_event status=rejected，或 is_error 结果里�
     createClaudeStreamParser(5, cb)({ type: 'result', subtype: 'success', is_error: false, result: '文档里提到 429 状态码的含义是……' });
     assert.equal(calls[0]![0], 'done', '正常回复里出现 429 不算额度用尽');
   }
+});
+
+test('成功结果中引用限额文案不算额度用尽，独立的限额通知仍能识别', () => {
+  const { cb, calls } = recorder();
+  const parse = createClaudeStreamParser(5, cb);
+  const text = '已修复 usage limit reached 文案的翻译问题';
+  parse(success(text));
+  assert.deepEqual(calls[0], ['done', 5, text]);
+  parse(success('Claude AI usage limit reached|1796596800'));
+  assert.equal(calls[1]?.[0], 'quota');
+  parse(success('Usage limit reached'));
+  assert.equal(calls[2]?.[0], 'quota');
 });
 
 test('result 无文本时退回本回合 assistant 文本；坏行（#49640 切碎）由 safeParseJsonLine 挡掉', () => {

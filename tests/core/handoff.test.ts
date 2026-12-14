@@ -351,6 +351,56 @@ test('交还：读回期间任务又被接手（epoch 变化）→ 拒绝，不�
   assert.equal(h.state(id), 'handing_off');
 });
 
+test('首轮限额重试：同进程和重启后都只带一次派发时的授权语，历史只显示原文', async (t) => {
+  const h = await setup(t, { authWrapperPrompt: '  只读指定材料  ' });
+  const { taskId: id } = await h.tm.spawn({ harness: 'claude', cwd: CWD, prompt: '核对结果' });
+  const hd = h.adapter.last;
+  const expected = '只读指定材料\n\n核对结果';
+  assert.deepEqual(hd.sent, [expected]);
+  hd.cb.onSessionReady(hd.generation, 'sess-1');
+  hd.cb.onQuotaExhausted(hd.generation, '限额');
+  await h.settle(id);
+  await h.config.patch({ authWrapperPrompt: '已更换的全局授权语' });
+  await h.tm.retryQuota(id);
+  assert.deepEqual(hd.sent, [expected, expected]);
+
+  hd.cb.onQuotaExhausted(hd.generation, '再次限额');
+  hd.cb.onProcessExited(hd.generation, 0, true);
+  await h.settle(id);
+  assert.deepEqual(h.eventsOf(id).map((e) => e.userText), ['核对结果', '核对结果']);
+  h.tm.clearAllTimers();
+  await h.registry.load();
+  const restarted = h.newManager();
+  await restarted.recoverAfterRestart();
+  await restarted.retryQuota(id);
+  assert.equal(h.adapter.last.opts.resumeSessionId, 'sess-1');
+  assert.deepEqual(h.adapter.last.sent, [expected]);
+});
+
+test('后续回合即使与首轮同文且轮数已清零，重试也不加首轮授权语', async (t) => {
+  const h = await setup(t, { authWrapperPrompt: '仅用于首轮', autoRoundLimit: 1 });
+  const id = await idleTask(h);
+  await h.tm.resumeRoundLimit(id);
+  await h.tm.reply(id, h.registry.getTask(id)!.ownerToken, 'x');
+  const hd = h.adapter.last;
+  hd.cb.onQuotaExhausted(hd.generation, '限额');
+  await h.settle(id);
+  await h.tm.retryQuota(id);
+  assert.deepEqual(hd.sent, ['仅用于首轮\n\nx', 'x', 'x']);
+});
+
+test('未保存授权语的任务按原文重试，不套用当前配置', async (t) => {
+  const h = await setup(t, { authWrapperPrompt: '  ' });
+  const { taskId: id } = await h.tm.spawn({ harness: 'claude', cwd: CWD, prompt: '核对' });
+  const hd = h.adapter.last;
+  hd.cb.onSessionReady(hd.generation, 'sess-1');
+  hd.cb.onQuotaExhausted(hd.generation, '限额');
+  await h.settle(id);
+  await h.config.patch({ authWrapperPrompt: '新授权语' });
+  await h.tm.retryQuota(id);
+  assert.deepEqual(hd.sent, ['核对', '核对']);
+});
+
 test('网页按钮：[继续放行] 清零轮数发 resumed_by_user；[重试] 重发 lastPrompt（无进程则 resume）；[中止] 免 owner_token', async (t) => {
   const h = await setup(t, { autoRoundLimit: 1 });
   const id = await idleTask(h);

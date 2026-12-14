@@ -16,7 +16,7 @@ import { formatDisplayModel, isAgyOrchestratorModel } from '../shared/model-cata
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
-import { resolveRealExe } from '../infra/win-process.js';
+import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import {
   isSessionUuid,
   type AdapterCallbacks,
@@ -43,10 +43,20 @@ const AGY_LABEL_SUFFIX = /\s*\((?:low|medium|high|xhigh)\)\s*$/i;
 
 /** ACP ToolKind 里会改动文件的类别。 */
 const FILE_WRITING_KINDS = new Set(['edit', 'delete', 'move']);
-/** 拦截“假 end_turn”：服务端过载 / 限流被包装成普通回复正文（acpx #850）。 */
+/** 协议已经明确报错时，允许在错误详情里查找限流标记。 */
 const OVERLOAD_RE = /server_overloaded|overloaded|RESOURCE_EXHAUSTED|rate[ _-]?limit|\b429\b|quota exceeded|usage limit/i;
-/** 正文超过此长度就视为正常回复（避免把讨论“429”的长回答误判成额度用尽）。 */
 const OVERLOAD_MAX_CHARS = 400;
+
+/** 过载通知有时以正常 end_turn 返回（acpx #850）。普通正文里的数字 429 或小数 0.429 不足以判定限流。 */
+function isOverloadNotice(text: string): boolean {
+  if (!text || text.length > OVERLOAD_MAX_CHARS) return false;
+  const message = text.replace(/^(?:api )?error:\s*/i, '');
+  if (/^HTTP 429$/i.test(message) || (message !== text && message === '429')) return true;
+  if (/^(?:HTTP\s+)?429\s+(?:Too Many Requests|RESOURCE_EXHAUSTED|rate_limit_error)\b/i.test(message)) return true;
+  if (/^(?:server_overloaded|RESOURCE_EXHAUSTED|rate_limit_error)(?:$|[.,:!\s])/i.test(message)) return true;
+  if (/^(?:rate limit|quota|usage limit) (?:exceeded|reached)(?:$|[.,:!])/i.test(message)) return true;
+  return /^(?:(?:the )?(?:model|server) is )?overloaded(?:$|[.,:!])/i.test(message);
+}
 
 export function buildAgyArgs(disableDefaultCustomizations: boolean): string[] {
   return ['acp', '--stdio', '--dangerously-skip-permissions', ...(disableDefaultCustomizations ? ['--include-default-customizations=false'] : [])];
@@ -189,7 +199,7 @@ export function settleAgyTurn(generation: number, cb: AdapterCallbacks, state: A
     return;
   }
   const stop = outcome.stopReason ?? 'end_turn';
-  if (stop === 'end_turn' && text.length > 0 && text.length <= OVERLOAD_MAX_CHARS && OVERLOAD_RE.test(text)) {
+  if (stop === 'end_turn' && isOverloadNotice(text)) {
     cb.onQuotaExhausted(generation, `agy：${text}`); // 假 end_turn：正文其实是过载 / 限流报错
   } else if (stop === 'cancelled') {
     cb.onTurnCompleted(generation, `[agy 回合被取消]${text ? `\n${text}` : ''}`);
@@ -440,11 +450,11 @@ export class AgyAdapter implements HarnessAdapter {
   }
 
   /** 交互式原生接手：agy --resume <sessionId> --dangerously-skip-permissions（实测 agy --help）。 */
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }, lookupEnv?: ExeLookupEnv): AttachSpec {
     return {
       taskId: opts.taskId,
       cwd: opts.cwd,
-      exe: resolveRealExe('agy'),
+      exe: resolveRealExe('agy', lookupEnv),
       args: ['--resume', opts.sessionId, '--dangerously-skip-permissions'],
       envExtra: { LMSS_CHILD: '1' },
     };

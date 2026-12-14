@@ -241,6 +241,10 @@ export class TaskContext {
   }
 
   async save(task: TaskRecord): Promise<void> {
+    // 离开首轮及其限额重试后立即丢弃快照，后续回合即使同文也不再套用。
+    if (task.state !== 'starting' && task.state !== 'working' && task.state !== 'quota_exhausted') {
+      delete task.retryAuthWrapper;
+    }
     task.updatedAt = this.iso();
     await this.registry.upsertTask(task);
     this.uiBroadcast({ kind: 'task_updated', task: structuredClone(task) });

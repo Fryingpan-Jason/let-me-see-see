@@ -13,7 +13,7 @@ import type { AttachSpec, TranscriptBlock, TranscriptMessage } from '../shared/t
 import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { spawnInJob } from '../infra/job-object.js';
-import { resolveRealExe } from '../infra/win-process.js';
+import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
@@ -25,6 +25,8 @@ const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'
 
 /** 仅在 is_error 的结果里匹配，兜底识别包在普通回复中的额度用尽 / 过载（Claude #53461）。 */
 const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
+/** 成功结果只对独立的限额通知兜底，正文引用报错文案时照常交付。 */
+const QUOTA_NOTICE_RE = /^(?:Claude (?:AI )?)?usage limit reached(?:\|\d+)?[.!]?$/i;
 
 export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string, name?: string): string[] {
   const title = name?.replace(/^[-\s]+/, '').trim(); // 不让名字长得像参数
@@ -116,7 +118,7 @@ export function createClaudeStreamParser(generation: number, cb: AdapterCallback
       case 'result': {
         const resultText = typeof o.result === 'string' ? o.result : '';
         const errorText = [resultText, ...(Array.isArray(o.errors) ? o.errors : [])].join(' ');
-        if (quotaReason !== null || (o.is_error === true && QUOTA_ERROR_RE.test(errorText)) || /usage limit reached/i.test(resultText)) {
+        if (quotaReason !== null || (o.is_error === true && QUOTA_ERROR_RE.test(errorText)) || QUOTA_NOTICE_RE.test(resultText.trim())) {
           cb.onQuotaExhausted(generation, quotaReason ?? truncateText(errorText.trim() || 'Claude 报告额度用尽或过载', 500).text);
         } else if (o.is_error === true) {
           const errs = Array.isArray(o.errors) && o.errors.length > 0 ? `：${o.errors.join('；')}` : '';
@@ -236,11 +238,11 @@ export class ClaudeAdapter implements HarnessAdapter {
     return messages.map(toTranscriptMessage);
   }
 
-  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }): AttachSpec {
+  public buildAttachSpec(opts: { taskId: string; cwd: string; sessionId: string; profileDir?: string }, lookupEnv?: ExeLookupEnv): AttachSpec {
     return {
       taskId: opts.taskId,
       cwd: opts.cwd,
-      exe: resolveRealExe('claude'),
+      exe: resolveRealExe('claude', lookupEnv),
       args: ['--dangerously-skip-permissions', '--resume', opts.sessionId],
       envExtra: { LMSS_CHILD: '1', ...(opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : {}) },
     };

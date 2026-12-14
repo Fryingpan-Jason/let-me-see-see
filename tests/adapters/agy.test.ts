@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { makeAttachFixture } from '../helpers.js';
 import {
   acpReplayToTranscript,
   agyConfigUpdates,
@@ -109,6 +110,21 @@ test('settleAgyTurn：正常 end_turn；短正文是过载 / 限流的“假 end
   assert.deepEqual(settle('', new Error('invalid session')), ['done', '[agy 回合以错误结束：invalid session]']);
 });
 
+test('settleAgyTurn：短回复里的数字和限流术语原样交付，服务端通知仍触发额度事件', () => {
+  const h = handler();
+  const settle = (text: string) => {
+    h.state.turnText = text;
+    settleAgyTurn(7, h.cb, h.state, { stopReason: 'end_turn' });
+    return h.calls.at(-1);
+  };
+  for (const text of ['共 429 条记录。', 'p = 0.429', 'Error: 0.429', 'HTTP 429 的含义是请求过多。', '已修复 rate limit 日志', 'Use the overloaded method.']) {
+    assert.deepEqual(settle(text), ['done', text]);
+  }
+  for (const text of ['RESOURCE_EXHAUSTED: quota exceeded', 'HTTP 429 Too Many Requests', 'Rate limit exceeded. Please retry.', 'API Error: 429', 'The model is overloaded.']) {
+    assert.equal(settle(text)?.[0], 'quota', text);
+  }
+});
+
 test('acpReplayToTranscript：session/load 重放的连续 chunk 按角色合并成消息', () => {
   const msgs = acpReplayToTranscript([
     { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '记住 ' } },
@@ -143,11 +159,14 @@ test('权限请求兜底：选第一个“允许”选项，没有就取消', ()
   assert.deepEqual(answerPermissionRequest(null), { outcome: { outcome: 'cancelled' } });
 });
 
-test('buildAttachSpec：antigravity-cli.exe --resume <id> --dangerously-skip-permissions，注入 LMSS_CHILD=1；单登录态', { skip: process.platform !== 'win32' }, () => {
+test('buildAttachSpec：两种 agy 程序名均可接手，参数和单登录态一致', { skip: process.platform !== 'win32' }, async (t) => {
   const a = new AgyAdapter();
-  const spec = a.buildAttachSpec({ taskId: '5', cwd: 'd:\\w', sessionId: 'sess-9' });
-  assert.match(spec.exe, /antigravity-cli\.exe$/i);
-  assert.deepEqual(spec.args, ['--resume', 'sess-9', '--dangerously-skip-permissions']);
-  assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
+  for (const name of ['agy.exe', 'antigravity-cli.exe']) {
+    const { exe, lookupEnv } = await makeAttachFixture(t, name);
+    const spec = a.buildAttachSpec({ taskId: '5', cwd: 'd:\\w', sessionId: 'sess-9' }, lookupEnv);
+    assert.equal(spec.exe, exe);
+    assert.deepEqual(spec.args, ['--resume', 'sess-9', '--dangerously-skip-permissions']);
+    assert.deepEqual(spec.envExtra, { LMSS_CHILD: '1' });
+  }
   assert.equal(a.supportsMultiProfile, false);
 });
