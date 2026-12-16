@@ -1,104 +1,11 @@
 // Layer 1：现读注册表 PATH 环境构造、官方 CLI 短命令执行器与运行中主控进程枚举（剔除自家托管子代理树）。
 // 允许导入：node:child_process、node:path、./win-process.js、../shared/harnesses.js。
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { HOST_IDS, type HostId } from '../shared/harnesses.js';
 
-export type RegQuerySync = (args: string[]) => string;
-
-const REG_MACHINE_ENV = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment';
-const REG_USER_ENV = 'HKCU\\Environment';
-
-const defaultRegQuery: RegQuerySync = (args) => {
-  const regExe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe');
-  return execFileSync(regExe, args, {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 5000,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
-};
-
-function queryRegPathValue(key: string, regQuery: RegQuerySync): string | null {
-  try {
-    const out = regQuery(['query', key, '/v', 'Path']);
-    const m = /^\s*path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im.exec(out);
-    return m?.[1]?.trim() ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function expandPercentVars(raw: string, env: NodeJS.ProcessEnv): string {
-  const lower = new Map<string, string>();
-  for (const [k, v] of Object.entries(env)) {
-    if (typeof v === 'string') lower.set(k.toLowerCase(), v);
-  }
-  return raw.replace(/%([^%]+)%/g, (full, name: string) => {
-    const found = lower.get(name.toLowerCase());
-    return found !== undefined ? found : full;
-  });
-}
-
-function splitPathEntries(raw: string): string[] {
-  return raw
-    .split(';')
-    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
-    .filter((d) => d !== '');
-}
-
-function normalizePathDedupeKey(dir: string): string {
-  const norm = path.win32.normalize(dir);
-  const root = path.win32.parse(norm).root;
-  const trimmed = norm.length > root.length ? norm.replace(/\\+$/, '') : norm;
-  return trimmed.toLowerCase();
-}
-
-/**
- * 读取系统与当前用户注册表的最新 Path，展开 %VAR% 并与 baseEnv.PATH 去重合并，返回全新环境副本。
- * 绝不修改全局环境对象；reg.exe 失败时静默退回 baseEnv 副本。
- */
-export function readFreshLookupEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env,
-  regQuery: RegQuerySync = defaultRegQuery,
-): NodeJS.ProcessEnv {
-  const copy: NodeJS.ProcessEnv = {};
-  let existingPath = '';
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (k.toLowerCase() === 'path') {
-      if (typeof v === 'string' && existingPath === '') existingPath = v;
-      continue;
-    }
-    copy[k] = v;
-  }
-  if (!existingPath) {
-    existingPath = baseEnv.PATH ?? baseEnv.Path ?? '';
-  }
-
-  const machineRaw = queryRegPathValue(REG_MACHINE_ENV, regQuery);
-  const userRaw = queryRegPathValue(REG_USER_ENV, regQuery);
-  if (machineRaw === null && userRaw === null) {
-    copy.PATH = existingPath;
-    return copy;
-  }
-
-  const candidates: string[] = [];
-  if (machineRaw) candidates.push(...splitPathEntries(expandPercentVars(machineRaw, baseEnv)));
-  if (userRaw) candidates.push(...splitPathEntries(expandPercentVars(userRaw, baseEnv)));
-  if (existingPath) candidates.push(...splitPathEntries(existingPath));
-
-  const seen = new Set<string>();
-  const merged: string[] = [];
-  for (const dir of candidates) {
-    const key = normalizePathDedupeKey(dir);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(dir);
-  }
-  copy.PATH = merged.join(';');
-  return copy;
-}
+export { readFreshLookupEnv, type RegQuery as RegQuerySync } from './win-process.js';
 
 export interface OfficialCliResult {
   code: number;

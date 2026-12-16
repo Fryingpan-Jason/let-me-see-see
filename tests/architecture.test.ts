@@ -46,7 +46,7 @@ const WHITELIST: Record<string, string[]> = {
   // node:url 用于（fileURLToPath 定位 bin/job-guard.exe）
   'src/infra/job-object.ts': ['node:child_process', 'node:path', 'node:fs', 'node:url'],
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
-  'src/infra/win-host.ts': ['node:child_process', 'node:path', 'src/shared/harnesses.ts'],
+  'src/infra/win-host.ts': ['node:child_process', 'node:path', 'src/infra/win-process.ts', 'src/shared/harnesses.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
   // Layer 2
   'src/store/config-store.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/infra/atomic-fs.ts', 'zod'],

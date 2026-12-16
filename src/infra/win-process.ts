@@ -16,6 +16,7 @@ export interface ExeLookupEnv {
   Path?: string | undefined;
   USERPROFILE?: string | undefined;
   LOCALAPPDATA?: string | undefined;
+  APPDATA?: string | undefined;
 }
 
 export class ExeNotFoundError extends Error {
@@ -35,43 +36,68 @@ const CODEX_NATIVE_SUBPATH = [
   'codex.exe',
 ];
 
+// 刷新副本保留原 PATH 的优先级并复用同一个查询器。普通注入环境不查宿主机注册表。
+const freshLookups = new WeakMap<ExeLookupEnv, { originalPath: string; regQuery: RegQuery }>();
+
 export function resolveRealExe(
   harness: HarnessType,
   env: ExeLookupEnv = process.env,
   regQuery?: RegQuery,
 ): string {
-  try {
-    return resolveRealExeOnce(harness, env);
-  } catch (err) {
-    if (!(err instanceof ExeNotFoundError) || (env !== process.env && regQuery === undefined)) {
-      throw err;
+  const fresh = freshLookups.get(env);
+  const query = regQuery ?? fresh?.regQuery ?? (env === process.env ? defaultRegQuery : undefined);
+  // agy 保持原有的合并 PATH 顺序。
+  const original = fresh && harness !== 'agy' ? { PATH: fresh.originalPath, USERPROFILE: env.USERPROFILE } : env;
+  const hit = findInstalledExe(harness, original);
+  if (hit) return hit;
+
+  if (query) {
+    const refreshed = fresh ? env.PATH : readMergedPath(env, query);
+    if (refreshed && refreshed !== (original.PATH ?? original.Path)) {
+      const retry = findInstalledExe(harness, { PATH: refreshed });
+      if (retry) return retry;
     }
-    const freshEnv = buildFreshExeLookupEnv(env, regQuery ?? defaultRegQuery);
-    if (!freshEnv) throw err;
-    return resolveRealExeOnce(harness, freshEnv);
+  }
+
+  switch (harness) {
+    case 'claude': {
+      const desktop = findClaudeDesktopExe(env);
+      if (desktop) return unwrapScoopShim(desktop);
+      throw new ExeNotFoundError(
+        '找不到 claude.exe（PATH、%USERPROFILE%\\.local\\bin 或 Claude Desktop 的 ' +
+        '%LOCALAPPDATA%\\Claude-Data\\claude_*\\claude-code、%APPDATA%\\Claude\\claude-code）',
+      );
+    }
+    case 'codex': {
+      const desktop = query && findStoreCodexExe(query);
+      if (desktop) return unwrapScoopShim(desktop);
+      throw new ExeNotFoundError(
+        '找不到原生 codex.exe（PATH、npm 入口旁的 @openai/codex-win32-x64 或 Microsoft Store 版 Codex 的 app\\resources）',
+      );
+    }
+    case 'agy':
+      throw new ExeNotFoundError('PATH 中找不到 agy.exe / antigravity-cli.exe');
   }
 }
 
-function resolveRealExeOnce(harness: HarnessType, env: ExeLookupEnv): string {
+function findInstalledExe(harness: HarnessType, env: ExeLookupEnv): string | null {
   switch (harness) {
     case 'claude': {
       const onPath = findOnPath(['claude.exe'], env);
       const fallback = env.USERPROFILE ? path.join(env.USERPROFILE, '.local', 'bin', 'claude.exe') : null;
       const exe = onPath ?? (fallback && isFile(fallback) ? fallback : null);
-      if (!exe) throw new ExeNotFoundError('找不到 claude.exe（PATH 与 %USERPROFILE%\\.local\\bin 都没有）');
-      return unwrapScoopShim(exe);
+      return exe && unwrapScoopShim(exe);
     }
     case 'agy': {
       const exe = findOnPath(['agy.exe', 'antigravity-cli.exe'], env);
-      if (!exe) throw new ExeNotFoundError('PATH 中找不到 agy.exe / antigravity-cli.exe');
-      return unwrapScoopShim(exe);
+      return exe && unwrapScoopShim(exe);
     }
     case 'codex':
-      return resolveCodexNativeExe(env);
+      return findCodexNativeExe(env);
   }
 }
 
-/** 探测本机是否安装了指定 Harness 的原生 .exe（不启进程、不检查登录态）。 */
+/** 仅探测指定 Harness 的原生 .exe，不启动 CLI、不检查登录态。 */
 export function detectHarnessExe(
   harness: HarnessType,
   env: ExeLookupEnv = process.env,
@@ -88,7 +114,7 @@ export function detectHarnessExe(
  * 从入口所在目录的 node_modules 找原生 codex.exe：先找嵌套安装位置，再找扁平（hoisted）位置；
  * 若 PATH 上直接提供了原生 codex.exe（含 Scoop 转发壳）也一并兼容。
  */
-function resolveCodexNativeExe(env: ExeLookupEnv): string {
+function findCodexNativeExe(env: ExeLookupEnv): string | null {
   for (const dir of pathDirs(env)) {
     if (!['codex.cmd', 'codex.ps1', 'codex'].some((n) => isFile(path.join(dir, n)))) continue;
     const nm = path.join(dir, 'node_modules');
@@ -100,8 +126,81 @@ function resolveCodexNativeExe(env: ExeLookupEnv): string {
     if (hit) return hit;
   }
   const direct = findOnPath(['codex.exe'], env);
-  if (direct) return unwrapScoopShim(direct);
-  throw new ExeNotFoundError('找不到 Codex 原生 codex.exe（PATH 中既没有 codex.exe，codex 入口旁也没有 @openai/codex-win32-x64）');
+  return direct && unwrapScoopShim(direct);
+}
+
+function newestFirst(a: { version: string }, b: { version: string }): number {
+  const left = a.version.split('.').map(Number);
+  const right = b.version.split('.').map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (right[i] ?? 0) - (left[i] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+function subdirs(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
+/** Claude Desktop 只查版本目录及其下一层哈希目录，跨安装位置按版本、修改时间择新。 */
+function findClaudeDesktopExe(env: ExeLookupEnv): string | null {
+  const roots: string[] = [];
+  if (env.LOCALAPPDATA && path.win32.isAbsolute(env.LOCALAPPDATA)) {
+    const data = path.join(env.LOCALAPPDATA, 'Claude-Data');
+    for (const name of subdirs(data)) {
+      if (/^claude_.+$/i.test(name)) roots.push(path.join(data, name, 'claude-code'));
+    }
+  }
+  if (env.APPDATA && path.win32.isAbsolute(env.APPDATA)) roots.push(path.join(env.APPDATA, 'Claude', 'claude-code'));
+
+  const hits: Array<{ version: string; exe: string; mtime: number }> = [];
+  for (const root of roots) {
+    for (const version of subdirs(root)) {
+      if (!/^\d+(?:\.\d+)*$/.test(version)) continue;
+      const dir = path.join(root, version);
+      for (const hash of ['', ...subdirs(dir)]) {
+        const exe = path.join(dir, hash, 'claude.exe');
+        try {
+          const stat = fs.statSync(exe, { throwIfNoEntry: false });
+          if (stat?.isFile()) hits.push({ version, exe, mtime: stat.mtimeMs });
+        } catch {
+          // 更新中目录可能已被清理，继续看其他候选。
+        }
+      }
+    }
+  }
+  hits.sort((a, b) => newestFirst(a, b) || b.mtime - a.mtime);
+  return hits[0]?.exe ?? null;
+}
+
+const REG_PACKAGES = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+
+/** 只枚举一级包名，严格区分主包和 OpenAI.CodexPrimaryRuntime 等运行库。 */
+function findStoreCodexExe(regQuery: RegQuery): string | null {
+  let listing: string;
+  try {
+    listing = regQuery(['query', REG_PACKAGES]);
+  } catch {
+    return null;
+  }
+  const packages: Array<{ name: string; version: string }> = [];
+  for (const line of listing.split(/\r?\n/)) {
+    const name = path.win32.basename(line.trim());
+    const match = /^OpenAI\.Codex_(\d+(?:\.\d+)+)_[\w.-]+$/i.exec(name);
+    if (match) packages.push({ name, version: match[1]! });
+  }
+  for (const { name } of packages.sort(newestFirst)) {
+    const root = readRegString(REG_PACKAGES + '\\' + name, 'PackageRootFolder', regQuery);
+    if (!root || !path.win32.isAbsolute(root)) continue;
+    const exe = path.join(root, 'app', 'resources', 'codex.exe');
+    if (isFile(exe)) return exe;
+  }
+  return null;
 }
 
 /**
@@ -213,17 +312,17 @@ export function openUrlInBrowser(url: string, spawnFn: typeof spawn = spawn): vo
 /** 支持 --app=<url> 应用窗口模式的 Chromium 系浏览器（按可执行文件名认）。 */
 const APP_MODE_BROWSERS = new Set(['chrome.exe', 'msedge.exe', 'brave.exe', 'vivaldi.exe', 'chromium.exe']);
 
-type RegQuery = (args: string[]) => string;
+export type RegQuery = (args: string[]) => string;
 const defaultRegQuery: RegQuery = (args) =>
   execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe'), args, { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
 
 const REG_MACHINE_ENV = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment';
 const REG_USER_ENV = 'HKCU\\Environment';
 
-function readRegEnvironmentPath(key: string, regQuery: RegQuery): string | null {
+function readRegString(key: string, name: 'Path' | 'PackageRootFolder', regQuery: RegQuery): string | null {
   try {
-    const out = regQuery(['query', key, '/v', 'Path']);
-    const m = /^\s*path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im.exec(out);
+    const out = regQuery(['query', key, '/v', name]);
+    const m = new RegExp('^[ \\t]*' + name + '[ \\t]+REG_(?:EXPAND_)?SZ[ \\t]+(.*)$', 'im').exec(out);
     return m?.[1]?.trim() ?? null;
   } catch {
     return null;
@@ -232,19 +331,16 @@ function readRegEnvironmentPath(key: string, regQuery: RegQuery): string | null 
 
 function expandEnvPercentVars(raw: string, baseEnv: ExeLookupEnv): string {
   const lower = new Map<string, string>();
-  for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v === 'string') lower.set(k.toLowerCase(), v);
-  }
   for (const [k, v] of Object.entries(baseEnv)) {
     if (typeof v === 'string') lower.set(k.toLowerCase(), v);
   }
   return raw.replace(/%([^%]+)%/g, (full, name: string) => lower.get(name.toLowerCase()) ?? full);
 }
 
-/** 现读一次 HKLM + HKCU 的 Environment\Path，展开 %VAR% 合并进临时 ExeLookupEnv（绝不修改 process.env）。 */
-function buildFreshExeLookupEnv(baseEnv: ExeLookupEnv, regQuery: RegQuery): ExeLookupEnv | null {
-  const machineRaw = readRegEnvironmentPath(REG_MACHINE_ENV, regQuery);
-  const userRaw = readRegEnvironmentPath(REG_USER_ENV, regQuery);
+/** 现读一次 HKLM + HKCU 的 Environment\Path，展开 %VAR% 并去重合并。 */
+function readMergedPath(baseEnv: ExeLookupEnv, regQuery: RegQuery): string | null {
+  const machineRaw = readRegString(REG_MACHINE_ENV, 'Path', regQuery);
+  const userRaw = readRegString(REG_USER_ENV, 'Path', regQuery);
   if (machineRaw === null && userRaw === null) return null;
 
   const existingPath = baseEnv.PATH ?? baseEnv.Path ?? '';
@@ -266,11 +362,24 @@ function buildFreshExeLookupEnv(baseEnv: ExeLookupEnv, regQuery: RegQuery): ExeL
     merged.push(dir);
   }
 
-  return {
-    PATH: merged.join(';'),
-    USERPROFILE: baseEnv.USERPROFILE,
-    LOCALAPPDATA: baseEnv.LOCALAPPDATA,
-  };
+  return merged.join(';');
+}
+
+/** 向导与 Daemon 共用一次 PATH 刷新。查询器留在进程内，不写入子进程环境。 */
+export function readFreshLookupEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  regQuery: RegQuery = defaultRegQuery,
+): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = {};
+  let originalPath = '';
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toLowerCase() === 'path') originalPath ||= value ?? '';
+    else copy[key] = value;
+  }
+  copy.PATH = originalPath;
+  copy.PATH = readMergedPath(copy, regQuery) ?? originalPath;
+  freshLookups.set(copy, { originalPath, regQuery });
+  return copy;
 }
 
 /**
