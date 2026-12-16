@@ -117,6 +117,12 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
 
   const st = JSON.parse(text(await client.callTool({ name: 'status', arguments: { task_id: '#1' } })));
   assert.equal(st.tasks[0].state, 'idle');
+  assert.equal(st.tasks[0].read_only, false);
+  const review = JSON.parse(text(await client.callTool({ name: 'spawn', arguments: { harness: 'claude', cwd: 'D:\\work', prompt: '核对', read_only: true } })));
+  assert.equal(review.read_only, true);
+  assert.equal(adapter.last.opts.readOnly, true);
+  const reviewStatus = JSON.parse(text(await client.callTool({ name: 'status', arguments: { task_id: review.task_id } })));
+  assert.equal(reviewStatus.tasks[0].read_only, true);
 
   const denied = await client.callTool({ name: 'reply', arguments: { task_id: 1, message: 'x', owner_token: 'own_wrong' } });
   assert.equal(denied.isError, true);

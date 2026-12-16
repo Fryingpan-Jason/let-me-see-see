@@ -42,7 +42,7 @@ import type { Json } from './tool-util.js';
 
 export const SERVER_NAME = 'lmss';
 export const SERVER_TITLE = '让我看看';
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '0.1.1';
 
 export { formatHostName } from '../shared/panel-snapshot.js';
 export {

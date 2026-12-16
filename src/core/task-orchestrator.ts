@@ -51,6 +51,8 @@ export interface SpawnInput {
   parentTaskId?: string;
   fast?: boolean;
   strictConfig?: boolean;
+  /** 创建任务时固定，旧任务缺省沿用原有写权限。 */
+  readOnly?: boolean;
   masterHost?: string;
   masterSessionId?: string;
   conversationId?: string;
@@ -82,6 +84,9 @@ export class TaskOrchestrator {
     const ctx = this.ctx;
     const harness = parseHarness(input.harness);
     assertHarnessEnabled(harness, ctx.config.get().enabledHarnesses);
+    if (input.readOnly && harness === 'agy') {
+      throw new TaskError('invalid_input', 'Antigravity 暂不支持只读任务，请用 Codex 或 Claude Code。');
+    }
     const cwd = parseCwd(input.cwd);
     const prompt = parseNonEmpty(input.prompt, 'prompt');
     const rawConversationId = input.conversationId?.trim();
@@ -113,6 +118,7 @@ export class TaskOrchestrator {
       ...(input.model ? { model: input.model.trim() } : {}),
       ...(input.effort ? { effort: parseEffort(input.effort) } : {}),
       fast: input.fast === true,
+      ...(input.readOnly ? { readOnly: true } : {}),
       ...(input.strictConfig === true ? { strictConfig: true } : {}),
       ...(input.masterHost?.trim() ? { masterHost: truncateText(input.masterHost.trim(), MAX_NAME_CHARS).text } : {}),
       ...(input.masterSessionId?.trim() ? { masterSessionId: truncateText(input.masterSessionId.trim(), MAX_OWNER_TOKEN_CHARS).text } : {}),
@@ -137,7 +143,9 @@ export class TaskOrchestrator {
     };
 
     return ctx.withTaskLock(id, async () => {
-      const wrapper = ctx.config.get().authWrapperPrompt.trim();
+      const wrapper = task.readOnly
+        ? '【让我看看 只读任务】仅查看工作目录内的材料并回复。禁止写入、提交、安装、外发、付费操作或申请扩权。'
+        : ctx.config.get().authWrapperPrompt.trim();
       if (wrapper) task.retryAuthWrapper = wrapper;
       await ctx.save(task);
       const rt = ctx.runtime(id);

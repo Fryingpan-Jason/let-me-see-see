@@ -53,6 +53,7 @@ export class TaskProcess {
           ...(task.model ? { model: task.model } : {}),
           ...(task.effort ? { effort: task.effort } : {}),
           fast: task.fast === true,
+          readOnly: task.readOnly === true,
           ...(task.strictConfig ? { strictConfig: true } : {}),
           name: task.name,
           ...(profileDir ? { profileDir } : {}),

@@ -63,8 +63,13 @@ export function hasMcpSection(tomlText: string, name: string): boolean {
   ).test(tomlText);
 }
 
-/** 找出 config.toml 里真实登记的 lmss / 过渡期旧 agenthub MCP 小节名。 */
-export function findDisabledMcpSections(tomlText: string): string[] {
+/** 默认只关 lmss / 旧 agenthub，只读任务关闭所有可识别的 MCP。 */
+export function findDisabledMcpSections(tomlText: string, readOnly = false): string[] {
+  if (readOnly) {
+    // 只把简单标识符带入 -c，其他来源的 MCP 由握手阶段的实际清单拦截。
+    const sections = tomlText.matchAll(/^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(["']?)([\w-]+)\1[ \t]*(?=[.\]])/gm);
+    return [...new Set(Array.from(sections, (m) => m[2]!))];
+  }
   return ['lmss', 'agenthub'].filter((name) => hasMcpSection(tomlText, name));
 }
 
@@ -73,9 +78,9 @@ export function codexHome(profileDir: string | undefined, env: { CODEX_HOME?: st
 }
 
 /** 只读：对应 config.toml 里是否登记了 lmss / 旧 agenthub MCP（读不到返回空数组）。 */
-export function codexDisabledMcpSections(home: string): string[] {
+export function codexDisabledMcpSections(home: string, readOnly = false): string[] {
   try {
-    return findDisabledMcpSections(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
+    return findDisabledMcpSections(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), readOnly);
   } catch {
     return [];
   }
@@ -85,8 +90,9 @@ function muteMcpArgs(sections: readonly string[]): string[] {
   return sections.flatMap((name) => ['-c', `mcp_servers.${name}.enabled=false`]);
 }
 
-export function buildCodexArgs(disabledSections: readonly string[]): string[] {
-  return [...muteMcpArgs(disabledSections), 'app-server', '--stdio'];
+export function buildCodexArgs(disabledSections: readonly string[], readOnly = false): string[] {
+  const off = readOnly ? ['apps', 'plugins', 'hooks', 'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'] : [];
+  return [...muteMcpArgs(disabledSections), ...off.flatMap((key) => ['-c', `features.${key}=false`]), 'app-server', '--stdio'];
 }
 
 export const THREAD_DEFAULTS = { approvalPolicy: 'never', sandbox: 'workspace-write' } as const;
@@ -96,8 +102,38 @@ export function serviceTierFor(fast: boolean | undefined): 'priority' | 'default
   return fast === true ? 'priority' : 'default';
 }
 
-export function threadParams(cwd: string, opts: { model?: string; fast?: boolean }): Record<string, unknown> {
-  return { cwd, ...THREAD_DEFAULTS, serviceTier: serviceTierFor(opts.fast), ...(opts.model ? { model: opts.model } : {}) };
+export function threadParams(cwd: string, opts: { model?: string; fast?: boolean; readOnly?: boolean }): Record<string, unknown> {
+  return {
+    cwd,
+    ...THREAD_DEFAULTS,
+    ...(opts.readOnly ? { sandbox: 'read-only' } : {}),
+    serviceTier: serviceTierFor(opts.fast),
+    ...(opts.model ? { model: opts.model } : {}),
+  };
+}
+
+interface ThreadResponse {
+  thread: { id: string };
+  sandbox: { type: string };
+  approvalPolicy: string;
+}
+
+/** 只读任务必须在首次发送前核对官方进程的实际回执，恢复旧会话也一样。 */
+export function requireReadOnly(response: Pick<ThreadResponse, 'sandbox' | 'approvalPolicy'>): void {
+  if (response.sandbox?.type !== 'readOnly' || response.approvalPolicy !== 'never') {
+    throw new Error('Codex 未确认只读沙箱和禁止提权，任务未发送');
+  }
+}
+
+interface McpInventory {
+  data: { runtimeStatus: string | null }[];
+  nextCursor: string | null;
+}
+
+export function requireDisabledMcp(inventory: McpInventory): void {
+  if (inventory.nextCursor !== null || inventory.data.some((server) => server.runtimeStatus !== 'disabled')) {
+    throw new Error('无法确认 Codex 的外部 MCP 工具已全部禁用，只读任务未发送');
+  }
 }
 
 /** turn/start 参数：effort 只能放在 turn/start（schema：TurnStartParams.effort，“本回合及后续回合”生效；thread/start 没有该字段）。 */
@@ -332,11 +368,11 @@ interface CodexProcess {
   stderrTail: () => string;
 }
 
-function spawnCodex(cwd: string, profileDir: string | undefined, onNotification: (m: string, p: unknown) => void, onExit: (code: number | null, extra?: string) => void): CodexProcess {
+function spawnCodex(cwd: string, profileDir: string | undefined, onNotification: (m: string, p: unknown) => void, onExit: (code: number | null, extra?: string) => void, readOnly = false): CodexProcess {
   const home = codexHome(profileDir);
   const guarded = spawnInJob({
     exe: resolveRealExe('codex'),
-    args: buildCodexArgs(codexDisabledMcpSections(home)),
+    args: buildCodexArgs(codexDisabledMcpSections(home, readOnly), readOnly),
     cwd,
     env: buildCleanChildEnv(process.env, profileDir ? { CODEX_HOME: profileDir } : undefined),
   });
@@ -401,7 +437,7 @@ async function runSessionCommand(action: 'archive' | 'unarchive' | 'delete', opt
 }
 
 async function initialize(peer: JsonRpcPeer): Promise<void> {
-  await peer.request('initialize', { clientInfo: { name: 'lmss', version: '0.1.0' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
+  await peer.request('initialize', { clientInfo: { name: 'lmss', version: '0.1.1' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
   peer.notify('initialized');
 }
 
@@ -417,7 +453,7 @@ export class CodexAdapter implements HarnessAdapter {
     const proc = spawnCodex(opts.cwd, opts.profileDir, onEvent, (code, extra) => {
       const tail = [proc.stderrTail(), handshakeError, extra].filter(Boolean).join('\n').trim();
       cb.onProcessExited(generation, code, expectedExit, tail || undefined);
-    });
+    }, opts.readOnly);
     const { peer, guarded } = proc;
     let threadId: string | null = null;
 
@@ -426,8 +462,13 @@ export class CodexAdapter implements HarnessAdapter {
       await initialize(peer);
       const params = threadParams(opts.cwd, opts);
       const r = opts.resumeSessionId
-        ? await peer.request<{ thread: { id: string } }>('thread/resume', { threadId: opts.resumeSessionId, ...params }, HANDSHAKE_TIMEOUT_MS)
-        : await peer.request<{ thread: { id: string } }>('thread/start', params, HANDSHAKE_TIMEOUT_MS);
+        ? await peer.request<ThreadResponse>('thread/resume', { threadId: opts.resumeSessionId, ...params }, HANDSHAKE_TIMEOUT_MS)
+        : await peer.request<ThreadResponse>('thread/start', params, HANDSHAKE_TIMEOUT_MS);
+      if (opts.readOnly) {
+        requireReadOnly(r);
+        const inventory = await peer.request<McpInventory>('mcpServerStatus/list', { threadId: r.thread.id }, HANDSHAKE_TIMEOUT_MS);
+        requireDisabledMcp(inventory);
+      }
       threadId = r.thread.id;
       cb.onSessionReady(generation, threadId);
       cb.onRuntimeInfo?.(generation, codexRuntimeInfo(r, opts.effort, (slug) => readDisplayName(codexHome(opts.profileDir), slug)));

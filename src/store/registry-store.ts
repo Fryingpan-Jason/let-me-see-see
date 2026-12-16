@@ -57,6 +57,9 @@ export class RegistryStore {
       if (typeof tasks !== 'object' || tasks === null) throw new RegistryError('registry.json 的 tasks 不是对象');
       for (const [id, task] of Object.entries(tasks)) {
         if (!isNumericId(id) || task?.id !== id) throw new RegistryError(`registry.json 中任务键与 id 不一致：${id}`);
+        if (task.readOnly !== undefined && (typeof task.readOnly !== 'boolean' || (task.readOnly && task.harness === 'agy'))) {
+          throw new RegistryError(`registry.json 中任务 #${id} 的 readOnly 设置无效`);
+        }
         this.tasks.set(id, task);
         this.nextTaskNum = Math.max(this.nextTaskNum, Number(id) + 1);
       }

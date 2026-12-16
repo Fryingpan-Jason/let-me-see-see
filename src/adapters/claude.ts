@@ -28,7 +28,7 @@ const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
 /** 成功结果只对独立的限额通知兜底，正文引用报错文案时照常交付。 */
 const QUOTA_NOTICE_RE = /^(?:Claude (?:AI )?)?usage limit reached(?:\|\d+)?[.!]?$/i;
 
-export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string, name?: string): string[] {
+export function buildClaudeArgs(sessionId: string, resume: boolean, model?: string, effort?: string, name?: string, readOnly = false): string[] {
   const title = name?.replace(/^[-\s]+/, '').trim(); // 不让名字长得像参数
   return [
     '-p',
@@ -36,7 +36,9 @@ export function buildClaudeArgs(sessionId: string, resume: boolean, model?: stri
     '--output-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
-    '--dangerously-skip-permissions',
+    ...(readOnly
+      ? ['--restricted', '--tools', 'Read,Glob,Grep', '--disallowedTools', 'mcp__*', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none']
+      : ['--dangerously-skip-permissions']),
     '--strict-mcp-config',
     '--mcp-config', '{"mcpServers":{}}',
     '--forward-subagent-text',
@@ -157,7 +159,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     const sessionId = resume ? opts.resumeSessionId! : randomUUID();
     const guarded = spawnInJob({
       exe: resolveRealExe('claude'),
-      args: buildClaudeArgs(sessionId, resume, opts.model, opts.effort, opts.name),
+      args: buildClaudeArgs(sessionId, resume, opts.model, opts.effort, opts.name, opts.readOnly),
       cwd: opts.cwd,
       env: buildCleanChildEnv(process.env, opts.profileDir ? { CLAUDE_CONFIG_DIR: opts.profileDir } : undefined),
     });

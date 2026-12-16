@@ -212,6 +212,31 @@ test('cancel：starting → failed（发 failed）；idle 幂等；归属不匹�
   assert.equal(h.adapter.last.closed, 0, '幂等不动进程');
 });
 
+test('只读任务拒绝 agy 和原生接手，回收后恢复会话仍为只读', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await setup(t, { idleRecycleMinutes: 1 });
+  const input = { cwd: CWD, prompt: '审查', readOnly: true };
+  await assert.rejects(h.tm.spawn({ ...input, harness: 'agy' }), /暂不支持只读/);
+  assert.equal(h.adapter.handles.length, 0);
+  const { taskId, ownerToken } = await h.tm.spawn({ ...input, harness: 'codex' });
+  assert.equal(taskId, '1');
+  const first = h.adapter.last;
+  assert.equal(first.opts.readOnly, true);
+  assert.match(first.sent[0]!, /只读任务/);
+  assert.ok(!first.sent[0]!.includes(h.config.get().authWrapperPrompt));
+  first.cb.onSessionReady(first.generation, 'review');
+  await h.settle();
+  first.cb.onTurnCompleted(first.generation, '完成');
+  await h.settle();
+  for (const detach of [true, false]) await assert.rejects(h.tm.handoff(taskId, detach), /只读任务/);
+  t.mock.timers.tick(60_000);
+  await h.settle();
+  assert.equal(first.closed, 1);
+  await h.tm.reply(taskId, ownerToken, '继续');
+  assert.equal(h.adapter.last.opts.resumeSessionId, 'review');
+  assert.equal(h.adapter.last.opts.readOnly, true);
+});
+
 test('空闲回收：idle 满 N 分钟关闭后台进程、状态不变；下次 reply 自动 resume', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = await setup(t, { idleRecycleMinutes: 10 });

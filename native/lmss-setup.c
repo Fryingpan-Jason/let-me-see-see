@@ -53,7 +53,7 @@
 #define IDI_APP 1
 #define IDR_PAYLOAD 101
 
-#define APP_VERSION_STR L"0.1.0"
+#define APP_VERSION_STR L"0.1.1"
 #define SETUP_WIN_CLASS L"LmssSetupWindow"
 #define SETUP_WIN_TITLE L"安装 让我看看 (let-me-see-see)"
 #define UNINSTALL_REG_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\let-me-see-see"
@@ -810,7 +810,8 @@ static int perform_installation(InstallTask *task)
 
     for (int isDesk = 1; isDesk >= 0; isDesk--) {
         int wantCreate = isDesk ? task->createDesktop : task->createStartMenu;
-        if (!task->upgradeRestart && !wantCreate) {
+        /* --no-shortcuts 同样禁止热升级改写已有快捷方式。 */
+        if (!wantCreate) {
             continue;
         }
 
@@ -826,7 +827,7 @@ static int perform_installation(InstallTask *task)
             return 0;
         }
 
-        /* --upgrade-restart 模式下尊重用户原选择：仅当快捷方式原本已存在时才更新，绝不强行新建 */
+        /* 允许更新快捷方式时，--upgrade-restart 只刷新已经存在的快捷方式。 */
         if (task->upgradeRestart && !lmss_file_exists(candidateLnk)) {
             continue;
         }

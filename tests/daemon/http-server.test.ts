@@ -124,6 +124,23 @@ test('鉴权：伪造 Host 一律 403；Bearer 缺失或错误 401；health 正�
   assert.equal((await c.req('DELETE', '/api/health')).status, 405);
 });
 
+test('派发只读请求：拒绝非布尔值，专用路由不可降级', async (t) => {
+  const c = await setup(t);
+  const input = { harness: 'claude', cwd: 'D:\\work', prompt: '核对' };
+  for (const read_only of ['false', 1, null]) {
+    const bad = await c.req('POST', '/api/tasks', { body: { ...input, read_only } });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /read_only/);
+  }
+  assert.equal(c.adapter.handles.length, 0);
+  for (const [route, flag] of [['/api/tasks/read-only', false], ['/api/tasks', true]] as const) {
+    const r = await c.req('POST', route, { body: { ...input, read_only: flag } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.read_only, true);
+    assert.equal(c.adapter.last.opts.readOnly, true);
+  }
+});
+
 test('spawn → wait → reply → wait：snake_case 契约、status_url 纯净无令牌、任务编号兼容 #1', async (t) => {
   const c = await setup(t);
   const s = await c.req('POST', '/api/tasks', { body: { harness: 'claude', cwd: 'D:\\work', prompt: '干活', name: 'w' } });

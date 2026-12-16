@@ -67,7 +67,7 @@ export async function openSettings(): Promise<void> {
   let checkingUpdate = false;
   const paintVerCard = (): void => {
     const u = S.update;
-    const curVer = u?.current_version || '0.1.0';
+    const curVer = u?.current_version || '0.1.1';
     const avail = u?.available ?? null;
     const canSelfUpdate = Boolean(avail && u?.install_supported);
     const busy = u?.phase === 'downloading' || u?.phase === 'restarting';

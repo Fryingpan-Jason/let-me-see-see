@@ -31,6 +31,7 @@ export class TaskHandoff {
     const id = parseTaskId(rawTaskId);
     const before = ctx.loadTask(id);
     assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
+    if (before.readOnly) throw new TaskError('invalid_state', '只读任务不开放原生终端，请在面板中继续对话。');
     if (!ctx.getAdapter(before.harness).buildAttachSpec) {
       throw new TaskError('invalid_input', `任务 #${id} 的 harness 没有终端界面，不能转到原生终端；请在面板里点「接过来聊」直接接手`);
     }
@@ -253,5 +254,5 @@ export class TaskHandoff {
 
 function attachAcceptable(task: TaskRecord, rt: TaskRuntime): boolean {
   const inWindow = task.state === 'handing_off' || (task.state === 'takeover' && rt.inRestartReconnectWindow);
-  return inWindow && rt.attachConnId === null && task.sessionId !== null;
+  return !task.readOnly && inWindow && rt.attachConnId === null && task.sessionId !== null;
 }

@@ -173,7 +173,7 @@ export function renderHeader(task: TaskView): void {
   const info = modelInfo(task);
   const canSwitch = task.available !== false && !ACTIVE.includes(task.state) && task.state !== 'takeover';
   const popOpen = S.modelPopFor === task.task_id;
-  paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, info, canSwitch, popOpen, S.copiedFor === task.session_id]), () => {
+  paint(headerEl, JSON.stringify([task.task_id, task.name, task.cwd, task.session_id, task.state, task.read_only, info, canSwitch, popOpen, S.copiedFor === task.session_id]), () => {
     const h = el('h1', 'title', taskName(task));
     h.title = taskName(task);
     const meta = el('div', 'meta');
@@ -181,6 +181,7 @@ export function renderHeader(task: TaskView): void {
     const model = el('span', 'meta-model');
     model.append(dot(task.state, task.stalled_warning), el('span', 'ellipsis', info.model));
     modelWrap.append(model);
+    if (task.read_only) modelWrap.append(el('span', 'tag', '只读'));
     if (info.effort) modelWrap.append(el('span', 'tag', info.effort));
     if (info.fast) {
       const fast = el('span', 'tag fast');

@@ -4,7 +4,7 @@
 
 *A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
 
-当前版本 0.1.0，早期版本，只支持 Windows。
+当前版本 0.1.1，早期版本，只支持 Windows。
 
 ## 能做什么
 
@@ -17,7 +17,9 @@
 
 ## 安全须知
 
-**子代理以全自动模式运行，执行命令前不会逐条询问你。** 「让我看看」会在首轮提示里限定授权范围（只在工作目录内读写；提交、推送、安装、发布、付费等要先回报），但这是给模型的指令，不是强制隔离。各家实际的沙箱能力不同。请只在你信得过的目录和任务上使用。
+**子代理默认以全自动模式运行，执行命令前不会逐条询问你。** 「让我看看」会在首轮提示里限定授权范围（只在工作目录内读写；提交、推送、安装、发布、付费等要先回报），但这是给模型的指令，不是强制隔离。各家实际的沙箱能力不同。请只在你信得过的目录和任务上使用。
+
+**只读审查**：对主控说「用 Codex 或 Claude Code 只读审查，派发时传 `read_only: true`」。可在任务卡片和面板核对「只读」标记。Codex 采用官方只读沙箱，Claude Code 限定内置工具为 Read、Glob 和 Grep。限制针对工作区操作，客户端仍会保存会话记录。Antigravity 暂不接受只读派发。只读任务可在面板续聊，不能转到原生终端。需要改文件时请另开任务。升级后请重连主控的 lmss MCP，以加载新参数。
 
 本地服务只监听 `127.0.0.1`。它能挡住浏览器跨站请求和子代理的递归调用，但挡不住同一 Windows 用户下的恶意程序。
 
@@ -25,7 +27,7 @@
 
 - Windows
 - Node.js 22.15 或更高（安装包会在安装后自动检查；未安装时 `lmss.exe` 会给出下载引导）
-- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI
+- 至少一家子代理程序，已安装并登录：Claude Code、Codex CLI、Antigravity CLI。若 Claude Desktop 或 Microsoft Store 版 Codex 已包含对应 CLI，也可自动识别，无需另装或修改 PATH。
 - （仅从源码构建或打包时需要）PowerShell 7 与 Visual Studio / Build Tools（带 C++ MSVC x64 组件）
 
 ## 安装

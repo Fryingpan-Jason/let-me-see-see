@@ -11,6 +11,7 @@ interface CardData {
   model?: string | null;
   effort?: string | null;
   fast?: boolean;
+  read_only?: boolean;
   resolved_model?: string | null;
   display_model?: string | null;
   resolved_effort?: string | null;
@@ -24,7 +25,7 @@ interface CardData {
 }
 
 const root = document.getElementById('root')!;
-const app = createMcpAppBridge({ name: 'lmss-card', version: '0.1.0', autoResize: true });
+const app = createMcpAppBridge({ name: 'lmss-card', version: '0.1.1', autoResize: true });
 let data: CardData = {};
 let error = '';
 let feedback = '';
@@ -112,6 +113,7 @@ function render(): void {
     const info = modelInfo({ ...data, harness: data.harness });
     line.append(el('span', 'card-model ellipsis', info.model));
     if (info.effort) line.append(el('span', 'tag', info.effort));
+    if (data.read_only) line.append(el('span', 'tag', '只读'));
     if (info.fast) line.append(el('span', 'tag fast', 'Fast'));
   }
   const status = el('span', 'card-status', error ? '派发失败' : data.task_id ? '已派发' : '派发中…');
@@ -147,6 +149,7 @@ app.ontoolinput = (params) => {
     model: str(args.model),
     effort: str(args.effort),
     fast: args.fast === true,
+    read_only: args.read_only === true,
     prompt_preview: (str(args.prompt) ?? '').slice(0, 160),
   };
   render();

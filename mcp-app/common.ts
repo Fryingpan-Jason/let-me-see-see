@@ -16,6 +16,7 @@ export interface TaskView {
   model: string | null;
   effort: string | null;
   fast?: boolean;
+  read_only?: boolean;
   resolved_model: string | null;
   display_model?: string | null;
   resolved_effort: string | null;

@@ -37,6 +37,19 @@ async function freshStore(t: Parameters<typeof makeTempDir>[0]): Promise<{ store
   return { store, file };
 }
 
+test('只读任务跨重启保留，拒绝损坏标记和不支持的渠道', async (t) => {
+  const { store, file } = await freshStore(t);
+  const record = { ...task('1', '2026-12-06T00:00:00.000Z'), readOnly: true };
+  await store.upsertTask(record);
+  const again = new RegistryStore(file);
+  await again.load();
+  assert.equal(again.getTask('1')!.readOnly, true);
+  for (const bad of [{ readOnly: 'true' }, { readOnly: null }, { harness: 'agy' }]) {
+    await fs.writeFile(file, JSON.stringify({ tasks: { '1': { ...record, ...bad } } }));
+    await assert.rejects(new RegistryStore(file).load(), /readOnly/);
+  }
+});
+
 test('allocateNumericId：从 "1" 连续递增，重启后接着往下编', async (t) => {
   const { store, file } = await freshStore(t);
   assert.deepEqual([store.allocateNumericId(), store.allocateNumericId()], ['1', '2']);

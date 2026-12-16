@@ -13,6 +13,10 @@ import {
   codexRuntimeInfo,
   createCodexEventHandler,
   threadParams,
+  requireReadOnly,
+  requireDisabledMcp,
+  buildCodexArgs,
+  findDisabledMcpSections,
   turnStartParams,
 } from '../../src/adapters/codex.js';
 
@@ -34,6 +38,36 @@ function recorder() {
   };
   return { cb, infos, thoughts };
 }
+
+test('只读适配器：Codex 要求沙箱回执；Claude 新建和续聊均只开放读取工具', () => {
+  assert.equal(threadParams('d:\\w', {}).sandbox, 'workspace-write');
+  const params = threadParams('d:\\w', { readOnly: true });
+  assert.equal(params.sandbox, 'read-only');
+  assert.equal(params.approvalPolicy, 'never');
+  requireReadOnly({ sandbox: { type: 'readOnly' }, approvalPolicy: 'never' });
+  const names = findDisabledMcpSections('[mcp_servers.lmss]\n[mcp_servers."audit-tool".env]\n[mcp_servers.lmss.env]', true);
+  assert.deepEqual(names, ['lmss', 'audit-tool']);
+  const flags = buildCodexArgs(names, true);
+  assert.ok(flags.includes('mcp_servers.audit-tool.enabled=false'));
+  assert.ok(flags.includes('features.hooks=false'));
+  requireDisabledMcp({ data: [{ runtimeStatus: 'disabled' }], nextCursor: null });
+  for (const runtimeStatus of [null, 'notStarted', 'connected', 'failed']) {
+    assert.throws(() => requireDisabledMcp({ data: [{ runtimeStatus }], nextCursor: null }), /MCP/);
+  }
+  assert.throws(() => requireDisabledMcp({ data: [], nextCursor: 'next' }), /MCP/);
+  for (const type of ['workspaceWrite', 'dangerFullAccess', 'externalSandbox']) {
+    assert.throws(() => requireReadOnly({ sandbox: { type }, approvalPolicy: 'never' }), /未确认只读/);
+  }
+  assert.throws(() => requireReadOnly({ sandbox: { type: 'readOnly' }, approvalPolicy: 'on-request' }), /未确认只读/);
+  for (const resume of [true, false]) {
+    const args = buildClaudeArgs(ID, resume, undefined, undefined, undefined, true);
+    assert.ok(!args.includes('--dangerously-skip-permissions'));
+    assert.ok(args.includes('--restricted'));
+    assert.ok(args.includes('--strict-mcp-config'));
+    assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
+    assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk');
+  }
+});
 
 test('Codex：默认显式传 serviceTier=default 压掉用户配置里的 priority；fast=true 才用 priority', () => {
   assert.equal(threadParams('d:\\w', {}).serviceTier, 'default');

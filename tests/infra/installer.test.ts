@@ -233,6 +233,59 @@ test('烟雾安装 / COM 快捷方式 / 安全卸载保护用户文件 / 缺清�
   assert.equal(await fsp.readFile(innocentFile, 'utf8'), 'do-not-delete\n', '拒删时不得触碰目录内任何文件');
 });
 
+test('热升级 --no-shortcuts 保留自定义快捷方式和未创建状态', { skip }, async (t) => {
+  const iso = await prepareInstallerIsolation(t);
+  const workDir = await makeTempDir(t, 'installer-hot-upgrade-');
+  const installDir = path.join(workDir, 'install-target');
+  const desktopLnk = path.join(iso.desktopDir, SHORTCUT_NAME);
+  const startMenuLnk = path.join(iso.startMenuDir, SHORTCUT_NAME);
+  const installArgs = ['--silent', '--dir', installDir, '--no-shortcuts', '--no-launch'];
+  const upgradeArgs = [...installArgs, '--upgrade-restart'];
+
+  const install = runCmd(SMOKE_SETUP_EXE, installArgs, { env: iso.env });
+  assert.equal(install.status, 0, `初次安装失败：${install.stderr}`);
+
+  const withoutShortcuts = runCmd(SMOKE_SETUP_EXE, upgradeArgs, { env: iso.env });
+  assert.equal(withoutShortcuts.status, 0, `热升级失败：${withoutShortcuts.stderr}`);
+  assert.deepEqual(await fsp.readdir(iso.desktopDir), [], '热升级不应新建桌面快捷方式');
+  assert.deepEqual(await fsp.readdir(iso.startMenuDir), [], '热升级不应新建开始菜单快捷方式');
+
+  const createShortcuts = runCmd(
+    'pwsh',
+    ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $shell = New-Object -ComObject WScript.Shell
+      foreach ($file in $env:LMSS_TEST_DESKTOP_LNK, $env:LMSS_TEST_STARTMENU_LNK) {
+        $shortcut = $shell.CreateShortcut($file)
+        $shortcut.TargetPath = $env:LMSS_TEST_SHORTCUT_TARGET
+        $shortcut.Arguments = '--custom "user settings"'
+        $shortcut.WorkingDirectory = Split-Path -Parent $file
+        $shortcut.Save()
+      }
+    `],
+    {
+      env: {
+        ...iso.env,
+        LMSS_TEST_DESKTOP_LNK: desktopLnk,
+        LMSS_TEST_STARTMENU_LNK: startMenuLnk,
+        LMSS_TEST_SHORTCUT_TARGET: process.execPath,
+      },
+    },
+  );
+  assert.equal(createShortcuts.status, 0, `创建自定义快捷方式失败：${createShortcuts.stderr}`);
+  const customDesktop = await fsp.readFile(desktopLnk);
+  const customStartMenu = await fsp.readFile(startMenuLnk);
+
+  const withShortcuts = runCmd(SMOKE_SETUP_EXE, upgradeArgs, { env: iso.env });
+  assert.equal(withShortcuts.status, 0, `热升级失败：${withShortcuts.stderr}`);
+  assert.ok((await fsp.readFile(desktopLnk)).equals(customDesktop), '桌面快捷方式的字节应原样保留');
+  assert.ok((await fsp.readFile(startMenuLnk)).equals(customStartMenu), '开始菜单快捷方式的字节应原样保留');
+
+  const receiptFile = path.join(installDir, '.lmss-test-receipt.txt');
+  const receipt = parseKeyValueLines(await fsp.readFile(receiptFile, 'utf8'));
+  assert.equal(receipt.UPGRADE_RESTART, '1');
+});
+
 test('真实发布包构建（pack-installer.ps1）与独立目录可运行验证', { skip }, async (t) => {
   assert.ok(fs.existsSync(PACK_SCRIPT), `缺少 ${PACK_SCRIPT}`);
 
