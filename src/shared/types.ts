@@ -113,6 +113,8 @@ export interface TaskRecord {
   resolvedFast?: boolean;
   /** 严格模式：指定的模型 / 强度被拒或回报不一致时不发送任务（默认关；目前只对 agy 生效）。 */
   strictConfig?: boolean;
+  /** 创建任务时固定，旧任务缺省沿用原有写权限。 */
+  readOnly?: boolean;
   /** 最近一次启动进程时的配置核实结果；没指定模型 / 强度或该家不核实时没有。 */
   configCheck?: ConfigCheck;
   masterHost?: string; // 派发它的主控（按 MCP clientInfo 识别：antigravity / claude / codex…）

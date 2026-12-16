@@ -21,6 +21,7 @@ export const SCOPE_EXPIRED_MESSAGE = '这个面板的对话绑定已失效，请
 
 const SPAWN_INTRO =
   'Start a subagent. Returns immediately with `task_id`, `owner_token`, `latest_seq`; then call `wait`. ' +
+  'For read-only review, set `read_only: true` (Codex or Claude Code). ' +
   'Name it by the task (`fix-login-bug`). ' +
   'For new independent work, or a session idle over 55 minutes, `spawn` afresh instead of `reply`.';
 

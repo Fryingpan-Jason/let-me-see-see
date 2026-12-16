@@ -82,10 +82,12 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
     },
     {
       method: 'POST',
-      pattern: /^\/api\/tasks$/,
+      pattern: /^\/api\/tasks(?:\/read-only)?$/,
       auth: 'bearer',
-      handler: async ({ req, res }) => {
+      handler: async ({ req, res, url }) => {
         const b = await readJsonBody(req);
+        if (b.read_only !== undefined && typeof b.read_only !== 'boolean') throw new HttpError(400, '字段 read_only 必须是布尔值');
+        const readOnly = url.pathname.endsWith('/read-only') || b.read_only === true;
         notOwnerGroup(b.owner_token);
         const r = await tm.spawn({
           harness: str(b.harness, 'harness'),
@@ -102,6 +104,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           ...optStr(b, 'conversation_id', 'conversationId'),
           ...optStr(b, 'conversation_title', 'conversationTitle'),
           fast: optBool(b, 'fast') === true,
+          readOnly,
           ...(optBool(b, 'strict_config') === true ? { strictConfig: true } : {}),
         });
         windows.maybeAutoOpenUi();
@@ -111,6 +114,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           owner_token: r.ownerToken,
           state: r.state,
           latest_seq: r.latestSeq,
+          ...(readOnly ? { read_only: true } : {}),
           status_url: statusUrl(deps.port),
         });
       },

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { runCli, type CliIo } from '../../src/cli/index.js';
+import { CLI_VERSION, runCli, type CliIo } from '../../src/cli/index.js';
 import type { InstallLayout, RegRunner } from '../../src/infra/win-process.js';
 import { CODEX_MANAGED_END, CODEX_MANAGED_START } from '../../src/setup/mcp-config-edit.js';
 import type { UninstallCleanupOptions, UninstallCleanupResult } from '../../src/setup/setup-service.js';
@@ -33,7 +33,7 @@ function isAlive(pid: number): boolean {
 }
 
 test('--version / --help 任何时候可用；LMSS_CHILD=1（或过渡期旧 AGENTHUB_CHILD=1）时其余子命令一律拒绝（含 stop）', () => {
-  assert.deepEqual(cli(['--version']), { code: 0, out: '0.1.0', err: '' });
+  assert.deepEqual(cli(['--version']), { code: 0, out: CLI_VERSION, err: '' });
   assert.match(cli(['--help']).out, /lmss start/);
   for (const sub of ['setup', 'enable', 'disable', 'start', 'stop', 'ui', 'launch', 'attach', 'watch', 'uninstall-cleanup']) {
     const r = cli([sub], { LMSS_CHILD: '1' });

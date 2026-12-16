@@ -258,9 +258,9 @@ function extractRepoFromUrl(raw: unknown): string | null {
 function readRootPackageMeta(rootDir: string): { version: string; repo: string } {
   try {
     const raw = JSON.parse(fsSync.readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as unknown;
-    if (!isPlainObject(raw)) return { version: '0.1.0', repo: DEFAULT_REPO };
+    if (!isPlainObject(raw)) return { version: '0.1.1', repo: DEFAULT_REPO };
     const rawVer = typeof raw.version === 'string' ? raw.version.trim() : '';
-    const version = parseSemver(rawVer)?.version ?? (rawVer || '0.1.0');
+    const version = parseSemver(rawVer)?.version ?? (rawVer || '0.1.1');
 
     let repo: string | null = null;
     if (typeof raw.repository === 'string') {
@@ -270,7 +270,7 @@ function readRootPackageMeta(rootDir: string): { version: string; repo: string }
     }
     return { version, repo: repo ?? DEFAULT_REPO };
   } catch {
-    return { version: '0.1.0', repo: DEFAULT_REPO };
+    return { version: '0.1.1', repo: DEFAULT_REPO };
   }
 }
 
@@ -357,7 +357,7 @@ export class UpdateService {
       this.currentVersion = parsed.version;
     } else {
       const parsed = parseSemver(pkgMeta.version);
-      this.currentVersion = parsed ? parsed.version : '0.1.0';
+      this.currentVersion = parsed ? parsed.version : '0.1.1';
     }
 
     const repo = opts.repo?.trim() || pkgMeta.repo;
