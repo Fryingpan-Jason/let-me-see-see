@@ -143,6 +143,7 @@ async function spawnCard(spawned: Json, args: Json, panelHost: string | null): P
     effort: task.effort ?? args.effort ?? null,
     cwd: task.cwd ?? args.cwd,
     state: spawned.state,
+    ...(spawned.read_only === true ? { read_only: true } : {}),
     prompt_preview: clip(String(args.prompt ?? ''), PREVIEW_CHARS),
     ...(panelUrl ? { panel_url: panelUrl } : {}),
     ...(pageUrl ? { panel_page_url: pageUrl } : {}),
@@ -171,6 +172,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         profile: z.string().optional(),
         owner_label: z.string().optional(),
         fast: z.boolean().optional().describe('Codex only, costs extra'),
+        read_only: z.boolean().optional().describe('Use true for read-only reviews. Codex or Claude Code only. Fixed for this task; no native terminal takeover.'),
         strict_config: z
           .boolean()
           .optional()
@@ -186,7 +188,9 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         : sessionScoped && !a.owner_token && !a.conversation_id?.trim()
           ? { ...a, owner_token: sessionOwner.get() }
           : a;
-      const r = await run(() => callDaemon('POST', '/api/tasks', { ...input, ...masterHost() }));
+      // 旧 Daemon 会忽略陌生字段。只读请求用独立路由，让旧版明确拒绝。
+      const route = a.read_only ? '/api/tasks/read-only' : '/api/tasks';
+      const r = await run(() => callDaemon('POST', route, { ...input, ...masterHost() }));
       if (r.isError) return r;
       state.onCatalogMaybeChanged?.();
       const spawned = JSON.parse(r.content[0]!.text) as Json;

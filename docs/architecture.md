@@ -143,6 +143,8 @@ Daemon 启动防双开竞态（`startDaemon`）：
 
 ## MCP
 
+`spawn` 的可选布尔参数 `read_only` 缺省为关闭。开启时 MCP 走 `POST /api/tasks/read-only`，旧版 Daemon 返回 404，不会忽略参数并派发可写任务。新 Daemon 也接受 `POST /api/tasks` 上的 `read_only: true`。状态持久化在任务记录 `readOnly`，由 `task-process` 在每次启动时传给适配器。Codex 在 thread/start 和 thread/resume 后检查 `sandbox.type=readOnly` 与 `approvalPolicy=never`，并要求 MCP 清单完整且所有条目均为 `disabled`；Claude 使用受限模式、工具白名单和空 MCP 配置。桌面一键升级的 `--no-shortcuts` 同时禁止创建和重写快捷方式。
+
 标准工具 7 个：`spawn` / `wait` / `reply` / `status` / `cancel` / `transcript` / `claim`。宿主声明支持 MCP Apps 时另加界面工具。工具描述在 `mcp/descriptions.ts`，会直接改变主控行为，改动时同步 `tests/mcp/`；`spawn` 描述在启动与派发后毫秒级读取 Daemon `GET /api/models`（或本地 `models-cache.json`）动态渲染各家当前主力模型。Daemon 没开时工具只返回提示，绝不自动拉起。
 
 返回带 `structuredContent` 时，有的宿主只把它给模型、丢掉文字结果（Claude Code 实测如此），所以对 `claude` 宿主，`spawn` 的 `structuredContent` = 文字结果的全部字段（`owner_token`、`latest_seq`、`panel_page_url` 等）+ 卡片字段；其余宿主只给卡片白名单字段，行为不变。不把卡片数据挪进 `_meta`：各宿主是否转发给 iframe 没有实测过。

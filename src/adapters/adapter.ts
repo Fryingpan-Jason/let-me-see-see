@@ -63,6 +63,8 @@ export interface StartSessionOpts {
   initialPrompt: string;
   /** 严格模式：指定的模型 / 强度被拒或回报不一致时不发送任务，让进程带着原因退出（目前只有 agy 支持）。 */
   strictConfig?: boolean;
+  /** 创建任务时固定，旧任务缺省沿用原有写权限。 */
+  readOnly?: boolean;
   agyDisableDefaultCustomizations?: boolean;
 }
 

@@ -46,6 +46,7 @@ export function taskView(
     resolved_effort: t.resolvedEffort ?? null,
     resolved_fast: t.resolvedFast ?? null,
     strict_config: t.strictConfig === true,
+    read_only: t.readOnly === true,
     config_check: t.configCheck ? configCheckView(t.configCheck) : null,
     master_host: t.masterHost ?? null,
     conversation_id: t.conversationId ?? null,
