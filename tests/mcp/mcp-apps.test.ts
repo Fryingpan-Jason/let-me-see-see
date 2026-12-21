@@ -115,7 +115,18 @@ test('ChatGPT 桌面端：open_panel 内嵌面板带侧栏入口；按 _meta.thr
   const { owner_token } = JSON.parse(textOf(spawned)) as { owner_token: string };
   assert.equal(owner_token, deriveConversationOwnerToken('thread-1'));
   assert.equal((spawned.structuredContent as { panel_url?: string }).panel_url, undefined, '卡片不再弹外部窗口');
-  // 面板只有 open_panel 才会出现：spawn 结果两处都就近提醒主控（#7）
+  const page = JSON.parse(textOf(spawned)).panel_page_url;
+  assert.match(page, /^http:\/\/127\.0\.0\.1:\d+\/\?host=codex&group=grp_[0-9a-f]{16}&task=1$/);
+  const card = spawned.structuredContent as { panel_page_url: string; panel_host: string };
+  assert.equal(card.panel_page_url, page);
+  assert.equal(card.panel_host, 'codex');
+  const direct = await client.callTool({ name: 'open_panel', arguments: { task_id: 1, window: false }, _meta: { threadId: 'thread-1' } });
+  assert.equal(JSON.parse(textOf(direct)).panel_page_url, page);
+  const plain = await connect(t, s.dataDir, undefined, 'codex-mcp-client');
+  const another = await plain.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd: 'D:\\work', prompt: '另一个对话' }, _meta: { threadId: 'thread-2' } });
+  const otherPage = JSON.parse(textOf(another)).panel_page_url;
+  assert.ok(otherPage && !otherPage.includes('own_'));
+  assert.notEqual(new URL(otherPage).searchParams.get('group'), new URL(page).searchParams.get('group'));
   assert.equal((spawned.structuredContent as { show_panel?: string }).show_panel, CODEX_SHOW_PANEL);
   assert.equal((JSON.parse(textOf(spawned)) as { show_panel?: string }).show_panel, CODEX_SHOW_PANEL);
   assert.equal((spawned.structuredContent as { task_id?: string }).task_id, JSON.parse(textOf(spawned)).task_id, '卡片字段照旧');

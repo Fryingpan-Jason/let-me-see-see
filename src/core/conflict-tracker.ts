@@ -17,8 +17,22 @@ export class ConflictTracker {
   private readonly touched = new Map<string, Map<string, Set<string>>>();
   /** 规范化 cwd → 上一次 git 快照（文件 → 指纹） */
   private readonly lastSnapshot = new Map<string, Map<string, string>>();
+  private readonly scans = new Map<string, Promise<void>>();
 
   constructor(private readonly snapshot: Snapshot = snapshotModifiedFiles) {}
+
+  /** 同目录按发起顺序采样。上轮的后台扫描不能越过接手时的新基线，吞掉用户这一轮的改动。 */
+  private async scan<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.scans.get(key);
+    const result = prev ? prev.then(fn) : fn();
+    const done = result.then(() => undefined, () => undefined);
+    this.scans.set(key, done);
+    try {
+      return await result;
+    } finally {
+      if (this.scans.get(key) === done) this.scans.delete(key);
+    }
+  }
 
   public recordToolFileTouch(cwd: string, taskId: string, rawPath: string): void {
     const file = normalizeWinPath(rawPath);
@@ -28,13 +42,18 @@ export class ConflictTracker {
 
   /** 为目录建立基线快照（任务首次启动时调用；已有基线则不动）。 */
   public async ensureBaseline(cwd: string): Promise<void> {
-    if (!this.lastSnapshot.has(normalizeWinPath(cwd))) await this.markBaseline(cwd);
+    const key = normalizeWinPath(cwd);
+    await this.scan(key, async () => {
+      if (!this.lastSnapshot.has(key)) this.lastSnapshot.set(key, await this.stamped(key));
+    });
   }
 
   /** 把当前工作区记为基线（面板回合开始前）：此刻之前的改动不再算给下一次归属。 */
   public async markBaseline(cwd: string): Promise<void> {
     const key = normalizeWinPath(cwd);
-    this.lastSnapshot.set(key, await this.stamped(key));
+    await this.scan(key, async () => {
+      this.lastSnapshot.set(key, await this.stamped(key));
+    });
   }
 
   /**
@@ -44,6 +63,10 @@ export class ConflictTracker {
    */
   public async refreshWorkspaceDiff(cwd: string, taskId: string, activeTaskIdsInCwd: string[]): Promise<string[]> {
     const key = normalizeWinPath(cwd);
+    return this.scan(key, () => this.refreshInOrder(key, taskId, activeTaskIdsInCwd));
+  }
+
+  private async refreshInOrder(key: string, taskId: string, activeTaskIdsInCwd: string[]): Promise<string[]> {
     const now = await this.stamped(key);
     const before = this.lastSnapshot.get(key);
     this.lastSnapshot.set(key, now);

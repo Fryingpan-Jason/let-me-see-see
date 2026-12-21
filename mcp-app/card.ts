@@ -22,6 +22,7 @@ interface CardData {
   panel_url?: string;
   /** 面板页面本身的地址：Claude 卡片取其中的本机地址提示用户；其余宿主拒绝 open-link 时交给主控在内置浏览器打开。 */
   panel_page_url?: string;
+  panel_host?: string;
 }
 
 const root = document.getElementById('root')!;
@@ -88,7 +89,7 @@ function panelTip(page: string): string {
 }
 
 function render(): void {
-  const clickable = !error && Boolean(data.task_id) && !data.panel_url && !data.panel_page_url;
+  const clickable = !error && Boolean(data.task_id) && !data.panel_url && (!data.panel_page_url || data.panel_host === 'codex');
   const card = el('div', error ? 'card failed' : clickable ? 'card clickable' : 'card');
   if (clickable) {
     card.tabIndex = 0;
@@ -121,7 +122,7 @@ function render(): void {
   const subText = error || feedback || data.prompt_preview?.replace(/\s+/g, ' ') || '';
   const subCls = error ? 'card-sub error ellipsis' : feedback ? 'card-sub feedback ellipsis' : 'card-sub ellipsis';
   body.append(line, el('div', subCls, subText));
-  if (!error && !data.panel_url && data.panel_page_url) body.append(el('div', 'card-tip', panelTip(data.panel_page_url)));
+  if (!error && !data.panel_url && data.panel_page_url && !clickable) body.append(el('div', 'card-tip', panelTip(data.panel_page_url)));
 
   card.append(mark, body);
   if (!error && data.panel_url) {

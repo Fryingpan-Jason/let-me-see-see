@@ -12,6 +12,7 @@ import {
 } from '../../src/shared/harnesses.js';
 import {
   BUILTIN_MODELS,
+  formatDisplayModel,
   formatModelCatalogLines,
   isAgyOrchestratorModel,
   selectCodexCatalogModels,
@@ -33,6 +34,10 @@ const REAL_AGY_MODELS_SAMPLE = [
   'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
   'gemini-4-carbon-high\tGemini 4 Carbon (High)',
   'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+  'gemini-helium-high\tGemini Helium (High)',
+  'gemini-helium-xhigh\tGemini Helium (XHigh)',
+  'gemini-helium-medium\tGemini Helium (Medium)',
+  'gemini-helium-low\tGemini Helium (Low)',
   'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
   'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
@@ -52,6 +57,7 @@ test('parseAgyModelsOutput：聚合后缀档位、按轻→中→旗舰排序，
   const models = parseAgyModelsOutput(REAL_AGY_MODELS_SAMPLE);
   assert.deepEqual(models, [
     { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'gemini-helium', label: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
     { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
@@ -60,6 +66,8 @@ test('parseAgyModelsOutput：聚合后缀档位、按轻→中→旗舰排序，
   assert.equal(isAgyOrchestratorModel('gemini-pro-orchestrator-neon'), true);
   assert.equal(isAgyOrchestratorModel('gemini-4-carbon'), false);
   assert.deepEqual(splitAgyModel('gemini-4.5-argon-high'), { base: 'gemini-4.5-argon', effort: 'high' });
+  assert.deepEqual(splitAgyModel('gemini-helium-high'), { base: 'gemini-helium', effort: 'high' });
+  assert.equal(formatDisplayModel('agy', 'gemini-helium-high'), 'Gemini Helium');
 });
 
 test('parseCodexModels + selectCodexCatalogModels：保留说明与优先级，按家族自动用新一代顶替旧代', () => {
@@ -115,6 +123,7 @@ test('summarizeEfforts 与 formatModelCatalogLines：按 enabledHarnesses 裁剪
   assert.match(text, /opus = Opus 5\.5 \(complex\)/); // 别名带显示名，主控按「Opus 5.5」能对上官方渠道（#8）
   assert.match(text, /gpt-6\.3-astra \[low\.\.ultra\] — Complex coding/);
   assert.match(text, /gemini-4-hydrogen-\{low\|medium\|high\|xhigh\} \(fast\/value\)/);
+  assert.match(text, /gemini-helium-\{low\|medium\|high\|xhigh\} \(efficient\/value\)/);
   assert.match(text, /gemini-4-neon-\{low\|medium\|high\|xhigh\} \(mid-frontier\)/);
   assert.match(text, /gemini-4-carbon-\{low\|medium\|high\} \(flagship\)/);
   assert.doesNotMatch(text, /orchestrator/i);

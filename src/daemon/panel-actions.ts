@@ -1,13 +1,14 @@
 // Layer 5：面板动作——REST 路由与 POST /api/panel/call 共用的同一份实现（返回对外 snake_case JSON）。
 // 允许导入：../shared/paths.js、../shared/panel-snapshot.js、../shared/onboarding.js、./http-types.js、./http-util.js、
-//           ./http-views.js、./panel-windows.js、../core/task-manager.js（仅类型）。
+//           ./http-views.js、./panel-windows.js、../infra/security.js、../core/task-manager.js（仅类型）。
 //
 // - ops：对 TaskManager 的薄封装（详情、接手、交还、归档、删除、换模型……）；任何状态变更一律经 TaskManager。
-// - panelSnapshot：独立网页面板的快照，与 MCP 侧 app_snapshot 的 host_tree 模式同形；没有 MCP 进程，也就没有 scope 绑定。
+// - panelSnapshot：独立网页面板的快照，可按宿主展示对话树，或按 owner_group 展示单个对话。
 // - panelCalls：app_* 工具名 → 实现，与 MCP Server 的 app_* 工具一一对应。
 // - patchConfig：PATCH /api/config 与 app_set_config 共用；先落盘再改开机自启项，失败回退开关，串行执行。
 
 import { normalizeTaskId } from '../shared/paths.js';
+import { isOwnerGroupId, ownerGroupOf } from '../infra/security.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
 import { buildOnboardingSnapshot } from '../shared/onboarding.js';
 import type { KnownTurns, TaskManager } from '../core/task-manager.js';
@@ -170,14 +171,20 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
   };
 
   /**
-   * 独立网页面板的快照：与 MCP 侧 app_snapshot 的 host_tree 模式同形。
-   * host 可选（只看某个宿主）；没有 MCP 进程，也就没有 scope 绑定与 pending-select。
+   * 内置浏览器按宿主和公开分组过滤，分页前筛选，避免其它对话把本组任务挤掉。
+   * 分组是同一用户下的显示范围，不替代请求入口的本机同源校验。
    */
   const panelSnapshot = async (a: Body): Promise<Body> => {
     const host = typeof a.host === 'string' && a.host.trim() ? a.host.trim().toLowerCase() : undefined;
-    const page = registry.listTasks({ limit: PANEL_LIST_LIMIT });
+    const group = a.owner_group;
+    if (group !== undefined && !isOwnerGroupId(group)) throw new HttpError(400, '无效的面板分组');
+    const page = registry.listTasks({
+      limit: PANEL_LIST_LIMIT,
+      match: (t) => (group === undefined || ownerGroupOf(t.ownerToken) === group)
+        && belongsToHost({ master_host: t.masterHost, owner_label: t.ownerLabel }, host),
+    });
     const enabled = config.get().enabledHarnesses;
-    const tasks = page.tasks.map((t) => taskView(t, enabled)).filter((t) => belongsToHost(t, host));
+    const tasks = page.tasks.map((t) => taskView(t, enabled));
     let target = defaultSelectedTaskId(tasks);
     const raw = a.selected_task_id;
     if (typeof raw === 'string' || typeof raw === 'number') {
@@ -197,18 +204,18 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
     const onboarding = buildOnboardingSnapshot({
       wizardDone: summary.wizardDone,
       connectedHosts: summary.connectedHosts,
-      hasTasks: page.tasks.length > 0,
+      hasTasks: page.tasks.length > 0 || registry.listTasks({ limit: 1 }).tasks.length > 0,
       enabledHarnesses: enabled,
       containerHost: host,
     });
     const pendingOpenSetup = key === '' && windows.consumePendingOpenSetup();
     return {
       daemon_ok: true,
-      mode: 'host_tree',
-      scope: 'global',
+      mode: group ? 'conversation' : 'host_tree',
+      scope: group ? 'conversation' : 'global',
       host_name: formatHostName(host),
       host_filter: host ?? null,
-      conversations: buildConversations(tasks),
+      conversations: group ? [] : buildConversations(tasks),
       health: { pid: process.pid, port: deps.port, started_at: deps.startedAt },
       tasks,
       next_before: page.nextBefore,

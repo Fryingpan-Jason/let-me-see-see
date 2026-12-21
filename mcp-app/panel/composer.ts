@@ -2,11 +2,14 @@
 
 import { el, icon, taskName, type TaskView } from '../common.js';
 import { act, app, call, hostCanMessage, run } from './api.js';
-import { DIRECT, LOCK_TEXT, S, drafts, siblingsRunning, type Detail } from './state.js';
+import { DIRECT, LOCK_TEXT, S, directGroup, drafts, siblingsRunning, type Detail } from './state.js';
 import { actionsEl, boxEl, conflictEl, copyText, dialogEl, inputEl, paint, pillButton, sendEl, toast } from './dom.js';
 
 async function syncToMaster(id: string): Promise<void> {
   const r = await call<{ sync_message: string }>('app_sync_to_master', { task_id: id });
+  if (directGroup && S.directHost === 'codex') {
+    return toast('已交还。主控等待时会收到结果，否则请告诉主控继续。');
+  }
   if (DIRECT) {
     // 独立网页没有宿主的发消息能力：同步已落账，把消息放进剪贴板交给用户粘贴
     return toast((await copyText(r.sync_message)) ? '已同步并复制，回到主控对话粘贴即可' : '已同步。请回到主控对话告诉它继续');
@@ -65,7 +68,7 @@ export interface ComposerMode {
 function composerMode(task: TaskView): ComposerMode {
   const replying = task.state === 'working' && task.takeover_channel === 'panel';
   if (replying) return { canChat: false, placeholder: '正在思考回复…', action: { label: '停止', ico: 'stop', tool: 'app_abort' } };
-  if (task.state === 'working' || task.state === 'starting') return { canChat: false, placeholder: LOCK_TEXT, action: { label: '中止', ico: 'stop', tool: 'app_panel_takeover' } };
+  if (task.state === 'working' || task.state === 'starting') return { canChat: false, placeholder: LOCK_TEXT, action: { label: '中止并接手', ico: 'stop', tool: 'app_panel_takeover' } };
   if (task.available === false) {
     return { canChat: false, placeholder: task.unavailable_reason || '该子代理当前未启用，暂不可继续对话。' };
   }

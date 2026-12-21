@@ -153,13 +153,14 @@ export function parseAgyModelsOutput(stdout: string): ModelOption[] {
   const rank = (id: string): number => {
     const s = id.toLowerCase();
     if (/^gemini-[\d.]+-hydrogen$/.test(s)) return 0;
-    if (/^gemini-[\d.]+-neon$/.test(s)) return 1;
-    if (/^gemini-[\d.]+-carbon$/.test(s)) return 2;
-    if (s.startsWith('gemini-')) return 3;
-    if (s.startsWith('claude-sonnet')) return 4;
-    if (s.startsWith('claude-opus')) return 5;
-    if (s.startsWith('claude-')) return 6;
-    return 7;
+    if (/^gemini-(?:[\d.]+-)?helium$/.test(s)) return 1;
+    if (/^gemini-[\d.]+-neon$/.test(s)) return 2;
+    if (/^gemini-[\d.]+-carbon$/.test(s)) return 3;
+    if (s.startsWith('gemini-')) return 4;
+    if (s.startsWith('claude-sonnet')) return 5;
+    if (s.startsWith('claude-opus')) return 6;
+    if (s.startsWith('claude-')) return 7;
+    return 8;
   };
   return [...byBase.values()]
     .sort((a, b) => rank(a.id) - rank(b.id) || a.order - b.order)

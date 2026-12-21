@@ -69,8 +69,8 @@ export const HARNESSES: Readonly<Record<HarnessId, HarnessMeta>> = {
     brand: 'agy',
     supportsFast: false,
     tierHints: {
-      simple: 'agy `hydrogen-low` (or `-medium`)',
-      standard: 'agy `hydrogen-high` (fast value default; `neon-high` if heavier)',
+      simple: 'agy `hydrogen-low` (or `-medium`, or `gemini-helium-low`)',
+      standard: 'agy `gemini-helium-high` (efficient default; `hydrogen-high` alternative, `neon-high` if heavier)',
       complex: 'agy `neon-high` or flagship `carbon-high`',
     },
   },

@@ -153,6 +153,11 @@ test('watch 命令与 wait 描述：bash 用正斜杠，PowerShell 加调用符�
   assert.match(withWatch, /background command[\s\S]*Trust the `status`[\s\S]*not the exit code[\s\S]*`& `\):\nCMD$/, '以 status 为准；bash 写法提示 PowerShell 加 &');
   assert.doesNotMatch(waitDescription({ defaultSec: 150, maxSec: 160 }, 'CMD', 'powershell'), /prefix the command/, 'PowerShell 写法本身已带 &');
   assert.match(serverInstructions(false), /read the `wait` description/);
+  for (const sidecar of [false, true]) {
+    assert.match(serverInstructions(sidecar), /no built-in browser: call `open_panel`/);
+    assert.match(serverInstructions(sidecar), /Codex \/ ChatGPT with an in-app browser/);
+    assert.match(serverInstructions(sidecar), /Prefer your own built-in subagents when delegating within the same provider family/);
+  }
   assert.doesNotMatch(serverInstructions(false), /Pass `conversation_id`/);
 });
 

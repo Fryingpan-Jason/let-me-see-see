@@ -1,5 +1,5 @@
 // Layer 5：MCP 侧的 Daemon 本地 HTTP 客户端——runtime.json 寻址、带主令牌调用、查询串、面板地址与毫秒级模型目录读取。
-// 允许导入：../shared/types.js（仅类型）、../shared/harnesses.js、../infra/runtime-file.js、../infra/model-cache-file.js、../infra/config-file.js。
+// 允许导入：../shared/types.js（仅类型）、../shared/harnesses.js、../infra/runtime-file.js、../infra/model-cache-file.js、../infra/config-file.js、../infra/security.js。
 //
 // - 每次调用现读 runtime.json，Daemon 重启换了端口 / 令牌也能自动跟上。
 // - 没有 runtime.json 或连接被拒一律抛 DaemonNotRunning（由 tool-util 转成“「让我看看」未运行”提示）；绝不暗中拉起 Daemon。
@@ -10,6 +10,7 @@ import { HARNESS_IDS, isHarnessId, type HarnessId } from '../shared/harnesses.js
 import { readRuntimeInfo } from '../infra/runtime-file.js';
 import { modelCacheToSnapshot, readModelCache } from '../infra/model-cache-file.js';
 import { readEnabledHarnesses } from '../infra/config-file.js';
+import { ownerGroupOf } from '../infra/security.js';
 
 /** MCP 侧只给 HTTP 请求留出比 wait 服务端超时更长的余量。 */
 export const FETCH_TIMEOUT_GRACE_MS = 15_000;
@@ -54,11 +55,13 @@ export function query(params: Record<string, string | number | undefined>): stri
 }
 
 /** 面板页面本身的地址（给有内置浏览器的主控直接打开）；Daemon 没在跑返回 null。 */
-export async function panelPageUrl(host: string, taskId: string | null): Promise<string | null> {
+export async function panelPageUrl(host: string, taskId: string | null, ownerToken?: string): Promise<string | null> {
   const rt = await readRuntimeInfo().catch(() => null);
   if (!rt) return null;
   const q = new URLSearchParams();
   if (host) q.set('host', host);
+  // 仅把公开的分组摘要交给浏览器，绝不把归属令牌或宿主线程号放进地址。
+  if (ownerToken) q.set('group', ownerGroupOf(ownerToken));
   if (taskId) q.set('task', taskId);
   const qs = q.toString();
   return `http://127.0.0.1:${rt.port}/${qs ? `?${qs}` : ''}`;

@@ -97,12 +97,14 @@ export function registerAppSurface(
       },
     },
     async (a, extra) => {
-      if (panelMode === 'window') {
+      if (panelMode === 'window' || (panelMode === 'codex' && a.window === false)) {
         const wanted = a.task_id === undefined ? null : idOf(a.task_id);
         if (a.window === false) {
-          const page = await panelPageUrl(getHost() ?? '', wanted);
+          const thread = hostConversationId(getHost(), extra._meta);
+          const owner = getHost() === 'codex' ? a.owner_token?.trim() || (thread && deriveConversationOwnerToken(thread)) : undefined;
+          const page = await panelPageUrl(getHost() ?? '', wanted, owner);
           if (!page) return { content: [{ type: 'text' as const, text: NOT_RUNNING_MESSAGE }], isError: true };
-          if (wanted) await selectInDaemonPanel(wanted);
+          if (wanted && !owner) await selectInDaemonPanel(wanted);
           return {
             content: [
               {

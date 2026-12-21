@@ -210,6 +210,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/daemon/request-guard.ts': ['node:http', 'src/daemon/http-util.ts', 'src/daemon/http-types.ts'],
   'src/daemon/panel-windows.ts': ['src/daemon/http-types.ts'],
   'src/daemon/panel-actions.ts': [
+    'src/infra/security.ts',
     'src/shared/paths.ts',
     'src/shared/panel-snapshot.ts',
     'src/shared/onboarding.ts',
@@ -298,6 +299,7 @@ const WHITELIST: Record<string, string[]> = {
   // Layer 5：mcp（server 组合根 + 子模块；各文件只列实际用到的导入，子模块绝不反向导入 server）
   'src/mcp/descriptions.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/shared/model-catalog.ts'],
   'src/mcp/daemon-client.ts': [
+    'src/infra/security.ts',
     'src/shared/types.ts',
     'src/shared/harnesses.ts',
     'src/infra/runtime-file.ts',

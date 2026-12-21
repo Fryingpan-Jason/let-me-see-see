@@ -23,6 +23,15 @@ const ACTIVITY_DETAIL_CHARS = 300;
 /** 会改动文件的内置工具（用于“改动文件 / 可能冲突”统计；只读工具不计）。 */
 const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
+/** 只取工具的操作对象或说明，别把命令参数、文件正文和替换内容写进时间线。 */
+function activitySummary(name: string, input: Record<string, unknown> | undefined): string {
+  const target = name === 'Read' || FILE_WRITING_TOOLS.has(name)
+    ? input?.file_path ?? input?.notebook_path
+    : name === 'Bash' || name === 'PowerShell' ? input?.description : undefined;
+  if (typeof target === 'string' && target.trim()) return truncateText(target.trim(), ACTIVITY_DETAIL_CHARS).text;
+  return '调用工具 ' + name;
+}
+
 /** 仅在 is_error 的结果里匹配，兜底识别包在普通回复中的额度用尽 / 过载（Claude #53461）。 */
 const QUOTA_ERROR_RE = /usage limit|rate[ _-]?limit|\b429\b|overloaded|quota/i;
 /** 成功结果只对独立的限额通知兜底，正文引用报错文案时照常交付。 */
@@ -95,7 +104,7 @@ export function createClaudeStreamParser(generation: number, cb: AdapterCallback
             turnText += block.text;
           } else if (block.type === 'tool_use' && typeof block.name === 'string') {
             const detail = truncateText(JSON.stringify(block.input ?? {}), ACTIVITY_DETAIL_CHARS).text;
-            cb.onActivity(generation, `调用工具 ${block.name}`, block.name, 'started', detail);
+            cb.onActivity(generation, activitySummary(block.name, block.input), block.name, 'started', detail);
             const file = block.input?.file_path ?? block.input?.notebook_path;
             if (FILE_WRITING_TOOLS.has(block.name) && typeof file === 'string' && file !== '') {
               cb.onFileTouched(generation, normalizeWinPath(file));

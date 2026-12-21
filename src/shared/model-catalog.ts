@@ -28,6 +28,7 @@ export const BUILTIN_MODELS: Readonly<Record<HarnessType, readonly ModelOption[]
   ],
   agy: [
     option('gemini-4-hydrogen', 'Gemini 4 Hydrogen', FOUR),
+    option('gemini-helium', 'Gemini Helium', FOUR),
     option('gemini-4-neon', 'Gemini 4 Neon', FOUR),
     option('gemini-4-carbon', 'Gemini 4 Carbon', THREE),
     option('claude-sonnet-5-5', 'Sonnet 5.5', THREE),
@@ -36,7 +37,7 @@ export const BUILTIN_MODELS: Readonly<Record<HarnessType, readonly ModelOption[]
 };
 
 const CLAUDE_ID = /^claude-(haiku|sonnet|opus)-(\d+)-(\d+)(?:-\d+)?$/i;
-const GEMINI_ID = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)$/i;
+const GEMINI_ID = /^gemini-(?:(\d+(?:\.\d+)?)-)?([a-z]+)$/i;
 const AGY_SUFFIXED = /^(.+)-(low|medium|high|xhigh)$/i;
 const CODEX_FAMILY_ID = /^gpt-\d+(?:\.\d+)?-([a-z0-9-]+)$/i;
 
@@ -61,7 +62,7 @@ export function formatDisplayModel(harness: HarnessType, raw: string): string {
   const claude = CLAUDE_ID.exec(id);
   if (claude) return `${capitalize(claude[1]!)} ${claude[2]}.${claude[3]}`;
   const gemini = harness === 'agy' ? GEMINI_ID.exec(id) : null;
-  if (gemini) return `Gemini ${gemini[1]} ${capitalize(gemini[2]!)}`;
+  if (gemini) return gemini[1] ? `Gemini ${gemini[1]} ${capitalize(gemini[2]!)}` : `Gemini ${capitalize(gemini[2]!)}`;
   return raw;
 }
 
@@ -136,6 +137,8 @@ function agyRoleTag(id: string): string | null {
   switch (m[2]!.toLowerCase()) {
     case 'hydrogen':
       return 'fast/value';
+    case 'helium':
+      return 'efficient/value';
     case 'neon':
       return 'mid-frontier';
     case 'carbon':

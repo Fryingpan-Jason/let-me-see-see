@@ -2,7 +2,7 @@
 // 与 list / render 互相引用（select、closeMenu、render）：全是函数声明，拼接后同一作用域内可互相调用，不依赖顺序。
 
 import { createMcpAppBridge } from '../common.js';
-import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, POLL_UPGRADE_MS, S, UPGRADE_TIMEOUT_MS, convOpenState, defaultSelection, sidecarToken, type Detail, type Snapshot } from './state.js';
+import { ACTIVE, DIRECT, POLL_ACTIVE_MS, POLL_HIDDEN_MS, POLL_IDLE_MS, POLL_UPGRADE_MS, S, UPGRADE_TIMEOUT_MS, convOpenState, defaultSelection, directGroup, sidecarToken, type Detail, type Snapshot } from './state.js';
 import { closeMenu, openMasterOf, select } from './list.js';
 import { render } from './render.js';
 import { toast } from './dom.js';
@@ -25,6 +25,7 @@ export interface PanelTransport {
 const transport: PanelTransport = DIRECT
   ? {
       async call(name, args) {
+        if (directGroup !== null) args = { ...args, owner_group: directGroup, host: S.directHost };
         let r: Response;
         try {
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -46,7 +47,11 @@ const transport: PanelTransport = DIRECT
           const first = r.content?.[0];
           throw new Error(first?.type === 'text' ? first.text : '操作失败');
         }
-        return r.structuredContent;
+        if (r.structuredContent != null) return r.structuredContent;
+        // 宿主只转发文本时，app_* 的文本是同一份脱敏 JSON。
+        const text = r.content?.find((item) => item.type === 'text')?.text;
+        if (text) return JSON.parse(text);
+        throw new Error('宿主没有返回 ' + name + ' 的结果');
       },
       canSync: () => Boolean(app.getHostCapabilities()?.message),
     };
@@ -54,7 +59,11 @@ const transport: PanelTransport = DIRECT
 export const hostCanMessage = (): boolean => transport.canSync();
 
 export function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const next = S.chain.then(async () => (await transport.call(name, args)) as T);
+  const scope = S.scopeId;
+  const next = S.chain.then(async () => {
+    if (scope !== S.scopeId) throw new Error('面板已切换对话');
+    return (await transport.call(name, args)) as T;
+  });
   S.chain = next.catch(() => undefined);
   return next;
 }
@@ -68,7 +77,9 @@ async function refresh(): Promise<void> {
   const reqArgs: Record<string, unknown> = {};
   if (S.selected) Object.assign(reqArgs, { selected_task_id: S.selected }, knownTurnArgs(S.selected));
   if (S.directHost) reqArgs.host = S.directHost;
-  await applySnapshot(await call<Snapshot>('app_snapshot', reqArgs));
+  const scope = S.scopeId;
+  const snap = await call<Snapshot>('app_snapshot', reqArgs);
+  if (scope === S.scopeId) await applySnapshot(snap);
 }
 
 /**
@@ -110,6 +121,16 @@ export function applyFollow(): void {
 }
 
 export async function applySnapshot(snap: Snapshot): Promise<void> {
+  if (typeof snap?.daemon_ok !== 'boolean' || (snap.daemon_ok && !Array.isArray(snap.tasks))) {
+    throw new Error('没有收到有效的任务列表');
+  }
+  if (directGroup !== null) {
+    // 升级期间旧 Daemon 可能返回整个宿主的任务，不让它们出现在本对话里。
+    const tasks = (snap.tasks ?? []).filter((t) => t.owner_group === directGroup);
+    const detail = snap.selected_detail;
+    snap = { ...snap, tasks, conversations: [], mode: 'conversation',
+      selected_detail: detail && tasks.some((t) => t.task_id === detail.task.task_id) ? detail : null };
+  }
   if (S.upgradingTo) {
     if (snap.daemon_ok) {
       const verMatched = snap.update?.current_version === S.upgradingTo;
@@ -135,6 +156,7 @@ export async function applySnapshot(snap: Snapshot): Promise<void> {
       ? (snap.error ?? '这个面板绑定的对话已失效。')
       : '';
   if (S.daemonError) return render();
+  S.receivedSnapshot = true;
   if (snap.health?.started_at) S.daemonStartedAt = snap.health.started_at;
   if (snap.onboarding !== undefined) S.onboarding = snap.onboarding;
   if (snap.update !== undefined) {
@@ -201,7 +223,8 @@ export async function poll(): Promise<void> {
         exitUpgradingTransition(true);
       }
     } else {
-      toast((err as Error).message, 'error');
+      S.daemonError = (err as Error).message + '。正在重试。' + (DIRECT ? '' : '也可以让主控在内置浏览器打开面板。');
+      render();
     }
   } finally {
     S.polling = false;

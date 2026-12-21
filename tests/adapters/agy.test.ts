@@ -123,6 +123,12 @@ test('checkAgyConfig / strictConfigBlock：只核实明确指定的项，拒绝 
   assert.equal(ok?.status, 'ok');
   assert.equal(ok?.requestedEffort, 'high');
   assert.equal(strictConfigBlock(ok), null);
+  // 无版本号的 gemini-helium 带档位后缀同样能拆分核实
+  const heliumOk = checkAgyConfig({ model: 'gemini-helium-high' }, { model: 'gemini-helium', effort: 'high' }, []);
+  assert.equal(heliumOk?.status, 'ok');
+  const heliumMismatch = checkAgyConfig({ model: 'gemini-helium-high' }, { model: 'gemini-helium-low' }, []);
+  assert.equal(heliumMismatch?.status, 'mismatch');
+  assert.match(heliumMismatch!.detail!, /强度请求 high，实际 low/);
   // 显式拒绝
   const rejected = checkAgyConfig({ model: 'gemini-9-x' }, {}, ['model=gemini-9-x：unknown model']);
   assert.equal(rejected?.status, 'rejected');

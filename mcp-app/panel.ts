@@ -88,15 +88,21 @@ app.ontoolresult = (result) => {
   const next = typeof data?.scope_id === 'string' ? data.scope_id : '';
   if (next !== S.scopeId) {
     S.scopeId = next;
+    S.receivedSnapshot = false;
+    S.daemonError = '';
+    S.conversations = [];
     S.tasks = [];
     S.selected = null;
     S.detail = null;
     S.lastAutoExpandedTask = null;
+    S.nudgeAgain = S.polling;
+    render();
   }
   S.panelMode = S.scopeId ? 'conversation' : 'host_tree';
   preselect(data?.selected_task_id);
   if (S.ready) void poll();
-  else begin();
+  // 初始化完成之前收到结果时只记下绑定，等 connect 成功再轮询。
+  else if (app.getHostCapabilities()) begin();
 };
 
 document.addEventListener('visibilitychange', () => {
@@ -153,4 +159,7 @@ if (DIRECT) {
 } else void app.connect().then(() => {
   // 极短等待（80ms）：open_panel 结果若到达则直接绑定；手动通过 + / Plugins 打开则立刻拉宿主对话树
   S.timer = window.setTimeout(begin, SCOPE_WAIT_MS);
+}).catch((err: Error) => {
+  S.daemonError = err.message + '。请重新打开面板，或让主控在内置浏览器打开。';
+  render();
 });

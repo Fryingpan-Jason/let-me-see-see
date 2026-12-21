@@ -222,12 +222,12 @@ export function renderList(): void {
   };
   const tail = (): Node[] => [
     ...(archived.length > 0 ? [archivedSection(archived)] : []),
-    ...(S.tasks.length === 0 && !S.daemonError ? [el('div', 'list-empty', '暂无子代理')] : []),
+    ...(S.tasks.length === 0 && S.receivedSnapshot && !S.daemonError ? [el('div', 'list-empty', '暂无子代理')] : []),
   ];
 
   if (S.panelMode === 'conversation') {
     const live = GROUPS.map((g) => ({ g, items: S.tasks.filter((t) => groupOf(t) === g) })).filter((x) => x.items.length > 0);
-    const key = JSON.stringify(['conversation', S.hostName, S.selected, S.showArchived, activeCount, updateBannerKey(), live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
+    const key = JSON.stringify(['conversation', S.receivedSnapshot, S.daemonError, S.hostName, S.selected, S.showArchived, activeCount, updateBannerKey(), live.map((r) => [r.g, r.items.map(brief)]), archived.map(brief)]);
     paint(listEl, key, () => {
       const banner = renderUpdateBanner();
       const groups = live.map(({ g, items }) => {
@@ -260,6 +260,8 @@ export function renderList(): void {
   const shape = (list: ConvEntry[]): unknown[] => list.map((e, i) => [e.conv.group_id, e.conv.title, e.conv.conversation_id, isOpen(e, i), e.items.map(brief)]);
   const key = JSON.stringify([
     'host_tree',
+    S.receivedSnapshot,
+    S.daemonError,
     S.hostName,
     S.selected,
     S.showArchived,

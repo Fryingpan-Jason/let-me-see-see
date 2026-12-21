@@ -73,12 +73,22 @@ test('工具调用：报活动；只有写文件类工具记改动文件（路�
   ] } });
   parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't2', content: 'x', is_error: true }] } });
   assert.deepEqual(calls.map((c) => c.slice(0, 4)), [
-    ['activity', 1, '调用工具 Edit', 'Edit'],
+    ['activity', 1, 'D:/work/proj/src/a.ts', 'Edit'],
     ['file', 1, 'd:\\work\\proj\\src\\a.ts'],
-    ['activity', 1, '调用工具 Read', 'Read'],
+    ['activity', 1, 'D:/work/proj/README.md', 'Read'],
     ['activity', 1, '工具调用完成', undefined],
     ['activity', 1, '工具调用失败', undefined],
   ]);
+});
+
+test('命令时间线只展示工具说明，不把命令参数落进摘要', () => {
+  const { cb, calls } = recorder();
+  const parse = createClaudeStreamParser(1, cb);
+  parse({ type: 'assistant', message: { content: [
+    { type: 'tool_use', name: 'Bash', input: { command: 'echo private', description: '检查输出' } },
+    { type: 'tool_use', name: 'Bash', input: { command: 'echo private' } },
+  ] } });
+  assert.deepEqual(calls.map((c) => c[2]), ['检查输出', '调用工具 Bash']);
 });
 
 test('打断后的 error_during_execution：照常作为回合结束上报（附错误说明），不误判额度用尽', () => {

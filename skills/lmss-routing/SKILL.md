@@ -7,13 +7,15 @@ description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（sp
 
 「让我看看」（`let-me-see-see`，MCP 服务名 `lmss`）让你（主控）把任务交给另一家官方 CLI 当子代理，过程在侧边面板（或本地状态页）实时可见，用户随时可以接手。下面是使用纪律。
 
-首次 `spawn` 后按当前宿主展示面板（已装 Antigravity 侧栏插件时侧栏会自动跟随对话，**不要**调 `open_panel`；有内置浏览器的宿主如 Claude 桌面端导航到 `panel_page_url`，并把浏览器窗格切到用户看得见的位置；Codex / ChatGPT 或无内置浏览器的宿主再调一次 `open_panel`）。
+Codex 主控直接调用 `lmss.spawn`，不要另起一个 Codex 子代理代传。指定 Claude 型号用 Claude Code 的对应别名，指定 Gemini 用 Antigravity 的完整模型 ID 和 `strict_config: true`。用户指定的型号不可用时如实说明，不静默换模型。
+
+首次 `spawn` 后，ChatGPT 用当前对话的内置浏览器（iab）打开返回的 `panel_page_url`，展示给用户并保留该页。相同分组只用一个标签页，后续任务会自动出现，避免打断用户的单聊。需要重新取地址时调 `open_panel(window:false, task_id)`。没有内置浏览器时才用普通 `open_panel`。Claude 桌面端使用内置 Browser，已装 Antigravity 侧栏插件时等侧栏自动跟随对话。
 
 ## 1. 什么时候委派给另一家
 
 - **值得委派**：任务能独立描述清楚、有明确产出（改好某模块、跑通某测试、写一份调研），且另一家更擅长或你想并行推进。
 - **适合并行**：两件互不依赖的事，分给两个子代理同时做，你用 `wait` 收结果。
-- **不要委派**：一两步就能做完的小事；需要和用户来回确认的事；你需要立刻拿结果才能继续的那一步（等子代理反而更慢）。
+- **不要委派给 `lmss`**：一两步就能做完的小事；需要和用户来回确认的事；你需要立刻拿结果才能继续的那一步（等子代理反而更慢）；**子代理与你（主控）属于同一家时**（Claude Code 调 Claude、Codex 调 Codex、Antigravity 调 Gemini / Antigravity），优先使用你自家的原生子代理工具，而不是走 `lmss`（除非用户明确点名要用 `lmss` 在面板里围观或接手）。
 - 派发时 `prompt` 写清目标、边界和“完成长什么样”；Codex 与 Antigravity 会自动按当前对话归组（无需手传 `conversation_id`），其他宿主在后续 `spawn` 时沿用首次返回的 `owner_token`，一次 `wait` 就能收齐（`status` 里的 `owner_group` 只是面板分组号，不能当 `owner_token` 用）。
 - **按任务意图起名**：`name` 写清楚要干什么（如 `fix-login-bug`、`audit-auth-flow`），**不要**按模型或 Harness 名字起名（如 `codex-1`、`claude-review`）。
 - **省钱与上下文纪律**：新的独立工作单元优先带着简明交接摘要重新 `spawn` 一个干净子代理——尤其是旧会话已经空闲超过 **55 分钟**（prompt cache 已失效）时——不要反复 `reply` 一个上下文已经很庞大的老会话。
@@ -48,8 +50,8 @@ description: 用「让我看看」（let-me-see-see / lmss）的 MCP 工具（sp
 
 | 任务难度 | `claude`（浮动别名） | `codex`（取 `spawn` 最新主力） | `agy`（后缀即档位，省 `effort`） |
 | --- | --- | --- | --- |
-| **Simple（轻量）**<br>冒烟测试、查文件、小改、小脚本 | `haiku` + `low`（小段编码可 `medium`） | 最省/Luna + `low` | `hydrogen-low`（小改可 `-medium`） |
-| **Standard（常规）**<br>日常编码、修 Bug、单测、审查 | `sonnet` + `medium`（多文件调试可 `high`） | 均衡/Sol + `medium`（偏难可 `high`） | `hydrogen-high`（性价比主力；偏重用 `neon-high`） |
+| **Simple（轻量）**<br>冒烟测试、查文件、小改、小脚本 | `haiku` + `low`（小段编码可 `medium`） | 最省/Luna + `low` | `hydrogen-low`（小改可 `-medium`，或 `gemini-helium-low`） |
+| **Standard（常规）**<br>日常编码、修 Bug、单测、审查 | `sonnet` + `medium`（多文件调试可 `high`） | 均衡/Sol + `medium`（偏难可 `high`） | `gemini-helium-high`（高效主力；备选 `hydrogen-high`，偏重用 `neon-high`） |
 | **Complex（困难）**<br>架构设计、硬核排障、跨模块重构 | `opus` + `high` | 旗舰/最新 Astra + `high` | `neon-high` 或旗舰 `carbon-high` |
 
 - **升档纪律**：`claude` / `codex` / `agy` 的 `xhigh` / `max` / `ultra` 只留给极难卡点或用户明确要求（额度与耗时成本陡增；`agy` 的 `carbon` 最高到 `high`）。

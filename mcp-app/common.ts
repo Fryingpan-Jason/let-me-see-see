@@ -119,7 +119,7 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
   let initialized = false;
   let hostCapabilities: HostCapabilities | undefined;
   let hostContext: HostThemeContext | undefined;
-  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }>();
 
   const post = (msg: Record<string, unknown>): void => {
     window.parent?.postMessage(msg, '*');
@@ -128,7 +128,12 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
   const request = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const id = nextId++;
-      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      const polling = method === 'ui/initialize' || params.name === 'app_snapshot';
+      const timer = window.setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('宿主未响应 ' + (params.name ?? method) + (polling ? '' : '，请先核实操作结果')));
+      }, polling ? 15_000 : 90_000);
+      pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       post({ jsonrpc: '2.0', id, method, params });
     });
 
@@ -206,9 +211,12 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
     if (event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
     const msg = event.data as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { message?: string } };
     if (msg.id !== undefined && !msg.method) {
-      const slot = typeof msg.id === 'number' ? pending.get(msg.id) : undefined;
+      const id = typeof msg.id === 'string' && /^[1-9]\d*$/.test(msg.id) ? Number(msg.id) : msg.id;
+      if (typeof id !== 'number') return;
+      const slot = pending.get(id);
       if (!slot) return;
-      pending.delete(msg.id as number);
+      window.clearTimeout(slot.timer);
+      pending.delete(id);
       if (msg.error) slot.reject(new Error(msg.error.message || 'RPC error'));
       else slot.resolve(msg.result);
       return;

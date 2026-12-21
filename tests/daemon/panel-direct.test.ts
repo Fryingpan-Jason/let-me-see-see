@@ -1,6 +1,7 @@
 // 路线 B：Daemon 直接托管的独立网页面板——GET /panel（首屏快照内嵌 + CSP 哈希）与 POST /api/panel/call（app_* 分发、同源鉴权）。
 
 import { test } from 'node:test';
+import { ownerGroupOf } from '../../src/infra/security.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { startTestServer, type TestServer } from '../server-harness.js';
@@ -130,6 +131,37 @@ test('POST /api/panel/call：浏览器必须同源 Origin；主令牌照样可�
   assert.equal(snap.status, 200, snap.text);
   assert.equal(snap.body.host_name, 'Codex');
   assert.deepEqual(snap.body.tasks, [], '按宿主过滤：这条任务没有 master_host，不属于 codex');
+});
+
+test('内置浏览器：首屏、轮询和直接操作限定在当前宿主与对话，拒绝旧任务行和错误分组', async (t) => {
+  const s = await startTestServer(t);
+  const spawn = async (host: string, conversation: string) => (await s.req('POST', '/api/tasks', {
+    body: { harness: 'claude', master_host: host, conversation_id: conversation, prompt: '检查 ' + conversation, cwd: 'D:/work' },
+  })).body;
+  const first = await spawn('codex', 'a');
+  const second = await spawn('codex', 'a');
+  const other = await spawn('codex', 'b');
+  const otherHost = await spawn('claude', 'a');
+  const group = ownerGroupOf(first.owner_token);
+  const scope = { host: 'codex', owner_group: group };
+  await call(s, 'app_select_task', { host: 'codex', task_id: other.task_id });
+  const r = await s.req('GET', '/?host=codex&group=' + group + '&task=' + first.task_id, { token: null });
+  const boot = /id="lmss-boot">([\s\S]*?)<\/script>/.exec(r.text)![1]!;
+  const snap = JSON.parse(boot);
+  assert.equal(snap.mode, 'conversation');
+  assert.equal(snap.selected_detail.task.task_id, first.task_id);
+  assert.deepEqual(snap.tasks.map((v: any) => v.task_id).sort(), [first.task_id, second.task_id]);
+  assert.ok(!boot.includes('检查 b') && !boot.includes('owner_token'));
+  const refreshed = await call(s, 'app_snapshot', { ...scope, selected_task_id: other.task_id });
+  assert.equal(refreshed.body.tasks.length, 2);
+  assert.notEqual(refreshed.body.selected_detail.task.task_id, other.task_id);
+  assert.equal((await call(s, 'app_snapshot', { ...scope, owner_group: '' })).status, 400);
+  for (const id of [other.task_id, otherHost.task_id]) {
+    for (const name of ['app_task_detail', 'app_abort', 'app_human_turn', 'app_delete']) {
+      assert.equal((await call(s, name, { ...scope, task_id: id, message: '不要送出' })).status, 404);
+    }
+  }
+  assert.equal((await call(s, 'app_task_detail', { ...scope, task_id: first.task_id })).status, 200);
 });
 
 test('POST /api/panel/call：详情 → 接手 → 插话 → 同步给主控 → 停下，全程不经 MCP', async (t) => {

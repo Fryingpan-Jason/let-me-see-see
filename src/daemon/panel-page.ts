@@ -53,7 +53,11 @@ export function createPanelPages(
     if (at < 0 || close < 0) throw new HttpError(500, 'panel.html 结构异常');
     const hash = createHash('sha256').update(html.slice(at + open.length, close), 'utf8').digest('base64');
     const q = url.searchParams;
-    const boot = await panelSnapshot({ host: q.get('host') ?? undefined, selected_task_id: q.get('task') ?? undefined }).catch(() => null);
+    const boot = await panelSnapshot({
+      host: q.get('host') ?? undefined,
+      owner_group: q.get('group') ?? undefined,
+      selected_task_id: q.get('task') ?? undefined,
+    }).catch(() => null);
     const json = JSON.stringify(boot).replace(/</g, '\\u003c');
     const body = `${html.slice(0, at)}<script type="application/json" id="lmss-boot">${json}</script>\n${html.slice(at)}`;
     res.writeHead(200, {

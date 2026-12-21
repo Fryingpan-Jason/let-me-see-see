@@ -93,13 +93,12 @@ function senderNode(taskId: string, t: Turn, prompt: string): HTMLElement {
 function processNode(taskId: string, t: Turn, running: boolean): HTMLElement {
   const box = el('div', running ? 'process running' : 'process');
   const head = el('button', 'process-head');
-  const parts = [running ? '正在思考与执行' : '思考与执行过程'];
+  const parts = [running ? '执行中' : '执行记录'];
   if (t.steps.length) parts.push(`${t.steps.length} 步`);
   const spent = duration(t);
   if (spent && !running) parts.push(spent);
   head.append(el('span', 'process-label', parts.join(' · ')), icon('chevron', 'turn-chev'));
   const body = el('div', 'process-body');
-  if (t.thinking?.trim()) body.append(el('div', 'thinking', t.thinking.trim()));
   if (t.steps.length) {
     const list = el('ol', 'steps');
     for (const s of t.steps) {
@@ -117,7 +116,16 @@ function processNode(taskId: string, t: Turn, running: boolean): HTMLElement {
     }
     body.append(list);
   }
+  if (t.thinking?.trim()) body.append(el('div', 'thinking', t.thinking.trim()));
   box.append(head, body);
+  // 不展开整个过程也能看到最近动作。只展示客户端报告的工具名和摘要。
+  const latest = t.steps.at(-1);
+  if (running && latest) {
+    const action = latest.summary === '调用工具 ' + latest.tool_name
+      ? latest.summary
+      : [latest.tool_name, latest.summary].filter(Boolean).join('  ');
+    if (action) box.append(el('div', 'latest-action', action));
+  }
   toggleable(`${taskId}/${t.id}/process`, box, head);
   return box;
 }

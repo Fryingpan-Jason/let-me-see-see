@@ -13,7 +13,7 @@ function renderEmpty(): void {
   const key = JSON.stringify([
     S.daemonError,
     S.selected,
-    S.ready,
+    S.receivedSnapshot,
     S.onboarding,
     S.guideHelper,
     S.guideExpanded,
@@ -29,7 +29,7 @@ function renderEmpty(): void {
       mark.append(icon('alert'));
       return [mark, el('div', 'empty-title', '暂时连不上'), el('div', 'empty-sub', S.daemonError)];
     }
-    if (!S.ready || S.selected) return [el('div', 'shimmer', '读取中…')];
+    if (!S.receivedSnapshot || S.selected) return [el('div', 'shimmer', '读取中…')];
     return renderEmptyGuide();
   });
 }

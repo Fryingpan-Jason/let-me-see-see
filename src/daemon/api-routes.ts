@@ -377,6 +377,15 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const fn = panelCalls.get(name);
         if (!fn) throw new HttpError(404, `没有这个面板操作：${name}`);
         const args = b.args && typeof b.args === 'object' && !Array.isArray(b.args) ? (b.args as Body) : {};
+        // 已绑定页面上的旧行（例如任务被别的对话认领）不能再操作原任务。
+        if (args.owner_group !== undefined && args.task_id !== undefined) {
+          if (!isOwnerGroupId(args.owner_group)) throw new HttpError(400, '无效的面板分组');
+          const t = registry.getTask(normalizeTaskId(String(args.task_id)));
+          if (!t || ownerGroupOf(t.ownerToken) !== args.owner_group ||
+              (args.host !== undefined && t.masterHost !== args.host)) {
+            throw new HttpError(404, '任务不存在或不属于这个对话');
+          }
+        }
         if (name === 'app_snapshot') windows.markPanelSeen(args.host);
         else windows.touchPanelActivity();
         sendJson(res, 200, await fn(args));

@@ -136,7 +136,7 @@ export const SCOPE_WAIT_MS = 80;
 export const INLINE_HEIGHT_PX = 560;
 export const LONG_PROMPT_CHARS = 400;
 export const ACTIVE = ['starting', 'working', 'handing_off'];
-export const LOCK_TEXT = '子代理正在处理主控任务，为避免两边进度不同步，暂不接收插话。可等本轮完成后再聊，或直接告知主控调整。';
+export const LOCK_TEXT = '正在执行主控的任务。点「中止并接手」可直接和子代理聊。';
 export const drafts = new Map<string, string>();
 export const openState = new Map<string, boolean>();
 export const convOpenState = new Map<string, boolean>();
@@ -150,6 +150,7 @@ const pageQuery = new URLSearchParams(location.search);
 
 /** Antigravity 侧栏给 sidecar 页面带的访问令牌，按钮请求都要带上。 */
 export const sidecarToken = pageQuery.get('token') ?? '';
+export const directGroup = DIRECT && !sidecarToken ? pageQuery.get('group') : null;
 
 /** 面板唯一的可变状态：拼成单文件后所有模块共用一个作用域，因此顶层不再散落 `let`，一律走这个对象。 */
 export interface PanelState {
@@ -169,6 +170,7 @@ export interface PanelState {
   conversations: ConversationSummary[];
   /** open_panel 的结果到了（或短等 80ms 后）即拉首屏快照。 */
   ready: boolean;
+  receivedSnapshot: boolean;
   polling: boolean;
   /** 推送提前刷新（仅独立网页）：去抖定时器；轮询进行中收到推送则记下，本轮结束立刻再拉一次。 */
   nudgeTimer: number | undefined;
@@ -212,7 +214,7 @@ export interface PanelState {
 export const S: PanelState = {
   tasks: [],
   detail: null,
-  selected: null,
+  selected: DIRECT ? pageQuery.get('task') : null,
   daemonError: '',
   acting: false,
   showArchived: false,
@@ -222,6 +224,7 @@ export const S: PanelState = {
   hostName: '让我看看',
   conversations: [],
   ready: false,
+  receivedSnapshot: false,
   polling: false,
   nudgeTimer: undefined,
   nudgeAgain: false,

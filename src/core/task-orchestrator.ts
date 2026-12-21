@@ -107,7 +107,9 @@ export class TaskOrchestrator {
     }
 
     const id = ctx.registry.allocateNumericId();
-    void ctx.tracker.ensureBaseline(cwd).catch(() => undefined); // 冲突跟踪的 git 基线（锁外、失败忽略）
+    // 目录空闲期间的人工修改不应算给新任务。已有任务时保留它正在使用的基线。
+    const baseline = ctx.activeIn(cwd).length ? ctx.tracker.ensureBaseline(cwd) : ctx.tracker.markBaseline(cwd);
+    void baseline.catch(() => undefined);
     const at = ctx.iso();
     const task: TaskRecord = {
       id,

@@ -44,7 +44,7 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
 
-async function openCard(answers: Record<string, Answer>, hostCapabilities: Record<string, unknown>, withPanelUrl: boolean) {
+async function openCard(answers: Record<string, Answer>, hostCapabilities: Record<string, unknown>, withPanelUrl: boolean, codex = false) {
   const html = await readFile(path.join(REPO_ROOT, 'dist', 'mcp-app', 'card.html'), 'utf8');
   const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!).join('\n');
   const root = new FakeNode('div');
@@ -55,7 +55,7 @@ async function openCard(answers: Record<string, Answer>, hostCapabilities: Recor
       if (msg.id === undefined) return;
       sent.push(msg);
       const answer = msg.method === 'ui/initialize' ? { result: { hostCapabilities } } : (answers[msg.method] ?? { error: { message: 'no such method' } });
-      setImmediate(() => deliver({ source: parent, data: { jsonrpc: '2.0', id: msg.id, ...answer } }));
+      setImmediate(() => deliver({ source: parent, data: { jsonrpc: '2.0', id: codex ? String(msg.id) : msg.id, ...answer } }));
     },
   };
   const window = {
@@ -84,6 +84,7 @@ async function openCard(answers: Record<string, Answer>, hostCapabilities: Recor
         structuredContent: {
           task_id: '20', owner_token: 'own_secret', latest_seq: 3, name: 'demo', harness: 'claude', state: 'starting', prompt_preview: 'hi',
           ...(withPanelUrl ? { panel_url: 'http://127.0.0.1:43900/open-panel?task=20&host=other' } : {}), panel_page_url: PAGE,
+          ...(codex ? { panel_host: 'codex', panel_page_url: 'http://127.0.0.1:43900/?host=codex&group=grp_0123456789abcdef&task=20' } : {}),
         },
       },
     },
@@ -100,6 +101,18 @@ async function openCard(answers: Record<string, Answer>, hostCapabilities: Recor
 
 const REFUSED: Answer = { result: { isError: true } };
 const CAPS = { openLinks: {}, message: { text: {} }, updateModelContext: { text: {} } };
+
+test('Codex 直连卡片兼容字符串 RPC id，点击只定位任务，不弹窗也不显示 Claude 提示', async () => {
+  const c = await openCard({ 'tools/call': { result: {} } }, CAPS, false, true);
+  assert.equal(c.root.find('card-tip'), undefined);
+  assert.equal(c.root.find('card-open'), undefined);
+  c.root.find('clickable')!.onclick!();
+  await flush();
+  assert.deepEqual(c.asked(), ['tools/call']);
+  assert.equal(c.sent.at(-1)?.params.name, 'app_select_task');
+  assert.equal(c.sent.at(-1)?.params.arguments.task_id, '20');
+  assert.ok(!JSON.stringify(c.sent).includes('own_secret'));
+});
 
 test('Claude 卡片：不放「打开面板」按钮，提示右侧 Browser、托盘或本机地址；不调任何 ui/* 打开面板；令牌不外传', async () => {
   const c = await openCard({}, CAPS, false);
