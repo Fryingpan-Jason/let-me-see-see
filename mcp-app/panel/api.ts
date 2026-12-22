@@ -9,7 +9,7 @@ import { toast } from './dom.js';
 import { requestOpenSetupWizard } from './setup-wizard.js';
 import { exitUpgradingTransition, maybeShowWhatsNew } from './update.js';
 
-export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.1', autoResize: false, displayModes: ['inline', 'fullscreen'] });
+export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.2', autoResize: false, displayModes: ['inline', 'fullscreen'] });
 
 /**
  * 面板传输层（路线 B）：同一份页面跑在两种容器里。

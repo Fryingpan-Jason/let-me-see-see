@@ -172,6 +172,8 @@ test('显示名：Claude / agy 归一化，agy 后缀拆档位，认不出的原
     ['claude', 'claude-haiku-5-5', 'Haiku 5.5'],
     ['claude', 'claude-sonnet-5-5-20261001', 'Sonnet 5.5'],
     ['claude', 'claude-opus-5-5', 'Opus 5.5'],
+    ['claude', 'claude-sonnet-5-6', 'Sonnet 5.6'],
+    ['claude', 'claude-opus-5-6', 'Opus 5.6'],
     ['claude', 'my-proxy-model', 'my-proxy-model'],
     ['codex', 'gpt-6-luna', 'GPT-6-Luna'],
     ['codex', 'gpt-x', 'gpt-x'],

@@ -4,7 +4,7 @@
 
 *A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
 
-当前版本 0.1.1，早期版本，只支持 Windows。
+当前版本 0.1.2，早期版本，只支持 Windows。
 
 ## 能做什么
 

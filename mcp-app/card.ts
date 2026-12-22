@@ -26,7 +26,7 @@ interface CardData {
 }
 
 const root = document.getElementById('root')!;
-const app = createMcpAppBridge({ name: 'lmss-card', version: '0.1.1', autoResize: true });
+const app = createMcpAppBridge({ name: 'lmss-card', version: '0.1.2', autoResize: true });
 let data: CardData = {};
 let error = '';
 let feedback = '';

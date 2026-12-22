@@ -120,7 +120,8 @@ test('summarizeEfforts 与 formatModelCatalogLines：按 enabledHarnesses 裁剪
     agy: [...BUILTIN_MODELS.agy, { id: 'gemini-pro-orchestrator', label: 'Orchestrator', efforts: [] }],
   });
   assert.match(text, /- claude \(efforts: low\.\.max\):/);
-  assert.match(text, /opus = Opus 5\.5 \(complex\)/); // 别名带显示名，主控按「Opus 5.5」能对上官方渠道（#8）
+  assert.match(text, /sonnet = Sonnet 5\.6 \(standard\)/);
+  assert.match(text, /opus = Opus 5\.6 \(complex\)/); // 别名带显示名，主控按「Opus 5.6」能对上官方渠道（#8）
   assert.match(text, /gpt-6\.3-astra \[low\.\.ultra\] — Complex coding/);
   assert.match(text, /gemini-4-hydrogen-\{low\|medium\|high\|xhigh\} \(fast\/value\)/);
   assert.match(text, /gemini-helium-\{low\|medium\|high\|xhigh\} \(efficient\/value\)/);

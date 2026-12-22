@@ -20,7 +20,7 @@ const option = (id: string, label: string, efforts: string[], extra?: { descript
 
 /** 内建兜底清单：各家读不到实时清单或缓存时才退回这里。 */
 export const BUILTIN_MODELS: Readonly<Record<HarnessType, readonly ModelOption[]>> = {
-  claude: [option('haiku', 'Haiku 5.5', WIDE), option('sonnet', 'Sonnet 5.5', WIDE), option('opus', 'Opus 5.5', WIDE)],
+  claude: [option('haiku', 'Haiku 5.5', WIDE), option('sonnet', 'Sonnet 5.6', WIDE), option('opus', 'Opus 5.6', WIDE)],
   codex: [
     option('gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_FULL, { description: 'Fast, go-to model for coding and everyday work.', priority: 1 }),
     option('gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_FULL, { description: 'Complex coding and professional work.', priority: 2 }),
@@ -153,7 +153,7 @@ function cleanDesc(raw: string | undefined): string {
 }
 
 const HARNESS_CATALOG_FORMATTERS: Record<HarnessType, (list: readonly ModelOption[]) => string> = {
-  // claude（官方浮动别名）：别名后附显示名，主控按「Opus 5.5」这类说法也能对上这一行，不至于只在 agy 的完整 ID 里找到（#8）
+  // claude（官方浮动别名）：别名后附显示名，主控按「Opus 5.6」这类说法也能对上这一行，不至于只在 agy 的完整 ID 里找到（#8）
   claude: (claudeList) => {
     const claudeEfforts = summarizeEfforts(claudeList[0]?.efforts ?? WIDE);
     const claudeItems = claudeList.map((m) => {

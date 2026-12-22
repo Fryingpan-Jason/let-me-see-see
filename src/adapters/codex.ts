@@ -437,7 +437,7 @@ async function runSessionCommand(action: 'archive' | 'unarchive' | 'delete', opt
 }
 
 async function initialize(peer: JsonRpcPeer): Promise<void> {
-  await peer.request('initialize', { clientInfo: { name: 'lmss', version: '0.1.1' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
+  await peer.request('initialize', { clientInfo: { name: 'lmss', version: '0.1.2' }, capabilities: { experimentalApi: true } }, HANDSHAKE_TIMEOUT_MS);
   peer.notify('initialized');
 }
 

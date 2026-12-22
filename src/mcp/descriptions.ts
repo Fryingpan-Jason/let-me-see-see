@@ -40,7 +40,7 @@ function buildModelTierPolicy(enabledHarnesses: readonly HarnessId[]): string {
     );
   }
   if (active.includes('claude') && active.includes('agy')) {
-    // agy 也列出 claude-* 模型：用户只说「Opus 5.5」时主控曾按字面选了 agy（#8）。按 decisions「每家模型用它自家的官方 Harness」默认走官方渠道
+    // agy 也列出 claude-* 模型：用户只说「Opus 5.5 / 5.6」时主控曾按字面选了 agy（#8）。按 decisions「每家模型用它自家的官方 Harness」默认走官方渠道
     lines.push(
       '- Channel: a Claude model (Opus / Sonnet / Haiku) named without a channel goes to `harness: "claude"` with its alias (`opus`, `sonnet`, `haiku`). Use agy\'s `claude-*` IDs only when the user asks for Antigravity.',
     );

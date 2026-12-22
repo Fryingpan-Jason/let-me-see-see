@@ -259,7 +259,8 @@ test('MCP spawn 描述按 enabledHarnesses 动态裁剪：只开两家时描述�
 test('spawn 描述：claude 与 agy 都启用时，Claude 模型默认走 claude 渠道（#8）', () => {
   const both = spawnDescription(undefined, ['claude', 'codex', 'agy']);
   assert.match(both, /- Channel: a Claude model .* goes to `harness: "claude"`/);
-  assert.match(both, /opus = Opus 5\.5 \(complex\)/);
+  assert.match(both, /sonnet = Sonnet 5\.6 \(standard\)/);
+  assert.match(both, /opus = Opus 5\.6 \(complex\)/);
   // 只有 agy 能跑 Claude 模型时不加这条，免得把主控引向未启用的渠道
   assert.doesNotMatch(spawnDescription(undefined, ['codex', 'agy']), /- Channel:/);
   assert.doesNotMatch(spawnDescription(undefined, ['claude', 'codex']), /- Channel:/);

@@ -36,7 +36,7 @@ import {
 } from '../setup/setup-service.js';
 import { runLaunch } from './launch.js';
 
-export const CLI_VERSION = '0.1.1';
+export const CLI_VERSION = '0.1.2';
 const START_WAIT_MS = 15_000;
 const STOP_WAIT_MS = 10_000;
 const ATTACH_ACCEPT_TIMEOUT_MS = 10_000;
