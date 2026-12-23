@@ -1,10 +1,14 @@
 # 让我看看（let-me-see-see）
 
-“你们聊啥呢，给我也看看”——让任意一家的编码代理当主控，调度任意一家当子代理；在侧边面板实时围观，随时插嘴接手、聊完交还。
+“你们聊啥呢，给我也看看”——lmss 是 Windows 本地多 Agent 协作工具，让 **Claude Code、Codex 和 Antigravity** 都能当主控，调度其他子代理。在统一面板实时围观执行过程，随时插嘴接手、聊完交还主控。
 
 *A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
 
-当前版本 0.1.2，早期版本，只支持 Windows。
+当前版本 0.1.2，早期版本，只支持 Windows。[下载安装包](https://github.com/Fryingpan-Jason/let-me-see-see/releases/latest)
+
+![本机任务面板，展示 Claude 子代理的文件核对与同一对话的子代理列表](docs/screenshots/task-panel.png)
+
+*本机历史测试任务截图，工作目录与会话 ID 已涂黑。*
 
 ## 能做什么
 
@@ -21,13 +25,17 @@
 
 这个面板使用 ChatGPT 的内置浏览器，不会把其他客户端的会话注册成 Codex 原生线程。没有内置浏览器时可用 `open_panel` 或托盘入口。
 
+![面板接手后继续与 Gemini 聊天，并将两轮对话同步给主控](docs/screenshots/handoff-panel.png)
+
+*本机接手测试截图，底部可以继续聊天或同步给主控。*
+
 ## 安全须知
 
 **子代理默认以全自动模式运行，执行命令前不会逐条询问你。** 「让我看看」会在首轮提示里限定授权范围（只在工作目录内读写；提交、推送、安装、发布、付费等要先回报），但这是给模型的指令，不是强制隔离。各家实际的沙箱能力不同。请只在你信得过的目录和任务上使用。
 
 **只读审查**：对主控说「用 Codex 或 Claude Code 只读审查，派发时传 `read_only: true`」。可在任务卡片和面板核对「只读」标记。Codex 采用官方只读沙箱，Claude Code 限定内置工具为 Read、Glob 和 Grep。限制针对工作区操作，客户端仍会保存会话记录。Antigravity 暂不接受只读派发。只读任务可在面板续聊，不能转到原生终端。需要改文件时请另开任务。升级后请重连主控的 lmss MCP，以加载新参数。
 
-**Gemini 调研回图**　用任何主控让 Gemini 查视觉参考时，默认优先交付图片，附来源和必要的时间码。可以直接说「找两张站定、没开镜的实机画面，放大看手套和枪身的接触」。主控用 `wait` 接收图片，漏看可用 `transcript` 重取。获准保存的参考图留在该任务工作目录的 `.local/lmss/references/<任务号>/`。主控不显示图片时可直接打开原文件。取不到图时应说明原因并给出可定位来源。[传输与限制](docs/architecture.md#调研图片)
+**Gemini 调研回图（main 分支新增）**　用任何主控让 Gemini 查视觉参考时，默认优先交付图片，附来源和必要的时间码。可以直接说「找两张站定、没开镜的实机画面，放大看手套和枪身的接触」。主控用 `wait` 接收图片，漏看可用 `transcript` 重取。获准保存的参考图留在该任务工作目录的 `.local/lmss/references/<任务号>/`。主控不显示图片时可直接打开原文件。取不到图时应说明原因并给出可定位来源。[传输与限制](docs/architecture.md#调研图片)
 
 本地服务只监听 `127.0.0.1`。它能挡住浏览器跨站请求和子代理的递归调用，但挡不住同一 Windows 用户下的恶意程序。
 
@@ -46,6 +54,10 @@
 2. 双击运行，**无需管理员权限**，默认安装到 `%LOCALAPPDATA%\Programs\let-me-see-see`（也可自选目录），内置桌面/开始菜单快捷方式与标准卸载器 `uninstall.exe`（可在系统「设置 → 应用」中卸载，支持保留或一并清理受管主控配置与本地任务数据）。
 3. 安装完成后自动衔接到 `lmss.exe`：自动检测本机 Node.js ≥ 22.15，并在首次启动时打开「接入与子代理」按需向导，按提示勾选要接入的 AI 软件与子代理即可开始使用。
 4. **每日检查更新与一键热升级**：默认每 24 小时后台静默检查一次 GitHub Releases 新版本（可在面板「设置」中开关或手动检查）；发现新版后面板会提示 **`一键更新`**，经 SHA-256 校验后在后台自动完成热替换与无感重启重连，所有配置与历史任务完整保留，升级后自动展示本次更新内容。（源码 `.git` 开发目录会自动禁用覆盖自更新以保护本地代码。）
+
+<img src="docs/screenshots/setup-wizard.png" alt="本机接入向导，支持选择 Claude Code、Codex 和 Antigravity 主控与子代理" width="460">
+
+*本机接入向导截图，用户目录、配置文件路径和程序安装路径已涂黑。*
 
 ### 方式二：从源码构建（开发者）
 
