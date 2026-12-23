@@ -6,10 +6,6 @@
 
 当前版本 0.1.2，早期版本，只支持 Windows。[下载安装包](https://github.com/Fryingpan-Jason/let-me-see-see/releases/latest)
 
-![本机任务面板，展示 Claude 子代理的文件核对与同一对话的子代理列表](docs/screenshots/task-panel.png)
-
-*本机历史测试任务截图，工作目录与会话 ID 已涂黑。*
-
 ## 能做什么
 
 - 主控通过 MCP（`lmss`）派活给子代理：Claude Code、Codex、Antigravity（`agy`），按本机安装情况按需启用。
@@ -19,15 +15,41 @@
 
 只通过各家官方的本地接口驱动官方程序，使用你在各家程序里已有的登录；不读取、不转发任何凭证。
 
-### 在 ChatGPT 桌面端使用
+## 图解使用
 
-在本地 Codex 对话中可以直接说「让 Claude Code 用 Sonnet 检查前端，让 Antigravity 用 Gemini 4 Hydrogen low 检查测试，打开右侧面板」。主控直接派活，右侧内置浏览器显示本对话的任务。点任务看主控原话和执行记录，运行时点「中止并接手」后可在底部直接发消息。点「同步给主控」可交还结果，主控已经结束等待时需要再说一句「继续」。
+先在 [安装](#安装) 后的「接入与子代理」向导中启用你使用的主控和子代理，再重新连接主控的 lmss MCP。下面的图片取自本机实际教学会话，蓝框标注操作位置。
 
-这个面板使用 ChatGPT 的内置浏览器，不会把其他客户端的会话注册成 Codex 原生线程。没有内置浏览器时可用 `open_panel` 或托盘入口。
+### Antigravity 当主控
 
-![面板接手后继续与 Gemini 聊天，并将两轮对话同步给主控](docs/screenshots/handoff-panel.png)
+在向导中启用 Antigravity 侧栏插件后，在 Antigravity 左侧选择 **Plugins → Installed → 让我看看**，也可以直接点击已安装插件在左侧导航中的「让我看看」入口。
 
-*本机接手测试截图，底部可以继续聊天或同步给主控。*
+![Antigravity 实际 Plugins 页面和让我看看入口](docs/screenshots/antigravity-plugin-guide.png)
+
+在 Antigravity 的项目对话里对 Gemini 说「用 lmss 派一个 Codex 子代理（read_only: true），只读本项目 package.json，核对项目名称、版本和测试命令」。派发后可选择任务卡片的定位入口，或点击左侧「让我看看」查看子代理任务和结果。
+
+![Antigravity 主控实际派发 Codex，插件显示任务执行记录和结果](docs/screenshots/antigravity-workflow.png)
+
+### Codex 当主控（ChatGPT 桌面端）
+
+在本地 Codex 对话中可以直接说「用 lmss 让 Claude Code 只读核对本项目 package.json，并打开右侧面板」。主控调用 lmss 派活，ChatGPT 的内置浏览器显示本对话的任务；也可以同时指定多个子代理和各自的模型。
+
+![Codex 主控操作示例与本机真实内置浏览器任务面板](docs/screenshots/codex-workflow.png)
+
+面板使用 ChatGPT 的内置浏览器，不会把其他客户端的会话注册成 Codex 原生线程。没有内置浏览器时可用 `open_panel` 或托盘入口。
+
+### Claude 当主控（Claude 桌面端的 Code 会话）
+
+选择本地项目的新 Code 会话，告诉 Claude「用 lmss 派一个 Codex 子代理，只读核对本项目 package.json，并打开右侧 Browser 中的 lmss 面板」。Claude 调用 lmss 后，左侧会显示任务卡片，右侧 Browser 可查看子代理的执行过程与回复。
+
+![Claude 主控实际派发 Codex，左侧任务卡片和右侧 Browser 中的 lmss 面板并排](docs/screenshots/claude-workflow.png)
+
+### 人工接手、续聊与交还
+
+1. 点选正在执行的子代理，点击「中止并接手」。已经待命的任务可直接在底部聊天。
+2. 在面板中向子代理提出新要求，查看回复。主控此时不会收到私聊内容。
+3. 聊完点击「同步给主控」。如果主控已经结束等待，在主控对话中说「继续」。
+
+![同一任务的真实面板截图，中止子代理、人工提问并同步给主控](docs/screenshots/handoff-guide.png)
 
 ## 安全须知
 
