@@ -48,6 +48,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/infra/win-process.ts': ['node:child_process', 'node:fs', 'node:path', 'src/shared/types.ts'],
   'src/infra/win-host.ts': ['node:child_process', 'node:path', 'src/infra/win-process.ts', 'src/shared/harnesses.ts'],
   'src/infra/workspace-diff.ts': ['node:child_process', 'node:fs/promises', 'src/shared/paths.ts'],
+  'src/infra/reference-images.ts': ['node:crypto', 'node:fs/promises', 'node:path'],
   // Layer 2
   'src/store/config-store.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/infra/atomic-fs.ts', 'zod'],
   'src/store/registry-store.ts': ['src/shared/types.ts', 'src/infra/atomic-fs.ts'],
@@ -56,7 +57,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/adapters/adapter.ts': ['src/shared/types.ts'],
   'src/adapters/claude.ts': [...ADAPTER_COMMON, '@anthropic-ai/claude-agent-sdk', 'node:crypto', 'node:child_process'],
   'src/adapters/codex.ts': [...ADAPTER_COMMON, 'node:fs', 'node:path', 'node:os'],
-  'src/adapters/agy.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os'],
+  'src/adapters/agy.ts': [...ADAPTER_COMMON, 'node:fs', 'node:os', 'src/infra/reference-images.ts'],
   'src/adapters/index.ts': ['src/adapters/adapter.ts', 'src/adapters/claude.ts', 'src/adapters/codex.ts', 'src/adapters/agy.ts'],
   // Layer 4
   'src/core/state-machine.ts': ['src/shared/types.ts'],
@@ -240,6 +241,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/daemon/request-guard.ts',
   ],
   'src/daemon/api-routes.ts': [
+    'src/infra/reference-images.ts',
     'src/shared/paths.ts',
     'src/infra/security.ts',
     'src/daemon/http-types.ts',

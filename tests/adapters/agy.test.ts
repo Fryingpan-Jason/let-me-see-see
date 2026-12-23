@@ -3,6 +3,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { referenceAttachments, researchPrompt } from '../../src/infra/reference-images.js';
 import { makeAttachFixture } from '../helpers.js';
 import {
   acpReplayToTranscript,
@@ -65,6 +67,39 @@ function handler(sessionId = 's1') {
   const state: AgyTurnState = { sessionId, turnText: '' };
   return { on: createAgyUpdateHandler(7, cb, state), calls, state, cb };
 }
+
+test('Gemini 调研优先回图，保留明确限制且不替用户改授权', () => {
+  const request = '只读，不写文件。';
+  const prompt = researchPrompt(request, '27');
+  assert.ok(prompt.startsWith(request));
+  assert.match(prompt, /直接作为图片附件/);
+  assert.match(prompt, /LMSS_IMAGE: \.local\/lmss\/references\/27\/01.png/);
+  assert.equal(researchPrompt(request, '../27'), request);
+  assert.equal(researchPrompt(request, '27', 'claude-sonnet-5-5'), request);
+  assert.equal(researchPrompt(request, '27', 'gemini-helium-low'), prompt);
+});
+
+test('ACP 原生图片经过实时通知和重放交付，只传助手图片，不落入正文或其他会话', async () => {
+  const data = (await readFile('assets/icon-64.png')).toString('base64');
+  const frame = { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data } };
+  const h = handler();
+  h.on('session/update', update('other', frame));
+  h.on('session/update', update('s1', { ...frame, sessionUpdate: 'agent_thought_chunk' }));
+  h.on('session/update', update('s1', { ...frame, sessionUpdate: 'user_message_chunk' }));
+  assert.equal(h.calls.length, 0);
+  h.on('session/update', update('s1', frame));
+  settleAgyTurn(7, h.cb, h.state, { stopReason: 'end_turn' });
+  const text = String(h.calls.at(-1)?.[1]);
+  assert.match(text, /^LMSS_IMAGE: acp:[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(h.calls).includes(data));
+  assert.equal(h.state.imageRefs, undefined);
+  const task = { cwd: '', sessionId: 's1', id: '27', harness: 'agy' };
+  assert.equal((await referenceAttachments([{ task, text }])).image_attachments?.[0]?.data, data);
+  assert.equal((await referenceAttachments([{ task: { ...task, sessionId: 's2' }, text }])).image_attachments?.[0]?.data, undefined);
+  const transcript = acpReplayToTranscript([frame], 's1');
+  const block = transcript[0]?.blocks[0];
+  assert.ok(block?.type === 'text' && block.text.trim() === text);
+});
 
 test('session/update：文字分段上屏并累计；只处理本会话；思考块与用量更新忽略', () => {
   const h = handler();

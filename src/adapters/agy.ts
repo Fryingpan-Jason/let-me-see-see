@@ -1,5 +1,5 @@
 // Layer 3：跟官方 antigravity-cli.exe 讲标准 ACP（JSON-RPC 2.0），固定入口 acp --stdio，并统一路径格式。
-// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、node:fs、node:os。
+// 允许导入：./adapter.js、../shared/*、../infra/job-object.js、../infra/win-process.js、../infra/reference-images.js、node:fs、node:os。
 //
 // 实测（S7，agy 1.5.25）：
 // - C7：Scoop 转发壳 agy.exe 与解析出的真身 antigravity-cli.exe 行为一致；直连真身。
@@ -17,6 +17,7 @@ import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, JsonRpcPeer, RpcError, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.js';
 import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
+import { nativeReference, researchPrompt } from '../infra/reference-images.js';
 import {
   isSessionUuid,
   type AdapterCallbacks,
@@ -190,6 +191,7 @@ export function agyRuntimeInfo(response: unknown): RuntimeModelInfo {
 export interface AgyTurnState {
   sessionId: string | null;
   turnText: string;
+  imageRefs?: string[];
 }
 
 /** session/update 通知 → 适配器回调（只处理本会话）。 */
@@ -204,6 +206,11 @@ export function createAgyUpdateHandler(generation: number, cb: AdapterCallbacks,
         if (u.content?.type === 'text' && typeof u.content.text === 'string') {
           state.turnText += u.content.text;
           cb.onTextDelta(generation, u.content.text);
+        } else if (u.content?.type === 'image' && (state.imageRefs?.length ?? 0) < 16) {
+          // 元数据前置，避免长正文截断图片引用。面板和事件日志都不写二进制。
+          const ref = nativeReference(state.sessionId, u.content.data, u.content.mimeType);
+          (state.imageRefs ??= []).push(ref);
+          cb.onTextDelta(generation, ref);
         }
         return;
       case 'tool_call':
@@ -233,7 +240,8 @@ export function createAgyUpdateHandler(generation: number, cb: AdapterCallbacks,
 
 /** session/prompt 返回（或报错）后决定上报回合结束还是额度用尽。 */
 export function settleAgyTurn(generation: number, cb: AdapterCallbacks, state: AgyTurnState, outcome: { stopReason?: string } | Error): void {
-  const text = state.turnText.trim();
+  const text = ((state.imageRefs ?? []).join('') + state.turnText).trim();
+  state.imageRefs = undefined;
   state.turnText = '';
   if (outcome instanceof Error) {
     if (OVERLOAD_RE.test(outcome.message)) cb.onQuotaExhausted(generation, `agy：${outcome.message}`);
@@ -260,7 +268,7 @@ function agyStopOutcome(stop: string): TurnOutcome {
 }
 
 /** session/load 重放的 session/update 序列 → 统一历史消息（同一角色的连续 chunk 合并成一条）。 */
-export function acpReplayToTranscript(updates: Array<Record<string, any>>): TranscriptMessage[] {
+export function acpReplayToTranscript(updates: Array<Record<string, any>>, sessionId?: string): TranscriptMessage[] {
   const out: TranscriptMessage[] = [];
   const push = (role: 'user' | 'assistant', block: TranscriptBlock): void => {
     const last = out.at(-1);
@@ -282,7 +290,8 @@ export function acpReplayToTranscript(updates: Array<Record<string, any>>): Tran
         push('user', { type: 'text', text });
         break;
       case 'agent_message_chunk':
-        push('assistant', { type: 'text', text });
+        push('assistant', { type: 'text', text: u.content?.type === 'image'
+          ? nativeReference(sessionId ?? null, u.content.data, u.content.mimeType) : text });
         break;
       case 'agent_thought_chunk':
         push('assistant', { type: 'thinking', text });
@@ -419,6 +428,7 @@ export class AgyAdapter implements HarnessAdapter {
       }
       const block = opts.strictConfig ? strictConfigBlock(check) : null;
       if (block) throw new StrictConfigError(block);
+      return runtime.model ?? opts.model;
     })();
     ready.catch((err: Error) => {
       if (err instanceof StrictConfigError) strictReason = err.message;
@@ -428,10 +438,12 @@ export class AgyAdapter implements HarnessAdapter {
 
     // session/prompt 的响应就是回合结束；不 await 它，回合结束经 settleAgyTurn 上报
     const sendTurn = async (prompt: string): Promise<void> => {
-      await ready;
+      const model = await ready;
       state.turnText = '';
+      state.imageRefs = undefined;
+      const text = researchPrompt(prompt, opts.taskId, model);
       peer
-        .request<{ stopReason?: string }>('session/prompt', { sessionId: state.sessionId, prompt: [{ type: 'text', text: prompt }] }, PROMPT_TIMEOUT_MS)
+        .request<{ stopReason?: string }>('session/prompt', { sessionId: state.sessionId, prompt: [{ type: 'text', text }] }, PROMPT_TIMEOUT_MS)
         .then(
           (r) => settleAgyTurn(generation, cb, state, r ?? {}),
           (err: Error) => {
@@ -483,7 +495,7 @@ export class AgyAdapter implements HarnessAdapter {
     try {
       await initializeAcp(proc.peer);
       await proc.peer.request('session/load', { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers: [] }, READ_HISTORY_TIMEOUT_MS);
-      return acpReplayToTranscript(updates);
+      return acpReplayToTranscript(updates, opts.sessionId);
     } catch (err) {
       throw new Error(`agy session/load 失败：${(err as Error).message}${proc.stderrTail() ? `（${proc.stderrTail().trim()}）` : ''}`);
     } finally {

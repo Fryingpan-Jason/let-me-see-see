@@ -48,6 +48,7 @@ export class TaskProcess {
       rt.handle = await adapter.startSession(
         {
           cwd: task.cwd,
+          taskId: task.id,
           initialPrompt: prompt,
           resumeSessionId,
           ...(task.model ? { model: task.model } : {}),

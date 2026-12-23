@@ -28,6 +28,23 @@ export function idOf(raw: string | number): string {
   return normalizeTaskId(String(raw));
 }
 
+/** 第一个块保留原有 JSON 契约。图片单独发送，拒绝把 base64 拼进模型正文。 */
+export async function runWithImages(fn: () => Promise<unknown>) {
+  const pictures: Array<{ type: 'image'; mimeType: string; data: string }> = [];
+  const result = await run(async () => {
+    const value = await fn() as Json;
+    if (!Array.isArray(value?.image_attachments)) return value;
+    const { image_attachments, ...base } = value;
+    const references = image_attachments.map(({ data, ...meta }: Json) => {
+      if (typeof data !== 'string' || typeof meta.mimeType !== 'string') return meta;
+      const content_index = pictures.push({ type: 'image', mimeType: meta.mimeType, data });
+      return { ...meta, content_index };
+    });
+    return { ...base, reference_images: references };
+  });
+  return !result.isError && pictures.length ? { content: [...result.content, ...pictures] } : result;
+}
+
 /** 给界面的数据一律先剔掉归属令牌（Daemon 本就不回，这里是第二道）。 */
 function withoutOwnerToken(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutOwnerToken);

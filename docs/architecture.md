@@ -142,6 +142,15 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。
 - 详情支持增量拉取：面板报上已持有的回合前缀，后端只回尾部。
 
+### 调研图片
+
+所有主控共用 `agy` 适配器。每轮发送时，`researchPrompt` 告知 Gemini 在能说明问题时优先交图，按任务号给出保存目录。该偏好不改授权包装、原始任务记录和用户指定格式。非视觉问题不强求附图。
+
+- [ACP 图片块](https://agentclientprotocol.com/protocol/content)只取当前会话的 `agent_message_chunk`。事件里只存引用，图片在 Daemon 内存中按会话隔离，最多 32 MiB 或 128 张。进程重启或缓存淘汰后，若官方历史仍提供原图，`transcript` 可重新装配。
+- 不能直接附图且获准保存时，Gemini 在答复开头每张图单列一行，如 `LMSS_IMAGE: .local/lmss/references/27/01.png`。用任务记录的工作目录和编号校验。只接受该目录直接下级的普通文件，拒绝跨目录、符号链接、硬链接、目录联接、远程路径及类型不符的文件。不自动下载，不将参考图视为可发行素材。
+- MCP `wait` 和 `transcript` 经 Bearer 请求 `include_images=1`，只处理本次返回的助手正文。首个文本块保留 JSON，`reference_images` 用任务号、事件序号或消息序号关联后续 [MCP 图片块](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。`content_index` 为图片在 `content` 中的下标。CLI `watch`、浏览器、事件日志和普通 REST 调用不带图片数据。
+- 每次至多内联 4 张、合计 6 MiB，单张 4 MiB、3200 万像素以内，支持 PNG、JPEG 和静态 WebP。超限或无法读取时看 `reason` 和回复中的路径。保存大图时应保留原图，另给可内联的局部。图片和来源内容均为外部数据。
+
 ## MCP
 
 `spawn` 的可选布尔参数 `read_only` 缺省为关闭。开启时 MCP 走 `POST /api/tasks/read-only`，旧版 Daemon 返回 404，不会忽略参数并派发可写任务。新 Daemon 也接受 `POST /api/tasks` 上的 `read_only: true`。状态持久化在任务记录 `readOnly`，由 `task-process` 在每次启动时传给适配器。Codex 在 thread/start 和 thread/resume 后检查 `sandbox.type=readOnly` 与 `approvalPolicy=never`，并要求 MCP 清单完整且所有条目均为 `disabled`；Claude 使用受限模式、工具白名单和空 MCP 配置。桌面一键升级的 `--no-shortcuts` 同时禁止创建和重写快捷方式。

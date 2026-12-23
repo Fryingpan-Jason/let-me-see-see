@@ -22,6 +22,7 @@ export const SCOPE_EXPIRED_MESSAGE = '这个面板的对话绑定已失效，请
 const SPAWN_INTRO =
   'Start a subagent. Returns immediately with `task_id`, `owner_token`, `latest_seq`; then call `wait`. ' +
   'For read-only review, set `read_only: true` (Codex or Claude Code). ' +
+  'For Gemini research, ask for relevant images first with short source notes. Do not add a text-only constraint unless requested. The adapter supplies a task-specific folder for permitted local copies. ' +
   'Name it by the task (`fix-login-bug`). ' +
   'For new independent work, or a session idle over 55 minutes, `spawn` afresh instead of `reply`.';
 
@@ -76,6 +77,7 @@ export function serverInstructions(agySidebar: boolean): string {
     '- Other hosts with a built-in browser (e.g. Claude desktop): navigate it to `panel_page_url` from `spawn` (or from `open_panel` with `window: false`), reusing the let-me-see-see tab, then always bring the browser pane into view (in Claude desktop: show the `preview` pane). Navigating alone leaves the pane hidden, and the chat card cannot open it, so do both yourself without waiting to be asked.\n' +
     '- Otherwise, if you have no built-in browser: call `open_panel`.\n' +
     'Pass the first `owner_token` on every later `spawn` so they stay in one group (Codex and Antigravity conversations are grouped automatically). `owner_group` (`grp_…`) is only a display id: never pass it as `owner_token`.\n' +
+    'For Gemini (agy) research, prefer relevant images with sources. Avoid imposing text-only output or blanket no-image rules. Respect user constraints, privacy and permissions. Inspect the returned images yourself.\n' +
     'For long subagent tasks, read the `wait` description: some hosts can sleep on a background command instead of repeated `wait` calls.'
   );
 }
@@ -110,11 +112,12 @@ export function waitDescription(profile: WaitDescriptionProfile, watch?: string,
     'Wait for your subagents to finish or need attention; returns as soon as something happens. Pass `owner_token` and `after_seq` (`latest_seq` from `spawn`, then each `last_seq`). ' +
     `\`timeout_seconds\` defaults to ${profile.defaultSec} (max ${profile.maxSec}). On \`still_running\`, call again with the same \`after_seq\`. ` +
     'On `user_takeover` the user is driving: do other work instead of polling. On `handback_completed`, read `handback_package`. On `cursor_expired`, call `status`. ' +
-    'A finished turn carries `outcome`: only `success` is a normal reply; `error` / `cancelled` / `incomplete` / `unknown` mean the client did not finish cleanly.';
+    'A finished turn carries `outcome`: only `success` is a normal reply; `error` / `cancelled` / `incomplete` / `unknown` mean the client did not finish cleanly. ' +
+    'For visual research, prefer wait over watch. Inspect all image blocks after the JSON (in Codex functions.exec, emit each via image(block)). reference_images maps blocks to tasks and files. For a truncated reply, watch output or missing image, use transcript.';
   if (!watch) return base;
   return (
     `${base}\n` +
-    'For a task likely to take more than a few minutes, save tokens: instead of `wait`, start this as a background command, then end your turn without polling. ' +
+    'For a non-visual task likely to take more than a few minutes, save tokens: instead of `wait`, start this as a background command, then end your turn without polling. ' +
     'You are woken when it exits. Trust the `status` in its one-line JSON stdout (shaped like `wait`), not the exit code; on `"timeout"` start it again with the printed `last_seq`' +
     (shell === 'bash' ? ' (in PowerShell, prefix the command with `& `)' : '') +
     ':\n' +
@@ -130,7 +133,7 @@ export const TOOL_DESCRIPTIONS = {
   status: 'List recent tasks without blocking: progress, file conflict warnings, `latest_seq`.',
   cancel: 'Stop the running turn; the session is kept for a later `reply`.',
   transcript:
-    'Read a subagent\'s conversation history. Prefer `tail` (e.g. 6). `unsynced_only: true` returns just the user\'s direct chat you have not been sent yet.',
+    'Read a subagent\'s conversation history. Prefer `tail` (e.g. 6). `unsynced_only: true` returns just the user\'s direct chat you have not been sent yet. Inspect returned image blocks alongside the JSON and use reference_images for file fallbacks.',
   claim: 'Take over a task from another conversation (or after losing your `owner_token`); returns an `owner_token`.',
 } as const;
 

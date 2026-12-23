@@ -1,5 +1,5 @@
 // Layer 5：REST 路由表——主控接口（spawn / wait / reply / cancel / claim / status / transcript）、面板接口、配置接口。
-// 允许导入：../shared/paths.js、../infra/security.js、./http-types.js、./http-util.js、./http-views.js、./panel-actions.js（仅类型）、./panel-windows.js（仅类型）。
+// 允许导入：../shared/paths.js、../infra/security.js、../infra/reference-images.js、./http-types.js、./http-util.js、./http-views.js、./panel-actions.js（仅类型）、./panel-windows.js（仅类型）。
 //
 // - 只描述“哪个路径、哪种方法、要哪种凭证、调谁”：每条路由的鉴权类别在这里定死，真正的校验由 router 经 request-guard 完成。
 // - 对 registry-store 严格只读（只服务列表查询）；任何状态变更一律经 TaskManager（或 panel-actions 的 ops）。
@@ -9,6 +9,7 @@
 
 import { normalizeTaskId } from '../shared/paths.js';
 import { isOwnerGroupId, ownerGroupOf } from '../infra/security.js';
+import { referenceAttachments } from '../infra/reference-images.js';
 import { statusUrl, type HttpServerDeps } from './http-types.js';
 import { HttpError, intParam, numParam, optBool, optStr, readJsonBody, sendJson, str, type Body, type Route } from './http-util.js';
 import { eventView, humanChatView, taskView } from './http-views.js';
@@ -162,8 +163,12 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       method: 'GET',
       pattern: /^\/api\/tasks\/(\d+)\/transcript$/,
       auth: 'either',
-      handler: async ({ url, res, params }) => {
+      handler: async ({ url, res, params, req }) => {
         const q = url.searchParams;
+        const images = q.get('include_images') === '1';
+        if (images && !deps.guard.verifyBearerRequest(req.headers.host, req.headers.authorization)) {
+          throw new HttpError(403, '图片只向主控程序返回');
+        }
         const tail = intParam(q.get('tail'), 0);
         if (q.get('tail') && tail < 1) throw new HttpError(400, 'tail 必须是正整数');
         const flag = q.get('unsynced_only');
@@ -171,7 +176,10 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           ...(tail > 0 ? { tail } : {}),
           unsyncedOnly: flag === 'true' || flag === '1',
         });
+        const task = images ? registry.getTask(r.taskId) : undefined;
         sendJson(res, 200, {
+          ...(task ? await referenceAttachments(r.messages.flatMap((m, i) => m.role !== 'assistant' ? [] :
+            m.blocks.flatMap((b) => b.type === 'text' ? [{ task, text: b.text, message: r.offset + i }] : []))) : {}),
           task_id: r.taskId,
           total: r.total,
           offset: r.offset,
@@ -272,6 +280,11 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           return;
         }
         sendJson(res, 200, {
+          ...(q.get('include_images') === '1' ? await referenceAttachments(r.events.flatMap((event) => {
+            const texts = [event.replyText, ...(event.handbackPackage?.humanTurns.map((turn) => turn.childFinal) ?? [])];
+            return texts.flatMap((text) => text && (text.includes('LMSS_IMAGE:') || text.includes('.local/lmss/references/'))
+              ? [{ task: registry.getTask(event.taskId), text, seq: event.seq }] : []);
+          })) : {}),
           status: r.events.length > 0 ? 'ok' : 'still_running',
           events: r.events.map(eventView),
           last_seq: r.lastSeq,

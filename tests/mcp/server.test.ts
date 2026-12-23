@@ -4,6 +4,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createHttpServer } from '../../src/daemon/http-server.js';
@@ -16,7 +17,7 @@ import { RegistryStore } from '../../src/store/registry-store.js';
 import { CHILD_REFUSED_MESSAGE, NOT_RUNNING_MESSAGE, TOOL_DESCRIPTIONS, spawnDescription } from '../../src/mcp/server.js';
 import { writeModelCache, modelCacheFilePath } from '../../src/infra/model-cache-file.js';
 import { FakeAdapter } from '../fakes.js';
-import { REPO_ROOT, getFreePort, makeDataDir } from '../helpers.js';
+import { REPO_ROOT, getFreePort, makeDataDir, makeTempDir } from '../helpers.js';
 
 const MCP_ENTRY = path.join(REPO_ROOT, 'dist', 'mcp', 'server.js');
 
@@ -130,6 +131,39 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
   const bad = await client.callTool({ name: 'cancel', arguments: { task_id: '#abc', owner_token: 'x' } });
   assert.equal(bad.isError, true);
   assert.match(text(bad), /非法任务编号/);
+
+  // 使用实际 HTTP 与 MCP stdio 链路。客户端不传图片参数也应收到原始图块。
+  const cwd = await makeTempDir(t, 'research-');
+  const visual = JSON.parse(text(await client.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd, prompt: '查找示意图' } })));
+  const worker = adapter.last;
+  assert.equal(worker.opts.taskId, visual.task_id);
+  const dir = '.local/lmss/references/' + visual.task_id;
+  await mkdir(path.join(cwd, dir), { recursive: true });
+  const png = await readFile(path.join(REPO_ROOT, 'assets/icon-64.png'));
+  await writeFile(path.join(cwd, dir, '实拍.png'), png);
+  const answer = 'LMSS_IMAGE: ' + dir + '/实拍.png\n来源为项目自带图标';
+  worker.cb.onSessionReady(worker.generation, 'session-images');
+  worker.cb.onTurnCompleted(worker.generation, answer, 'success');
+  adapter.readHistory = async () => [
+    { role: 'user', blocks: [{ type: 'text', text: 'LMSS_IMAGE: ' + dir + '/secret.png' }] },
+    { role: 'assistant', blocks: [{ type: 'text', text: answer }] },
+  ];
+  const args = { task_ids: [visual.task_id], after_seq: visual.latest_seq, timeout_seconds: 4 };
+  const imageWait = await client.callTool({ name: 'wait', arguments: args });
+  const replay = await client.callTool({ name: 'transcript', arguments: { task_id: visual.task_id } });
+  for (const response of [imageWait, replay]) {
+    const json = JSON.parse(text(response));
+    assert.equal(json.reference_images.length, 1);
+    assert.equal(json.reference_images[0].content_index, 1);
+    assert.equal(json.reference_images[0].task_id, visual.task_id);
+    assert.ok(!text(response).includes(png.toString('base64')));
+    assert.deepEqual((response.content as unknown[])[1], { type: 'image', mimeType: 'image/png', data: png.toString('base64') });
+  }
+  assert.equal(JSON.parse(text(imageWait)).events[0].reply_text, answer);
+  assert.ok(!(await readFile(path.join(dataDir, 'e.jsonl'), 'utf8')).includes(png.toString('base64')));
+  const url = 'http://127.0.0.1:' + port + '/api/tasks/' + visual.task_id + '/transcript';
+  assert.equal((await fetch(url + '?include_images=1')).status, 403);
+  assert.ok(!(await (await fetch(url)).text()).includes(png.toString('base64')));
 });
 
 test('MCP spawn 描述动态注入：Daemon 运行时读 GET /api/models（新代自动出现）；Daemon 没开时回落本地 models-cache.json', async (t) => {

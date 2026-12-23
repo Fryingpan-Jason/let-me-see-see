@@ -53,6 +53,8 @@ export interface RunningSessionHandle {
 }
 
 export interface StartSessionOpts {
+  /** 本次任务的内部编号，用于限定调研图片的相对目录。 */
+  taskId?: string;
   cwd: string;
   profileDir?: string;
   model?: string;

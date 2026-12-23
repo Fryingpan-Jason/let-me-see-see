@@ -15,7 +15,7 @@ import { FETCH_TIMEOUT_GRACE_MS, callDaemon, daemonOrigin, panelPageUrl, query }
 import { TOOL_DESCRIPTIONS } from './descriptions.js';
 import { FALLBACK_WAIT_PROFILE, hostConversationId, type PanelMode, type WaitProfile } from './host-detect.js';
 import { createSessionOwner, type Scopes } from './scopes.js';
-import { clip, idOf, run, taskIdSchema, type Json } from './tool-util.js';
+import { clip, idOf, run, runWithImages, taskIdSchema, type Json } from './tool-util.js';
 
 const PREVIEW_CHARS = 120;
 
@@ -238,11 +238,12 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
     (a, extra) => {
       const seconds = resolveWaitSeconds(a.timeout_seconds, state.waitProfile?.() ?? FALLBACK_WAIT_PROFILE);
       return withWaitHeartbeat(extra, () =>
-        run(() =>
+        runWithImages(() =>
           waitInSegments(seconds, (part) =>
             callDaemon(
               'GET',
               `/api/events/wait${query({
+                include_images: 1,
                 owner_token: a.owner_token,
                 task_ids: a.task_ids?.map(idOf).join(','),
                 after_seq: a.after_seq ?? 0,
@@ -311,8 +312,8 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
       },
     },
     (a) => {
-      const q = query({ offset: a.offset, limit: a.limit, tail: a.tail, unsynced_only: a.unsynced_only ? 1 : undefined });
-      return run(() => callDaemon('GET', `/api/tasks/${idOf(a.task_id)}/transcript${q}`));
+      const q = query({ offset: a.offset, limit: a.limit, tail: a.tail, unsynced_only: a.unsynced_only ? 1 : undefined, include_images: 1 });
+      return runWithImages(() => callDaemon('GET', `/api/tasks/${idOf(a.task_id)}/transcript${q}`));
     },
   );
 
