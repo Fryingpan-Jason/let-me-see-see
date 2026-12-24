@@ -10,7 +10,7 @@ import { truncateText } from '../shared/protocol-utils.js';
 import { extractLatestAssistantText } from '../adapters/adapter.js';
 import { transition } from './state-machine.js';
 import { buildSyncMessage, firstUnsyncedTurnId } from './panel-timeline.js';
-import { assertHarnessEnabled, parseNonEmpty, parseTaskId, TaskError } from './task-input.js';
+import { assertHarnessEnabled, parseNonEmpty, parseTaskId, taskAttachments, TaskError } from './task-input.js';
 import { clearTakeover, isPanelTurn, SUMMARY_CHARS, transitionCtx, type TaskContext } from './task-context.js';
 import type { TaskTurns } from './task-turns.js';
 import type { TaskNativeOps } from './task-native.js';
@@ -102,14 +102,15 @@ export class TaskPanel {
    * 用户在面板里给子代理发一句话。只在 idle 或面板接手态放行（运行中禁止插话）；经同一个 adapter.sendTurn 转发，
    * 不计无人值守往返轮数；回合结束后回到 takeover_done(panel)，主控一直锁着，直到用户显式交还。
    */
-  async sendHumanTurn(rawTaskId: string, message: string): Promise<{ taskId: string; state: TaskState }> {
+  async sendHumanTurn(rawTaskId: string, message: string, attachments?: unknown): Promise<{ taskId: string; state: TaskState }> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
-    const text = parseNonEmpty(message, 'text');
-    if (text.length > MAX_HUMAN_TEXT_CHARS) throw new TaskError('invalid_input', `单条消息最多 ${MAX_HUMAN_TEXT_CHARS} 字，请分开发`);
     const before = ctx.loadTask(id);
     assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
     assertCanChat(before);
+    const files = await taskAttachments(before.cwd, attachments);
+    const text = parseNonEmpty(message, 'text') + files.suffix;
+    if (text.length > MAX_HUMAN_TEXT_CHARS) throw new TaskError('invalid_input', `单条消息最多 ${MAX_HUMAN_TEXT_CHARS} 字，请分开发`);
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     await ctx.tracker.markBaseline(before.cwd).catch(() => undefined); // 本轮改动的起点
 
@@ -129,7 +130,7 @@ export class TaskPanel {
         task.stalledWarning = false;
         task.lastActivityAt = ctx.iso();
         clearTimeout(rt.idleTimer);
-        const turn = this.turns.beginTurn(task, rt, 'human', text); // 须在写事件之前：时间线回填不能把本轮算两遍
+        const turn = this.turns.beginTurn(task, rt, 'human', text, files.images); // 须在写事件之前：时间线回填不能把本轮算两遍
         task.unsyncedHumanFromSeq ??= ctx.events.getLatestSeq();
         task.unsyncedHumanTurns = (task.unsyncedHumanTurns ?? 0) + 1;
         await ctx.save(task);
@@ -138,13 +139,13 @@ export class TaskPanel {
 
         if (rt.handle) {
           const h = rt.handle;
-          h.sendTurn(text).catch((e: Error) => {
+          h.sendTurn(text, files.images).catch((e: Error) => {
             ctx.log(`任务 #${id} 发送人类回合失败，强杀进程交给退出回调处理：${e.message}`);
             void h.forceKill().catch(() => undefined);
           });
           ctx.armWatchdog(id, rt);
         } else {
-          const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), text, task.sessionId);
+          const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), text, task.sessionId, files.images);
           if (err) await this.turns.endHumanTurn(task, rt, turn, 'turn_failed', { error: err }, []);
         }
         return { taskId: id, state: task.state };

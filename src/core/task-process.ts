@@ -8,7 +8,7 @@
 import type { HarnessType, TaskRecord } from '../shared/types.js';
 import { truncateText } from '../shared/protocol-utils.js';
 import { formatDisplayModel, splitAgyModel } from '../shared/model-catalog.js';
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle } from '../adapters/adapter.js';
+import type { AdapterCallbacks, InputImage, HarnessAdapter, RunningSessionHandle } from '../adapters/adapter.js';
 import { transition } from './state-machine.js';
 import { addTurnFiles, appendStep, appendStream, appendThinking } from './panel-timeline.js';
 import { isPanelTurn, SUMMARY_CHARS, transitionCtx, type TaskContext, type TaskRuntime } from './task-context.js';
@@ -39,6 +39,7 @@ export class TaskProcess {
     adapter: HarnessAdapter,
     prompt: string,
     resumeSessionId: string | null,
+    images?: InputImage[],
   ): Promise<string | null> {
     rt.generation += 1;
     rt.pendingTouched.clear();
@@ -50,6 +51,7 @@ export class TaskProcess {
           cwd: task.cwd,
           taskId: task.id,
           initialPrompt: prompt,
+          ...(images?.length ? { images } : {}),
           resumeSessionId,
           ...(task.model ? { model: task.model } : {}),
           ...(task.effort ? { effort: task.effort } : {}),

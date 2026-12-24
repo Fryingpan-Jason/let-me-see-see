@@ -6,7 +6,7 @@
  * 退出码：
  *   0  正常启动或已有启动器实例运行中或激活已有面板窗口
  *   1  缺少程序文件、启动后台超时或 CLI 返回错误
- *   2  命令行参数非法，或处于子代理环境（LMSS_CHILD=1 / AGENTHUB_CHILD=1 防递归）
+ *   2  命令行参数非法
  *   3  未找到合格 Node.js（需要 >= 22.15）
  */
 
@@ -859,10 +859,6 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev, _In_ PWSTR
     UNREFERENCED_PARAMETER(cmdLine);
     UNREFERENCED_PARAMETER(show);
 
-    /* 防递归：被子代理误调用时直接静默退出 2 */
-    if (env_is_one(L"LMSS_CHILD") || env_is_one(L"AGENTHUB_CHILD")) {
-        return EXIT_BAD_ARGS;
-    }
 
     enable_dpi_awareness();
     g_testMode = env_is_one(L"LMSS_LAUNCHER_TEST");

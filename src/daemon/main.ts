@@ -1,7 +1,7 @@
 // Layer 5：Daemon 启动开关——零写盘抢占端口防双开竞态、装好所有组件、恢复断电前状态、老用户向导状态无感迁移、写 runtime.json、听关闭信号体面收尾。
 // 允许导入：../shared/harnesses.js、../shared/paths.js、../infra/runtime-file.js、../infra/config-file.js、../infra/security.js、
 //           ../infra/win-process.js、../infra/win-host.js、../store/*、../core/task-manager.js、../setup/setup-service.js、
-//           ../setup/update-service.js、./http-types.js（仅类型）、./http-server.js、../infra/atomic-fs.js（写 daemon.log）、../infra/job-object.js（入站连接进程组守卫）。
+//           ../setup/update-service.js、./http-types.js（仅类型）、./http-server.js、../infra/atomic-fs.js（写 daemon.log）。
 //
 // 由 `lmss.exe` / `lmss start` 经 job-guard --detach-launch 独立拉起：stdio 全指向 NUL，所以一律写 daemon.log，禁止 console 输出。
 // 端口：config.json 的 port，可用 LMSS_PORT 覆写（只读 process.env，绝不修改）。
@@ -14,7 +14,6 @@ import { LocalAuthGuard } from '../infra/security.js';
 import { detectHarnessExe, launchTrayIcon, openDirectoryInExplorer, openPanelWindow, resolveInstallLayout, setLaunchAtLogin } from '../infra/win-process.js';
 import { readFreshLookupEnv } from '../infra/win-host.js';
 import { appendJsonLineSerialized } from '../infra/atomic-fs.js';
-import { observeJobs, ProcessGroupGuard } from '../infra/job-object.js';
 import { ConfigStore } from '../store/config-store.js';
 import { EventStore } from '../store/event-store.js';
 import { RegistryStore } from '../store/registry-store.js';
@@ -105,8 +104,6 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   let tm: TaskManager | undefined;
   let updateService: UpdateService | undefined;
-  let childGuard: ProcessGroupGuard | undefined;
-  let unobserveJobs: (() => void) | undefined;
   let server: LmssHttpServer | undefined;
 
   try {
@@ -197,17 +194,12 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
     const guard = new LocalAuthGuard(port);
     const startedAt = new Date().toISOString();
-    // 子代理笼子的生灭自动同步给连接守卫；没有活动笼子时不启动任何辅助进程
-    childGuard = new ProcessGroupGuard({ port, log });
-    unobserveJobs = observeJobs(childGuard);
 
     let stopping: Promise<StopReport> | null = null;
     const activeTm = tm;
     const stopTasks = (): Promise<StopReport> => (stopping ??= activeTm.gracefulStopAll());
 
     let finalized: Promise<void> | null = null;
-    const activeGuard = childGuard;
-    const activeUnobserve = unobserveJobs;
     const activeUpdateService = updateService;
     const finalize = (): Promise<void> =>
       (finalized ??= (async () => {
@@ -218,8 +210,6 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
           rawServer.close(() => r());
           rawServer.closeAllConnections();
         });
-        activeUnobserve();
-        activeGuard.close();
         await clearRuntimeInfo(dataDir);
         await writeLog('let-me-see-see Daemon 已停止'); // 退出前必须真正落盘
       })());
@@ -237,7 +227,6 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       getSetupSummary: () => summaryCache.get(),
       onSetupReport: (report) => summaryCache.updateFromReport(report),
       ...(updatesController ? { updates: updatesController } : {}),
-      childGuard,
       appRoot: opts.appRoot ?? layout.appRoot,
       onStopRequested: async () => {
         log('收到 lmss stop，开始优雅停机');
@@ -289,8 +278,6 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     updateService?.stopScheduler();
     tm?.clearAllTimers();
     server?.closeWebSockets();
-    unobserveJobs?.();
-    childGuard?.close();
     rawServer.closeAllConnections();
     await new Promise<void>((r) => rawServer.close(() => r()));
     throw err;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { link, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { makeTempDir } from '../helpers.js';
-import { nativeReference, referenceAttachments } from '../../src/infra/reference-images.js';
+import { nativeReference, prepareAttachments, referenceAttachments } from '../../src/infra/reference-images.js';
 
 test('本地参考文件限定在本任务目录，拒绝跨目录、伪装类型、越权链接和远程资源', async (t) => {
   const cwd = await makeTempDir(t);
@@ -34,9 +34,15 @@ test('本地参考文件限定在本任务目录，拒绝跨目录、伪装类�
   assert.ok(images.at(-1)?.file?.endsWith('big.png'));
   assert.match(nativeReference('s', png.toString('base64'), 'image/jpeg'), /未内联/);
   assert.match(nativeReference('s', 'junk', 'image/png'), /未内联/);
+  for (const bad of ['../outside.png', 'C:/outside.png', '//server/x', '.env', prefix + '6/outside.png', prefix + '5/linked.png', prefix + '5/fake.jpg', prefix + '5/big.png']) {
+    await assert.rejects(prepareAttachments(cwd, [bad]), /附件不可用/);
+  }
+  await assert.rejects(prepareAttachments(cwd, Array(5).fill('outside.png')), /最多/);
+  const rejected = await referenceAttachments([{ task, text: 'LMSS_FILE: ' + prefix + '5/../outside.png' }]);
+  assert.equal(rejected.reference_files?.[0]?.reason, 'invalid_or_unavailable');
 });
 
-test('只读明确标注的参考图，去重、限制张数并给出原因，不从其他执行器读本地文件', async (t) => {
+test('只读明确标注的参考图，去重、限制张数并给出原因，各家共用任务目录约束', async (t) => {
   const cwd = await makeTempDir(t);
   const task = { id: '5', cwd, harness: 'agy', sessionId: 's' };
   const prefix = '.local/lmss/references/5/';
@@ -48,8 +54,9 @@ test('只读明确标注的参考图，去重、限制张数并给出原因，�
   assert.equal(r.image_attachments?.length, 5);
   assert.equal(r.image_attachments?.filter(i => i.data).length, 4);
   assert.equal(r.image_attachments?.at(-1)?.reason, 'response_limit');
-  assert.deepEqual(await referenceAttachments([{ task: { ...task, harness: 'claude' }, text }]), {});
+  assert.equal((await referenceAttachments([{ task: { ...task, harness: 'claude' }, text }])).image_attachments?.length, 5);
   assert.deepEqual(await referenceAttachments([{ task, text: 'https://example.org/a.png' }]), {});
+  assert.deepEqual(await referenceAttachments([{ task, text: '```text\n' + text + '\n```' }]), {});
   const markdown = await referenceAttachments([{ task, text: '![参考](' + prefix + '1.png)\n![远程](https://example.org/a.png)\n`LMSS_IMAGE: ' + prefix + '2.png`' }]);
   assert.deepEqual(markdown.image_attachments?.map(i => i.data), [png.toString('base64'), png.toString('base64')]);
 });

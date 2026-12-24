@@ -1,6 +1,6 @@
 // 原生启动器（lmss.exe）与进程快照枚举（job-guard.exe --list-processes）端到端测试。
 // 依赖 scripts/build-job-guard.ps1 的产物：lmss.exe 与 bin/job-guard.exe。
-// 全程使用 --dry-run、LMSS_CHILD / AGENTHUB_CHILD 守卫或 LMSS_LAUNCHER_TEST=1 无弹窗钩子，绝不弹真 GUI 提示框或浏览器窗口。
+// 全程使用 --dry-run、或 LMSS_LAUNCHER_TEST=1 无弹窗钩子，绝不弹真 GUI 提示框或浏览器窗口。
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,22 +116,14 @@ test('Node 最低版本常量一致性守卫：package.json engines.node 与 nat
   assert.equal(cMinor, pkgMinor);
 });
 
-test('lmss.exe：LMSS_CHILD=1 与 AGENTHUB_CHILD=1 防子代理递归守卫立即静默退出 2', { skip }, () => {
-  assert.ok(fs.existsSync(LAUNCHER), `缺少 ${LAUNCHER}，请先运行 pwsh -NoProfile -File scripts/build-job-guard.ps1 -Only launcher`);
-  for (const key of ['LMSS_CHILD', 'AGENTHUB_CHILD'] as const) {
-    for (const args of [[], ['--dry-run']] as const) {
-      const r = runExe(LAUNCHER, [...args], makeChildEnv({ [key]: '1' }));
-      assert.equal(r.status, 2, `${key}=1 ${args.join(' ')} 应以 2 退出`);
-      assert.equal(r.stdout, '', `${key}=1 不应产生任何输出`);
-      assert.equal(r.stderr, '');
-    }
-  }
+test('lmss.exe：子代理环境仍可执行 --dry-run', { skip }, () => {
+  assert.equal(runExe(LAUNCHER, ['--dry-run'], makeChildEnv({ LMSS_CHILD: '1' })).status, 0);
 });
 
 test('lmss.exe --dry-run：定位仓库根与合格 Node（默认环境、LMSS_NODE、lmss.ini、Scoop .shim 与双层布局）', { skip }, async (t) => {
   assert.ok(fs.existsSync(LAUNCHER), `缺少 ${LAUNCHER}，请先运行 pwsh -NoProfile -File scripts/build-job-guard.ps1 -Only launcher`);
 
-  // 1. 默认环境（仅剥离防递归变量）
+  // 1. 默认环境（剥离测试变量）
   const def = runExe(LAUNCHER, ['--dry-run'], makeChildEnv());
   assert.equal(def.status, 0, def.stdout || def.stderr);
   const defKv = parseKeyValueLines(def.stdout);

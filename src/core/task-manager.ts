@@ -106,8 +106,8 @@ export class TaskManager {
     return this.orchestrator.spawn(input);
   }
 
-  public reply(rawTaskId: string, ownerToken: string, message: string): Promise<ReplyResult> {
-    return this.orchestrator.reply(rawTaskId, ownerToken, message);
+  public reply(rawTaskId: string, ownerToken: string, message: string, attachments?: unknown): Promise<ReplyResult> {
+    return this.orchestrator.reply(rawTaskId, ownerToken, message, attachments);
   }
 
   public cancel(rawTaskId: string, ownerToken: string): Promise<{ taskId: string; state: TaskState }> {
@@ -211,8 +211,8 @@ export class TaskManager {
     return this.panel.panelTakeover(rawTaskId);
   }
 
-  public sendHumanTurn(rawTaskId: string, message: string): Promise<{ taskId: string; state: TaskState }> {
-    return this.panel.sendHumanTurn(rawTaskId, message);
+  public sendHumanTurn(rawTaskId: string, message: string, attachments?: unknown): Promise<{ taskId: string; state: TaskState }> {
+    return this.panel.sendHumanTurn(rawTaskId, message, attachments);
   }
 
   public handback(rawTaskId: string, humanNote?: string): Promise<HandbackResult> {

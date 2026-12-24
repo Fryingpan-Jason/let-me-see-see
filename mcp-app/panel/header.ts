@@ -188,7 +188,7 @@ export function renderHeader(task: TaskView): void {
       fast.append(icon('bolt'), el('span', '', 'Fast'));
       modelWrap.append(fast);
     }
-    if (info.pending) modelWrap.append(el('span', 'tag soft', '启动中'));
+    if (info.pending && task.state === 'starting') modelWrap.append(el('span', 'tag soft', '启动中'));
     if (canSwitch) {
       modelWrap.append(icon('down', 'chev-down'));
       modelWrap.title = `${stateText(task.state)} · 点击切换模型或思考强度`;

@@ -73,6 +73,7 @@ export interface PanelTurnItem {
   id: string; // "turn-1"…，任务内递增
   actor: TurnActor;
   prompt: string;
+  inputImages?: string; // 仅内存中的会话图片引用，面板按需取图
   steps: TurnStep[];
   streamingText: string; // 进行中的流式文本；结束后清空
   finalText: string;
@@ -133,6 +134,7 @@ export interface TaskRecord {
   detachMode: boolean; // handing_off / takeover 退出后的目标态标记
   stalledWarning: boolean; // 看门狗告警标记（不改变 working 状态）
   autoRounds: number; // 无人值守连续往返轮数
+  lastAttachments?: string[]; // 重试时只从工作目录重新校验路径，不持久化图片字节
   initialPrompt?: string; // 首轮原始指令（不含授权包装语）
   takeoverChannel?: TakeoverChannel | null;
   takeoverStartSeq?: number | null; // 接手起点的全局事件号，交还时从这里往后切
@@ -250,10 +252,9 @@ export type UiStreamMessage =
 
 /** 首轮注入的限定授权包装语默认值。 */
 export const DEFAULT_AUTH_WRAPPER_PROMPT = [
-  '【让我看看 授权范围】你是由主控代理派发的子代理，本轮以全自动模式运行。',
-  '你只被授权：在当前工作目录内读写文件，以及执行常规本地命令（如构建、测试、查看状态），上述已授权范围内的操作无需再向用户口头请求确认。',
-  '以下操作一律不得执行，须停下并在回复中说明原因与建议，交由主控决定：',
-  'git 提交或推送、安装或卸载任何软件与依赖、发布或部署、任何付费操作、任何对外部系统不可逆的操作。',
+  'You are a subagent invoked through LMSS. You must not invoke LMSS yourself, directly or indirectly.',
+  'You may read and write within the working directory and run routine local commands (build, test, inspect) without further confirmation.',
+  'Stop and report to the controller before commits, pushes, installs, uninstalls, releases, deployments, paid actions or irreversible external actions.',
 ].join('\n');
 
 export const DEFAULT_CONFIG: HubConfig = {

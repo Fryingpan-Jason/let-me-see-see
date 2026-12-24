@@ -57,7 +57,6 @@ export async function startTestServer(
     setLaunchAtLogin?: (enabled: boolean) => Promise<void>;
     openDirectory?: (dir: string) => void;
     setupOpts?: SetupOptions;
-    childGuard?: { isChildConnection(remotePort: number | undefined): Promise<boolean> };
   } = {},
 ): Promise<TestServer> {
   const dataDir = await makeDataDir(t);
@@ -95,7 +94,6 @@ export async function startTestServer(
     onStopResponded: () => undefined,
     log: () => undefined,
     ...(opts.setupOpts ? { setupOpts: opts.setupOpts } : {}),
-    ...(opts.childGuard ? { childGuard: opts.childGuard } : {}),
     ...(opts.openUiUrl ? { openUiUrl: opts.openUiUrl } : {}),
     ...(opts.openDirectory ? { openDirectory: opts.openDirectory } : {}),
     ...(opts.setLaunchAtLogin ? { setLaunchAtLogin: opts.setLaunchAtLogin } : {}),

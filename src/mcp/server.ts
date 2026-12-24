@@ -1,29 +1,25 @@
 // Layer 5：插在主控上的 MCP 插座（stdio，服务名固定 lmss）——组合根，把标准工具、面板界面与宿主识别接成一个 MCP Server。
-// 允许导入：node:fs、node:url、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/harnesses.js（仅类型）、../shared/protocol-utils.js、
+// 允许导入：node:fs、node:url、@modelcontextprotocol/sdk、../shared/types.js（仅类型）、../shared/harnesses.js（仅类型）、
 //           ./daemon-client.js、./descriptions.js、./host-detect.js、./scopes.js、./tools.js、./apps.js、./tool-util.js（仅类型）、
 //           ../shared/panel-snapshot.js（仅再导出 formatHostName）。
 // （绝不导入 registry-store 或 adapters；与 Daemon 只经 HTTP 对话，见 daemon-client.ts。）
 //
 // - 本文件只做组装、initialize 后的能力协商与入口启动；原有对外导出（常量 / 文案 / detectMasterHost 等）沿用原路径，具体实现见各子模块：
 //   descriptions（文案）、daemon-client（Daemon 客户端）、tool-util（结果外壳）、host-detect（宿主识别）、scopes（对话作用域）、tools（7 个标准工具）、apps（面板界面）。
-// - LMSS_CHILD=1（或过渡期旧 AGENTHUB_CHILD=1，自己是子代理）：返回空工具列表，拒绝一切调用。
 // - Daemon 没开：所有工具直接返回引导用户双击打开「让我看看」(lmss.exe) 的提示，绝不暗中拉起。
 // - 每次调用现读 runtime.json，Daemon 重启换了端口 / 令牌也能自动跟上。
 // - 工具描述见 descriptions.ts。
-// - 客户端没声明 MCP Apps 能力时只有 7 个纯文本工具：UI 工具与资源默认禁用、spawn 不带 _meta，
+// - 客户端没声明 MCP Apps 能力时只有 7 个标准工具：UI 工具与资源默认禁用、spawn 不带 _meta，
 //   initialize 声明了能力才打开。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { ModelCatalogSnapshot } from '../shared/types.js';
 import type { HarnessId } from '../shared/harnesses.js';
-import { isChildProcess } from '../shared/protocol-utils.js';
 import { loadSpawnCatalogState } from './daemon-client.js';
-import { CHILD_REFUSED_MESSAGE, serverInstructions, spawnDescription, waitDescription, watchCommand } from './descriptions.js';
+import { serverInstructions, spawnDescription, waitDescription, watchCommand } from './descriptions.js';
 import {
   AGY_UI_EXTENSION,
   FALLBACK_WAIT_PROFILE,
@@ -42,12 +38,11 @@ import type { Json } from './tool-util.js';
 
 export const SERVER_NAME = 'lmss';
 export const SERVER_TITLE = '让我看看';
-export const SERVER_VERSION = '0.1.2';
+export const SERVER_VERSION = '0.1.3';
 
 export { formatHostName } from '../shared/panel-snapshot.js';
 export {
   APP_TOOL_DESCRIPTIONS,
-  CHILD_REFUSED_MESSAGE,
   NOT_RUNNING_MESSAGE,
   SCOPE_EXPIRED_MESSAGE,
   TOOL_DESCRIPTIONS,
@@ -166,29 +161,13 @@ export function buildLmssServer(
   return server;
 }
 
-/** 子代理模式：声明工具能力但列表为空，任何调用一律拒绝。 */
-export function buildChildModeServer(): Server {
-  const server = new Server(serverInfo(), { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
-  server.setRequestHandler(CallToolRequestSchema, async () => ({
-    content: [{ type: 'text' as const, text: CHILD_REFUSED_MESSAGE }],
-    isError: true,
-  }));
-  return server;
-}
-
 function isEntryPoint(): boolean {
   return /[\\/]mcp[\\/]server\.js$/.test(process.argv[1] ?? '');
 }
 
 if (isEntryPoint()) {
   const transport = new StdioServerTransport();
-  let server: McpServer | Server;
-  if (isChildProcess(process.env)) {
-    server = buildChildModeServer();
-  } else {
-    const state = await loadSpawnCatalogState(250).catch(() => ({ catalog: undefined, enabled: undefined }));
-    server = buildLmssServer(state.catalog, state.enabled);
-  }
+  const state = await loadSpawnCatalogState(250).catch(() => ({ catalog: undefined, enabled: undefined }));
+  const server = buildLmssServer(state.catalog, state.enabled);
   await server.connect(transport);
 }

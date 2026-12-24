@@ -24,6 +24,7 @@ import {
   parseNonEmpty,
   parseOwnerToken,
   parseTaskId,
+  taskAttachments,
   TaskError,
 } from './task-input.js';
 import { clearTakeover, isPanelTurn, type TaskContext } from './task-context.js';
@@ -42,6 +43,7 @@ export interface SpawnInput {
   harness: string;
   cwd: string;
   prompt: string;
+  attachments?: unknown;
   ownerToken?: string;
   ownerLabel?: string;
   name?: string;
@@ -88,7 +90,8 @@ export class TaskOrchestrator {
       throw new TaskError('invalid_input', 'Antigravity 暂不支持只读任务，请用 Codex 或 Claude Code。');
     }
     const cwd = parseCwd(input.cwd);
-    const prompt = parseNonEmpty(input.prompt, 'prompt');
+    const files = await taskAttachments(cwd, input.attachments);
+    const prompt = parseNonEmpty(input.prompt, 'prompt') + files.suffix;
     const rawConversationId = input.conversationId?.trim();
     const conversationId = rawConversationId ? truncateText(rawConversationId, MAX_OWNER_TOKEN_CHARS).text : undefined;
     const rawConversationTitle = input.conversationTitle?.trim();
@@ -136,6 +139,7 @@ export class TaskOrchestrator {
       autoRounds: 0,
       initialPrompt: prompt,
       lastPrompt: prompt,
+      ...(files.paths.length ? { lastAttachments: files.paths } : {}),
       lastTurnSummary: '',
       touchedFiles: [],
       possibleConflicts: [],
@@ -151,8 +155,8 @@ export class TaskOrchestrator {
       if (wrapper) task.retryAuthWrapper = wrapper;
       await ctx.save(task);
       const rt = ctx.runtime(id);
-      this.turns.beginTurn(task, rt, 'orchestrator', prompt);
-      const err = await this.lifecycle.startProcess(task, rt, adapter, promptForDelivery(task), null);
+      this.turns.beginTurn(task, rt, 'orchestrator', prompt, files.images);
+      const err = await this.lifecycle.startProcess(task, rt, adapter, promptForDelivery(task), null, files.images);
       if (err) {
         ctx.apply(task, 'start_failed');
         task.lastError = err;
@@ -163,20 +167,21 @@ export class TaskOrchestrator {
     });
   }
 
-  async reply(rawTaskId: string, ownerToken: string, message: string): Promise<ReplyResult> {
+  async reply(rawTaskId: string, ownerToken: string, message: string, attachments?: unknown): Promise<ReplyResult> {
     const ctx = this.ctx;
     const id = parseTaskId(rawTaskId);
-    const text = parseNonEmpty(message, 'message');
+    const before = ctx.loadTask(id);
+    assertOwner(before, ownerToken);
+    assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
+    const files = await taskAttachments(before.cwd, attachments);
+    const text = parseNonEmpty(message, 'message') + files.suffix;
     if (this.native.needsUnarchive(id)) {
-      const before = ctx.loadTask(id);
-      assertOwner(before, ownerToken); // 归属不对就别去动原生会话
-      assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
       await this.native.ensureNativeUnarchived(id);
     }
     for (;;) {
       const closing = ctx.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
       if (closing) await closing;
-      const result = await ctx.withTaskLock(id, async () => (ctx.closingProcs.has(id) ? null : this.replyInLock(id, ownerToken, text)));
+      const result = await ctx.withTaskLock(id, async () => (ctx.closingProcs.has(id) ? null : this.replyInLock(id, ownerToken, text, files)));
       if (result) return result;
     }
   }
@@ -185,7 +190,7 @@ export class TaskOrchestrator {
    * 锁内的主控回合。用户在面板里聊过还没同步时：纯面板接手（没在跑、没动过原生终端）自动解锁，
    * 把那段私聊随本次返回带给主控，杜绝信息断层。
    */
-  private async replyInLock(id: string, ownerToken: string, text: string): Promise<ReplyResult> {
+  private async replyInLock(id: string, ownerToken: string, text: string, files: Awaited<ReturnType<typeof taskAttachments>>): Promise<ReplyResult> {
     const ctx = this.ctx;
     const task = ctx.loadTask(id);
     assertOwner(task, ownerToken);
@@ -207,23 +212,25 @@ export class TaskOrchestrator {
     delete task.lastError;
     delete task.archived;
     task.lastPrompt = text;
+    if (files.paths.length) task.lastAttachments = files.paths;
+    else delete task.lastAttachments;
     task.stalledWarning = false;
     task.lastActivityAt = ctx.iso();
     const rt = ctx.runtime(id);
     clearTimeout(rt.idleTimer);
-    this.turns.beginTurn(task, rt, 'orchestrator', text);
+    this.turns.beginTurn(task, rt, 'orchestrator', text, files.images);
     await ctx.save(task);
 
     if (rt.handle) {
       const h = rt.handle;
-      h.sendTurn(text).catch((e: Error) => {
+      h.sendTurn(text, files.images).catch((e: Error) => {
         ctx.log(`任务 #${id} 发送回合失败，强杀进程交给退出回调处理：${e.message}`);
         void h.forceKill().catch(() => undefined);
       });
       ctx.armWatchdog(id, rt);
     } else {
       // 后台进程已被空闲回收（或尚未挂载）：按 session_id 无感 resume，并把这条消息作为首轮发出
-      const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), text, task.sessionId);
+      const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), text, task.sessionId, files.images);
       if (err) {
         ctx.apply(task, 'turn_failed');
         task.lastError = err;
@@ -375,6 +382,7 @@ export class TaskOrchestrator {
     const id = parseTaskId(rawTaskId);
     const before = ctx.loadTask(id);
     assertHarnessEnabled(before.harness, ctx.config.get().enabledHarnesses);
+    const files = await taskAttachments(before.cwd, before.lastAttachments);
     if (this.native.needsUnarchive(id)) await this.native.ensureNativeUnarchived(id);
     await ctx.closingProcs.get(id); // 旧进程还没退干净就不开新的写入方
     return ctx.withTaskLock(id, async () => {
@@ -388,17 +396,17 @@ export class TaskOrchestrator {
       clearTimeout(rt.idleTimer);
       delete task.archived;
       const prompt = promptForDelivery(task);
-      this.turns.beginTurn(task, rt, 'orchestrator', task.lastPrompt);
+      this.turns.beginTurn(task, rt, 'orchestrator', task.lastPrompt, files.images);
       await ctx.save(task);
       if (rt.handle) {
         const h = rt.handle;
-        h.sendTurn(prompt).catch((e: Error) => {
+        h.sendTurn(prompt, files.images).catch((e: Error) => {
           ctx.log(`任务 #${id} 重试发送失败，强杀进程交给退出回调处理：${e.message}`);
           void h.forceKill().catch(() => undefined);
         });
         ctx.armWatchdog(id, rt);
       } else {
-        const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), prompt, task.sessionId);
+        const err = await this.lifecycle.startProcess(task, rt, ctx.getAdapter(task.harness), prompt, task.sessionId, files.images);
         if (err) {
           ctx.apply(task, 'turn_failed');
           task.lastError = err;

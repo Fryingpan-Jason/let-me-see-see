@@ -3,12 +3,44 @@
 import { test } from 'node:test';
 import { ownerGroupOf } from '../../src/infra/security.js';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { makeTempDir } from '../helpers.js';
 import { createHash } from 'node:crypto';
 import { startTestServer, type TestServer } from '../server-harness.js';
 
 /** 浏览器同源调用：不带主令牌，只带同源 Origin。 */
 const call = (s: TestServer, name: string, args: Record<string, unknown> = {}, origin = s.origin) =>
   s.req('POST', '/api/panel/call', { token: null, origin, body: { name, args } });
+
+test('面板按回合获取双向附件，只接受已记录的引用，普通快照不带图片', async (t) => {
+  const s = await startTestServer(t);
+  const cwd = await makeTempDir(t);
+  const png = await readFile('assets/icon-64.png');
+  await writeFile(path.join(cwd, 'in.png'), png);
+  const { taskId } = await s.working(cwd);
+  const h = s.adapter.last;
+  const prefix = '.local/lmss/references/' + taskId + '/';
+  await mkdir(path.join(cwd, prefix), { recursive: true });
+  await writeFile(path.join(cwd, prefix, 'out.png'), png);
+  await writeFile(path.join(cwd, prefix, 'result.txt'), 'abc');
+  h.cb.onTurnCompleted(h.generation, 'LMSS_IMAGE: ' + prefix + 'out.png\nLMSS_FILE: ' + prefix + 'result.txt', 'success');
+  await s.settle(taskId);
+  const media = (media_turn: string, extra = {}) => call(s, 'app_task_detail', { task_id: taskId, media_turn, ...extra });
+  assert.equal((await media('../in.png')).status, 404);
+  assert.equal((await media('turn-1', { owner_group: ownerGroupOf('wrong') })).status, 404);
+  const reply = await media('turn-1');
+  assert.equal(reply.body.image_attachments[0].data, png.toString('base64'));
+  assert.equal(reply.body.reference_files[0].size, 3);
+  const send = (file: string) => call(s, 'app_human_turn', { task_id: taskId, message: '请对比图片', attachments: [file] });
+  assert.equal((await send('../outside.png')).status, 400);
+  assert.equal((await send('in.png')).status, 200);
+  assert.equal((await media('input:turn-2')).body.image_attachments[0].data, png.toString('base64'));
+  assert.equal((await media('turn-2')).status, 404);
+  const snap = await call(s, 'app_snapshot', { selected_task_id: taskId });
+  assert.ok(!snap.text.includes(png.toString('base64')));
+  assert.equal(s.adapter.last.images.length, 1);
+});
 
 test('GET /panel：免登录可开，首屏快照写进页面，CSP 只按哈希放行自带模块脚本', async (t) => {
   const s = await startTestServer(t);

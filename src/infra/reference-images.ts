@@ -1,4 +1,4 @@
-// Layer 1：调研图片只在已鉴权的主控读取结果时装配。绝不抓取 URL、遍历工作区或解释任意文件路径。
+// Layer 1：消息附件。输入为显式工作区路径，助手输出限任务专用目录。
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,18 +12,13 @@ const folder = (id: string) => '.local/lmss/references/' + id + '/';
 
 export function researchPrompt(prompt: string, id?: string, model?: string): string {
   if (!id || !/^\d+$/.test(id) || (model && !/^gemini(?:-|$)/i.test(model))) return prompt;
-  return prompt + '\n\n【lmss 调研交付偏好】仅在图片有助于回答的调研中适用，服从用户指定格式、只读和授权边界。' +
-    '优先把最有用的真实参考画面直接作为图片附件发给主控，附简短出处、原链接和必要的时间码。' +
-    '无法直接附图时，如获准保存，可将有权使用的图片存入工作目录下 ' + folder(id) +
-    '，在答复开头每图单独写一行，例如 LMSS_IMAGE: ' + folder(id) + '01.png 。' +
-    '用真实文件名，优先 PNG、JPEG、WebP。优先给 1 至 4 张，每张不超过 4 MiB、合计不超过 6 MiB。大图保留原件，另附清晰局部。' +
-    '不代传隐私、凭证或无权外发的内容，不绕过站点限制。取不到图就给可定位的来源和原因，勿冒充已看图。非视觉问题照常回答。';
+  return prompt + '\n\nFor visual research, prefer images with sources and timestamps when useful. Send real images directly if possible. Respect user format, read-only, privacy and site restrictions. If unavailable, explain why and provide the source.';
 }
 
 type Picture = { bytes: Buffer; mimeType: string };
 type Task = { id: string; harness: string; cwd: string; sessionId: string | null };
 export type ReferenceSource = { task: Task | undefined; text: string; seq?: number; message?: number };
-type Attachment = { task_id: string; seq?: number; message?: number; file?: string; mimeType?: string; data?: string; reason?: string };
+type Attachment = { size?: number; task_id: string; seq?: number; message?: number; file?: string; mimeType?: string; data?: string; reason?: string };
 
 // 原生 ACP 图只在内存中短暂保留。事件里仅有会话绑定的摘要，历史重放可重新填充。
 const cache = new Map<string, Picture>();
@@ -82,17 +77,23 @@ export function nativeReference(session: string | null, data: unknown, mimeType:
   return '\nLMSS_IMAGE: acp:' + key + '\n';
 }
 
-async function fileImage(task: Task, ref: string, left: number): Promise<{ file?: string; picture?: Picture; reason?: string }> {
+const imageName = /\.(png|jpe?g|webp)$/i;
+const unsafePart = /^(?:con(in\$|out\$)?|aux|prn|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)|[. ]$|[<>:"|?*\x00-\x1f]/i;
+
+// 输入只认显式 attachments，输出只认当前任务目录的直接子文件。普通附件不读取内容。
+async function localFile(cwd: string, ref: string, left: number, image: boolean): Promise<{
+  file?: string; size?: number; picture?: Picture; reason?: string;
+}> {
   const skip = { reason: 'invalid_or_unavailable' };
-  const prefix = folder(task.id);
-  const name = ref.slice(prefix.length);
-  if (!/^\d+$/.test(task.id) || !ref.startsWith(prefix) || !/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,155}\.(png|jpe?g|webp)$/iu.test(name) ||
-      /^(con(in\$|out\$)?|aux|prn|nul|com[0-9¹²³]|lpt[0-9¹²³]) *\./i.test(name)) return skip;
-  if (!path.isAbsolute(task.cwd) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(task.cwd))) return skip;
-  const root = await realpath(task.cwd);
+  const parts = ref.split('/');
+  if (!ref || ref.length > 300 || parts.some(s => !s || unsafePart.test(s) ||
+      /^(?:\.env(?:\.|$)|\.git$|\.ssh$)/i.test(s))) return skip;
+  const name = parts.pop()!;
+  if (!path.isAbsolute(cwd) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(cwd))) return skip;
+  const root = await realpath(cwd);
   if (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(root)) return skip;
   let dir = root;
-  for (const segment of prefix.split('/').filter(Boolean)) {
+  for (const segment of parts) {
     dir = path.join(dir, segment);
     const stat = await lstat(dir);
     if (stat.isSymbolicLink() || !stat.isDirectory()) return skip;
@@ -100,6 +101,7 @@ async function fileImage(task: Task, ref: string, left: number): Promise<{ file?
   const file = path.join(dir, name);
   const before = await lstat(file, { bigint: true });
   if (!before.isFile() || before.nlink !== 1n || before.isSymbolicLink() || await realpath(file) !== file) return skip;
+  if (!image) return { file, size: Number(before.size) };
   if (before.size > BigInt(MAX_FILE)) return { file, reason: 'too_large' };
   if (before.size > BigInt(left)) return { file, reason: 'response_limit' };
   const fd = await open(file, 'r');
@@ -121,27 +123,68 @@ async function fileImage(task: Task, ref: string, left: number): Promise<{ file?
   }
 }
 
+export async function prepareAttachments(cwd: string, raw: unknown) {
+  const paths: string[] = [];
+  const images: { file: string; mimeType: string; data: string }[] = [];
+  if (raw !== undefined) {
+    if (!Array.isArray(raw) || raw.length > MAX_IMAGES) throw new Error('每条消息最多添加 4 个附件');
+    let left = MAX_TOTAL;
+    for (const item of raw) {
+      if (typeof item !== 'string') throw new Error('附件必须是工作目录内的相对路径');
+      const ref = item.replaceAll('\\', '/');
+      if (paths.includes(ref)) continue;
+      const result = await localFile(cwd, ref, left, imageName.test(ref)).catch(() => undefined);
+      if (!result?.file || result.reason) throw new Error('附件不可用，请检查相对路径、文件类型和图片大小');
+      paths.push(ref);
+      if (result.picture) {
+        const { mimeType, bytes } = result.picture;
+        images.push({ file: result.file, mimeType, data: bytes.toString('base64') });
+        left -= bytes.length;
+      }
+    }
+  }
+  return { paths, images, suffix: paths.map(p => '\nLMSS_INPUT: ' + p).join('') };
+}
+
+async function outputFile(task: Task, ref: string, left: number, image: boolean) {
+  const prefix = folder(task.id);
+  const name = ref.slice(prefix.length);
+  if (!/^\d+$/.test(task.id) || !ref.startsWith(prefix) || name.includes('/') ||
+      !/^[\p{L}\p{N}_-]/u.test(name) || (image && !imageName.test(name))) throw new Error('invalid reference');
+  return localFile(task.cwd, ref, left, image);
+}
+
 // 只解析已交付给该主控的助手答复。不解析工具日志、网页链接、用户输入或思考内容。
-export async function referenceAttachments(sources: Iterable<ReferenceSource>): Promise<{ image_attachments?: Attachment[] }> {
+export async function referenceAttachments(sources: Iterable<ReferenceSource>): Promise<{ image_attachments?: Attachment[]; reference_files?: Attachment[] }> {
   const seen = new Set<string>();
   const entries: Attachment[] = [];
+  const files: Attachment[] = [];
   let left = MAX_TOTAL, count = 0;
   for (const { task, text, seq, message } of sources) {
-    if (!task || task.harness !== 'agy' || (!text.includes('LMSS_IMAGE:') && !text.includes('.local/lmss/references/'))) continue;
+    if (!task || (!text.includes('LMSS_') && !text.includes('.local/lmss/references/'))) continue;
     // 兼容助手自动添加的行内代码或 Markdown 图片语法。后者只匹配专用目录。
-    const references = /^[ \t]*`?LMSS_IMAGE:[ \t]*([^`\r\n]{1,300})`?[ \t]*$|!\[[^\]\r\n]{0,200}\]\((\.local\/lmss\/references\/[^)\r\n]{1,260})\)/gm;
-    for (const m of text.matchAll(references)) {
-      const ref = (m[1] ?? m[2]!).trim().replaceAll('\\', '/');
-      if (seen.has(task.id + ':' + ref)) continue;
-      seen.add(task.id + ':' + ref);
+    const references = /^[ \t]*`?LMSS_(IMAGE|FILE):[ \t]*([^`\r\n]{1,300})`?[ \t]*$|!\[[^\]\r\n]{0,200}\]\((\.local\/lmss\/references\/[^)\r\n]{1,260})\)/gm;
+    // 代码块里的示例不代表交付文件。
+    const prose = text.split('```').filter((_, i) => i % 2 === 0).join('\n');
+    for (const m of prose.matchAll(references)) {
+      const ref = (m[2] ?? m[3]!).trim().replaceAll('\\', '/');
+      const key = [task.id, m[1] ?? 'IMAGE', ref].join(':');
+      if (seen.size >= MAX_REFS) break;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const entry: Attachment = { task_id: task.id, seq, message };
+      if (m[1] === 'FILE') {
+        const result = await outputFile(task, ref, 0, false).catch(() => ({ reason: 'invalid_or_unavailable' }));
+        files.push({ ...entry, ...result });
+        continue;
+      }
       entries.push(entry);
       if (count >= MAX_IMAGES) {
         entry.reason = 'response_limit';
       } else {
         const source = /^acp:[a-f0-9]{64}$/.test(ref)
           ? { picture: cache.get(task.sessionId + ':' + ref.slice(4)), reason: 'replay_transcript', file: undefined }
-          : await fileImage(task, ref, left).catch(() => ({ reason: 'invalid_or_unavailable', picture: undefined, file: undefined }));
+          : await outputFile(task, ref, left, true).catch(() => ({ reason: 'invalid_or_unavailable', picture: undefined, file: undefined }));
         if (source.file) entry.file = source.file;
         if (!source.picture) entry.reason = source.reason;
         else if (source.picture.bytes.length > left) entry.reason = 'response_limit';
@@ -152,8 +195,7 @@ export async function referenceAttachments(sources: Iterable<ReferenceSource>): 
           count++;
         }
       }
-      if (entries.length >= MAX_REFS) return { image_attachments: entries };
     }
   }
-  return entries.length ? { image_attachments: entries } : {};
+  return { ...(entries.length ? { image_attachments: entries } : {}), ...(files.length ? { reference_files: files } : {}) };
 }

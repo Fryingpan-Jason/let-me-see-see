@@ -1,8 +1,8 @@
 // Layer 5：WebSocket 中枢——浏览器推送通道（/ws/ui）与原生终端 attach 通道（/ws/attach/:id）。
-// 允许导入：node:http（仅类型）、node:crypto、ws、./http-types.js（仅类型）、./http-views.js、./request-guard.js（仅类型）。
+// 允许导入：node:http（仅类型）、node:crypto、ws、./http-types.js（仅类型）、./http-views.js。
 //
 // - WebSocket 实例只留在本层（uiClients / attachWsMap），核心层只认字符串 connId；推给浏览器的消息一律经 uiView 脱敏。
-// - 升级流程：先查子代理来源，再校验 Host；/ws/ui 强检同源 Origin（防跨站 WebSocket 劫持），/ws/attach 只认 Bearer。
+// - 升级流程：校验 Host；/ws/ui 强检同源 Origin（防跨站 WebSocket 劫持），/ws/attach 只认 Bearer。
 // - 心跳每 30 秒 ping 一次，清理半开连接（浏览器睡眠、网线拔掉之类）；停机时 stopping 置位，attach 断开不再改任务状态。
 
 import type http from 'node:http';
@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HttpServerDeps } from './http-types.js';
 import { uiView } from './http-views.js';
-import type { RequestGuard } from './request-guard.js';
 
 const WS_PING_MS = 30_000;
 /** 停机关闭 attach 长连接用的关闭码：attach 端据此知道是 Daemon 停了，继续后台重连、不打扰原生 CLI。 */
@@ -28,7 +27,7 @@ export interface WsHub {
   closeWebSockets(): void;
 }
 
-export function createWsHub(deps: Pick<HttpServerDeps, 'guard' | 'log' | 'tm'>, requests: RequestGuard): WsHub {
+export function createWsHub(deps: Pick<HttpServerDeps, 'guard' | 'log' | 'tm'>): WsHub {
   const { tm, guard } = deps;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const uiClients = new Set<WebSocket>();
@@ -66,8 +65,6 @@ export function createWsHub(deps: Pick<HttpServerDeps, 'guard' | 'log' | 'tm'>, 
   };
 
   async function handleUpgrade(req: http.IncomingMessage, socket: UpgradeSocket, head: Buffer): Promise<void> {
-    const denied = await requests.rejectChild(req);
-    if (denied) return rejectUpgrade(socket, denied.status, denied.status === 403 ? 'Forbidden' : 'Service Unavailable');
     const host = req.headers.host;
     if (!guard.validateHostHeader(host)) return rejectUpgrade(socket, 403, 'Forbidden');
     const pathname = new URL(req.url ?? '/', `http://${host}`).pathname;

@@ -55,11 +55,6 @@ export const STRIPPED_CHILD_ENV_KEYS: readonly string[] = [
   'CLAUDE_CODE_OAUTH_TOKEN',
 ];
 
-/** 判断当前进程是否处于子代理环境（优先认 LMSS_CHILD，过渡期兼容检测旧 AGENTHUB_CHILD）。 */
-export function isChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.LMSS_CHILD === '1' || env.AGENTHUB_CHILD === '1';
-}
-
 /**
  * 基于副本构造子进程环境（绝不修改 baseEnv / process.env）：
  * 删除 API Key 类变量 → 合并 extra → 最后强制 LMSS_CHILD="1"（extra 也无法覆盖）。

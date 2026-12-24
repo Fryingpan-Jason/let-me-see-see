@@ -2,8 +2,37 @@
 
 import { el, icon, taskName, type TaskView } from '../common.js';
 import { act, app, call, hostCanMessage, run } from './api.js';
-import { DIRECT, LOCK_TEXT, S, directGroup, drafts, siblingsRunning, type Detail } from './state.js';
+import { DIRECT, LOCK_TEXT, S, directGroup, draftFiles, drafts, siblingsRunning, type Detail } from './state.js';
 import { actionsEl, boxEl, conflictEl, copyText, dialogEl, inputEl, paint, pillButton, sendEl, toast } from './dom.js';
+
+function editAttachments(id: string): void {
+  const card = el('div', 'dialog');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-label', '添加附件');
+  const paths = el('textarea', 'attachment-paths');
+  paths.rows = 4;
+  paths.placeholder = 'assets/example.png\ndocs/report.pdf';
+  paths.value = (draftFiles.get(id) ?? []).join('\n');
+  const close = (): void => { dialogEl.hidden = true; dialogEl.replaceChildren(); };
+  const controls = el('div', 'dialog-actions');
+  const cancel = el('button', 'btn', '取消');
+  cancel.onclick = close;
+  const ok = el('button', 'btn primary', '确定');
+  ok.onclick = () => {
+    const files = paths.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (files.length > 4) return toast('每条消息最多添加 4 个附件', 'error');
+    draftFiles.set(id, files);
+    close();
+    if (S.detail?.task.task_id === id) renderComposer(S.detail);
+    inputEl.focus();
+  };
+  controls.append(cancel, ok);
+  card.append(el('div', 'dialog-title', '添加工作区附件'), el('p', '', '每行一个相对路径，最多 4 个。图片每张最大 4 MiB，合计 6 MiB。'), el('code', 'inline-code', S.detail?.task.cwd), paths, controls);
+  dialogEl.replaceChildren(card);
+  dialogEl.hidden = false;
+  dialogEl.onclick = e => { if (e.target === dialogEl) close(); };
+  paths.focus();
+}
 
 async function syncToMaster(id: string): Promise<void> {
   const r = await call<{ sync_message: string }>('app_sync_to_master', { task_id: id });
@@ -117,8 +146,14 @@ export function renderComposer(d: Detail): void {
     conflictEl.replaceChildren(el('span', 'conflict-dot'), el('span', 'ellipsis', `同目录还有 ${names}${siblings.length > 2 ? ` 等 ${siblings.length} 个` : ''}在跑，注意别互相覆盖文件`));
   }
 
-  paint(actionsEl, JSON.stringify([id, S.panelMode, mode.action, mode.canChat, canSync, unsynced, replying, S.acting]), () => {
+  const files = draftFiles.get(id) ?? [];
+  paint(actionsEl, JSON.stringify([id, files, S.panelMode, mode.action, mode.canChat, canSync, unsynced, replying, S.acting]), () => {
     const out: Node[] = [];
+    if (mode.canChat) {
+      const attach = pillButton(files.length ? '附件 · ' + files.length : '附件', 'file', () => editAttachments(id), 'small quiet attach');
+      attach.title = files.join('\n') || '添加工作区文件';
+      out.push(attach);
+    }
     if (canSync) {
       const sync = el('button', 'btn sync');
       sync.title = '把你和它的私聊结论交给主控继续';
@@ -153,7 +188,8 @@ function send(): void {
   if (!id || !message || inputEl.disabled || S.acting) return;
   S.wantComposerFocus = true;
   void act(async () => {
-    await call('app_human_turn', { task_id: id, message });
+    await call('app_human_turn', { task_id: id, message, attachments: draftFiles.get(id) });
+    draftFiles.delete(id);
     drafts.delete(id);
     if (inputEl.dataset.task === id) {
       inputEl.value = '';

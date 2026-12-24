@@ -1,5 +1,5 @@
 // mcp/server：用官方 SDK 客户端经 stdio 拉起编译后的 dist/mcp/server.js，覆盖
-// ① Daemon 未运行时的提示、② LMSS_CHILD=1（含过渡期旧 AGENTHUB_CHILD=1）空工具列表并拒绝调用、③ 7 个工具与描述、经真实 HTTP 的 spawn / wait / status。
+// ① Daemon 未运行时的提示、② LMSS_CHILD=1（含过渡期旧 AGENTHUB_CHILD=1）使用同一工具列表、③ 7 个工具与描述、经真实 HTTP 的 spawn / wait / status。
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { TaskManager } from '../../src/core/task-manager.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { EventStore } from '../../src/store/event-store.js';
 import { RegistryStore } from '../../src/store/registry-store.js';
-import { CHILD_REFUSED_MESSAGE, NOT_RUNNING_MESSAGE, TOOL_DESCRIPTIONS, spawnDescription } from '../../src/mcp/server.js';
+import { NOT_RUNNING_MESSAGE, TOOL_DESCRIPTIONS, spawnDescription } from '../../src/mcp/server.js';
 import { writeModelCache, modelCacheFilePath } from '../../src/infra/model-cache-file.js';
 import { FakeAdapter } from '../fakes.js';
 import { REPO_ROOT, getFreePort, makeDataDir, makeTempDir } from '../helpers.js';
@@ -48,13 +48,12 @@ test('Daemon 未运行：工具照常列出，调用返回“「让我看看」�
   assert.equal(text(r), NOT_RUNNING_MESSAGE);
 });
 
-test('子代理模式（LMSS_CHILD=1 与过渡期旧 AGENTHUB_CHILD=1）：工具列表为空，调用一律拒绝', async (t) => {
+test('子代理模式（LMSS_CHILD=1 与过渡期旧 AGENTHUB_CHILD=1）：可发现工具并走普通调用路径', async (t) => {
   for (const mode of ['lmss', 'legacy'] as const) {
     const client = await connect(t, await makeDataDir(t), mode);
-    assert.deepEqual((await client.listTools()).tools, [], mode);
-    const r = await client.callTool({ name: 'spawn', arguments: {} });
-    assert.equal(r.isError, true);
-    assert.equal(text(r), CHILD_REFUSED_MESSAGE);
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === 'spawn'), mode);
+    const r = await client.callTool({ name: 'status', arguments: {} });
+    assert.equal(text(r), NOT_RUNNING_MESSAGE);
   }
 });
 
@@ -86,6 +85,11 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
 
   const client = await connect(t, dataDir);
   const tools = (await client.listTools()).tools;
+  for (const tool of tools.filter(t => ['spawn', 'reply'].includes(t.name))) {
+    assert.match(tool.description!, /Prefer English/);
+    assert.match(tool.description!, /must not invoke LMSS yourself/);
+    assert.ok(tool.inputSchema.properties?.attachments);
+  }
   assert.deepEqual(tools.map((x) => x.name).sort(), ['cancel', 'claim', 'reply', 'spawn', 'status', 'transcript', 'wait']);
   for (const tool of tools) assert.equal(tool.description, TOOL_DESCRIPTIONS[tool.name as keyof typeof TOOL_DESCRIPTIONS]);
 
@@ -134,14 +138,19 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
 
   // 使用实际 HTTP 与 MCP stdio 链路。客户端不传图片参数也应收到原始图块。
   const cwd = await makeTempDir(t, 'research-');
-  const visual = JSON.parse(text(await client.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd, prompt: '查找示意图' } })));
+  const png = await readFile(path.join(REPO_ROOT, 'assets/icon-64.png'));
+  await writeFile(path.join(cwd, '样例.png'), png);
+  await writeFile(path.join(cwd, 'notes.md'), 'notes');
+  const visual = JSON.parse(text(await client.callTool({ name: 'spawn', arguments: { harness: 'agy', cwd, prompt: '查找示意图', attachments: ['样例.png', 'notes.md'] } })));
   const worker = adapter.last;
   assert.equal(worker.opts.taskId, visual.task_id);
   const dir = '.local/lmss/references/' + visual.task_id;
+  assert.equal(worker.images[0]?.data, png.toString('base64'));
+  assert.match(worker.opts.initialPrompt, /LMSS_INPUT: notes.md/);
   await mkdir(path.join(cwd, dir), { recursive: true });
-  const png = await readFile(path.join(REPO_ROOT, 'assets/icon-64.png'));
+  await writeFile(path.join(cwd, dir, 'report.md'), 'test');
   await writeFile(path.join(cwd, dir, '实拍.png'), png);
-  const answer = 'LMSS_IMAGE: ' + dir + '/实拍.png\n来源为项目自带图标';
+  const answer = 'LMSS_IMAGE: ' + dir + '/实拍.png\nLMSS_FILE: ' + dir + '/report.md\n来源为项目自带图标';
   worker.cb.onSessionReady(worker.generation, 'session-images');
   worker.cb.onTurnCompleted(worker.generation, answer, 'success');
   adapter.readHistory = async () => [
@@ -153,6 +162,8 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
   const replay = await client.callTool({ name: 'transcript', arguments: { task_id: visual.task_id } });
   for (const response of [imageWait, replay]) {
     const json = JSON.parse(text(response));
+    assert.equal(json.reference_files[0].size, 4);
+    assert.equal(json.reference_files[0].file, path.join(cwd, dir, 'report.md'));
     assert.equal(json.reference_images.length, 1);
     assert.equal(json.reference_images[0].content_index, 1);
     assert.equal(json.reference_images[0].task_id, visual.task_id);
@@ -164,6 +175,14 @@ test('7 个工具与描述文案一致；经 runtime.json + 真实 HTTP 完成 s
   const url = 'http://127.0.0.1:' + port + '/api/tasks/' + visual.task_id + '/transcript';
   assert.equal((await fetch(url + '?include_images=1')).status, 403);
   assert.ok(!(await (await fetch(url)).text()).includes(png.toString('base64')));
+  const follow = { task_id: visual.task_id, owner_token: visual.owner_token, message: 'Compare.', attachments: ['样例.png'] };
+  const unauthorized = await client.callTool({ name: 'reply', arguments: { ...follow, owner_token: 'wrong', attachments: ['../other.png'] } });
+  assert.match(text(unauthorized), /归属不匹配/);
+  worker.images = [];
+  const next = await client.callTool({ name: 'reply', arguments: follow });
+  assert.equal(next.isError, undefined, text(next));
+  assert.equal(worker.images[0]?.data, png.toString('base64'));
+  assert.ok(!(await readFile(path.join(dataDir, 'registry.json'), 'utf8')).includes(png.toString('base64')));
 });
 
 test('MCP spawn 描述动态注入：Daemon 运行时读 GET /api/models（新代自动出现）；Daemon 没开时回落本地 models-cache.json', async (t) => {

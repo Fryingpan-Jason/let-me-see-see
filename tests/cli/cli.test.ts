@@ -32,15 +32,10 @@ function isAlive(pid: number): boolean {
   }
 }
 
-test('--version / --help 任何时候可用；LMSS_CHILD=1（或过渡期旧 AGENTHUB_CHILD=1）时其余子命令一律拒绝（含 stop）', () => {
+test('子代理环境与普通环境使用相同的 CLI 命令解析', () => {
   assert.deepEqual(cli(['--version']), { code: 0, out: CLI_VERSION, err: '' });
   assert.match(cli(['--help']).out, /lmss start/);
-  for (const sub of ['setup', 'enable', 'disable', 'start', 'stop', 'ui', 'launch', 'attach', 'watch', 'uninstall-cleanup']) {
-    const r = cli([sub], { LMSS_CHILD: '1' });
-    assert.equal(r.code, 2, sub);
-    assert.match(r.err, /禁止使用 lmss 子命令/);
-  }
-  assert.equal(cli(['start'], { AGENTHUB_CHILD: '1' }).code, 2, '过渡期兼容旧 AGENTHUB_CHILD');
+  assert.deepEqual(cli(['bogus'], { LMSS_CHILD: '1' }), cli(['bogus']));
   assert.equal(cli(['--version'], { LMSS_CHILD: '1' }).code, 0);
   assert.equal(cli(['bogus']).code, 2);
 });

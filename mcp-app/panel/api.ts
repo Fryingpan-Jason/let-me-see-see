@@ -9,7 +9,7 @@ import { toast } from './dom.js';
 import { requestOpenSetupWizard } from './setup-wizard.js';
 import { exitUpgradingTransition, maybeShowWhatsNew } from './update.js';
 
-export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.2', autoResize: false, displayModes: ['inline', 'fullscreen'] });
+export const app = createMcpAppBridge({ name: 'lmss-panel', version: '0.1.3', autoResize: false, displayModes: ['inline', 'fullscreen'] });
 
 /**
  * 面板传输层（路线 B）：同一份页面跑在两种容器里。
@@ -97,10 +97,16 @@ function knownTurnArgs(taskId: string): Record<string, unknown> {
 /** 把后端回的增量详情并回本地完整时间线；前缀对不上（理论上不会）返回 null，由调用方拉完整详情。 */
 function mergeDetail(fresh: Detail): Detail | null {
   const from = fresh.turns_from ?? 0;
-  if (from === 0) return fresh;
   const prev = S.detail;
-  if (!prev || prev.task.task_id !== fresh.task.task_id || prev.timeline_key !== fresh.timeline_key || prev.turns.length < from) return null;
-  return { ...fresh, turns: prev.turns.slice(0, from).concat(fresh.turns), turns_from: 0 };
+  if (!prev || prev.task.task_id !== fresh.task.task_id || prev.timeline_key !== fresh.timeline_key || prev.turns.length < from) {
+    return from ? null : fresh;
+  }
+  // 末尾两个回合会反复收到。保留未变化的已完成回合，避免每次流式刷新都重新加载上一轮图片。
+  const tail = fresh.turns.map((turn, i) => {
+    const old = prev.turns[from + i];
+    return old?.completed_at && old.id === turn.id && JSON.stringify(old) === JSON.stringify(turn) ? old : turn;
+  });
+  return { ...fresh, turns: prev.turns.slice(0, from).concat(tail), turns_from: 0 };
 }
 
 async function fetchDetail(id: string): Promise<Detail> {

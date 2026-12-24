@@ -86,7 +86,6 @@ TypeScript（strict、ESM），只用 `tsc` 和 `node:test`，不用打包器、
 - `bin/job-guard.exe`（`native/job-guard.c`）：
   - 默认：把子代理关进命名 Job Object，父进程一死整棵树销毁。
   - `--detach-launch`：脱离调用者启动 Daemon。
-  - `--conn-guard`：查一条回环连接是不是来自子代理进程组（查完即关句柄，长期持有会让强杀失效）。
   - `--list-processes`：输出进程快照 `<pid>\t<ppid>\t<exeName>`，供 `src/infra/win-host.ts` 探测运行中的主控进程并排除 Daemon 后代。
 
 Daemon 启动防双开竞态（`startDaemon`）：
@@ -98,13 +97,12 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - 只监听 `127.0.0.1`，所有请求校验 `Host`。
 - 程序通道用 Bearer 主令牌；浏览器通道免登录，但非 GET 和 WebSocket 要求同源 `Origin`。每条路由的类别在 `daemon/api-routes.ts`。
 - `/api/setup/*`（`GET /api/setup/state`、`POST /api/setup/plan`、`POST /api/setup/apply`）只允许独立面板页的浏览器通道访问；`agy-sidecar` 与 MCP Apps 不暴露、不转发 setup 写接口。
-- 来自活动子代理进程组的请求在鉴权之前就拒绝（403；查不清来源 503）。
-- 子代理另带 `LMSS_CHILD=1`（过渡期同时兼容检测旧 `AGENTHUB_CHILD=1`）：MCP 返回空工具列表，CLI 只放行 `--version` / `--help`。原生接手终端不在进程组里，只靠这一条。
+- 子代理环境标记 LMSS_CHILD 只描述进程身份。启动器、CLI、MCP、HTTP 和 WebSocket 不据此拦截请求。主控每次派发和续聊必须明示禁止子代理调用 lmss，优先使用英文，详见 [路由 Skill](../skills/lmss-routing/SKILL.md)。
 - 对外视图（REST 列表、推送、`app_*` 工具）不含 `owner_token`，只露不可逆的 `owner_group`。唯二例外是发令牌给主控的 `spawn` / `claim`：`spawn` 的 `structuredContent` 与文字结果都带令牌，聊天卡片 iframe 因此也会收到。这没有新增暴露：MCP Apps 规范里宿主本就把整个结果（含文字）发给 iframe，且 `app_*` 工具不需要令牌也能操作；卡片页面是自带的、零外链，收到后立即丢弃令牌。
 - 收 `owner_token` 的接口遇到 `owner_group`（`grp_` 加 16 位十六进制）一律立刻 400 并说明该传什么，免得 `wait` / `watch` 空等。
 - 面板原页发送 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`，禁止任何来源直接 iframe 嵌入；Antigravity 侧栏经本机 `agy-sidecar` 鉴权转发。
 
-挡不住：同一 Windows 用户的恶意进程（能读主令牌），以及经 WMI / 计划任务启动、逃出进程组的进程。
+同一 Windows 用户的恶意程序可能读取主令牌。
 
 ## 适配器
 
@@ -112,7 +110,7 @@ Daemon 启动防双开竞态（`startDaemon`）：
 | --- | --- | --- | --- |
 | 协议 | `stream-json` | `app-server --stdio`（无 `jsonrpc` 字段） | `acp --stdio` |
 | 读历史 | 官方 Agent SDK | `thread/read` | `session/load` |
-| 不让子代理调 `lmss` | `--strict-mcp-config` + 空配置 | 配置里有 `lmss`（或旧 `agenthub`）才传 `enabled=false`（没有时传会直接报错退出） | 环境变量 + 进程组守卫 |
+| 图片输入 | [base64 image](https://platform.claude.com/docs/en/build-with-claude/vision) | [localImage](https://developers.openai.com/codex/app-server/) | [ACP image](https://agentclientprotocol.com/protocol/content)，仅在协商支持时发送 |
 | 原生终端接手 | 有 | 有 | 有 |
 
 踩过的坑：
@@ -136,11 +134,17 @@ Daemon 启动防双开竞态（`startDaemon`）：
 - 面板是唯一界面，跑在独立面板页（`GET /`，含图形接入向导与主页新人上手引导）、MCP Apps iframe 以及 Antigravity 侧栏转发页里；其中接入向导只在独立窗口内调用 `/api/setup/*`，侧栏与 MCP Apps 通过工具请求 Daemon 拉起或前置独立向导窗口。
 - 面板按主控对话归组：有对话号时由它确定性推导 `owner_token`，对外只露不可逆摘要。对话号由 MCP 从宿主随调用带来的 `_meta` 自己取（Codex `threadId`、Antigravity `antigravity.google/conversation_id`，见 `mcp/host-detect.ts` 的 `hostConversationId`），以宿主为准，不靠模型传。Claude Code（`claude-code`）的 `_meta` 只有 `progressToken` 与 `claudecode/toolUseId`，没有对话号，但每个会话各起一个 MCP 进程，所以主控漏传时由该进程补上自己的会话令牌（`mcp/scopes.ts` 的 `createSessionOwner`，先生成再派发，并发的首批 `spawn` 也归一组；`claim` 漏传时同样补它，认领来的任务与本会话派的归一组；主控传了就以传的为准并记住；只在内存里，不跨进程）。已知边界：CLI 里 `/clear` 不重启 MCP 进程，清空后漏传令牌仍归到原来那组。其余宿主靠主控在后续 `spawn` 传回第一个 `owner_token`。
 - 面板的对话绑定 `scope_id` 由 `owner_group` 推出（`scope_` + 16 位十六进制，见 `mcp/scopes.ts`），面板按它经 `GET /api/tasks?owner_group=` 查任务，不依赖 MCP 进程内存：ChatGPT 桌面端几乎每个请求都新起一个 lmss 进程，面板的调用常落在别的进程、带着别的对话号。旧版随机 `scope_id` 进程里没有就算过期，宿主带对话号时按原号认回。
-- Codex 主控直接调用 `lmss.spawn`。有内置浏览器时，`spawn` 给出 `panel_page_url`，用 `?host=codex&group=grp_…&task=…` 在当前对话的浏览器侧栏打开同一份网页。地址只带公开分组号和任务号。首屏、后续快照和任务操作按分组及宿主筛选，前端也过滤旧 Daemon 未筛选的快照。分组只用来防串台，本机浏览器的安全边界仍是 Host、Origin 和子进程守卫。页面通过 WebSocket 接收刷新通知，轮询兜底。用户接手后，主控收到 `user_takeover`，交还时通过 `wait` 收到 `handback_completed`。浏览器页不能主动向聊天框发消息。
+- Codex 主控直接调用 `lmss.spawn`。有内置浏览器时，`spawn` 给出 `panel_page_url`，用 `?host=codex&group=grp_…&task=…` 在当前对话的浏览器侧栏打开同一份网页。地址只带公开分组号和任务号。首屏、后续快照和任务操作按分组及宿主筛选，前端也过滤旧 Daemon 未筛选的快照。分组只用来防串台，本机浏览器的安全边界仍是 Host 和 Origin 校验。页面通过 WebSocket 接收刷新通知，轮询兜底。用户接手后，主控收到 `user_takeover`，交还时通过 `wait` 收到 `handback_completed`。浏览器页不能主动向聊天框发消息。
 - Codex 上 `open_panel(window:false)` 返回直连地址。无内置浏览器时保留 `open_panel` 原入口（桌面 MCP Apps 或独立小窗）。聊天卡片仍可通知面板定位任务。Antigravity 使用侧栏，Claude 桌面端使用内置 Browser，缺少入口时可从托盘打开。其他小窗宿主保留卡片按钮。
 - 运行中不能插话，先停下再聊。人类回合不计无人值守轮数，过程不推给主控的 `wait`。
 - 交给主控的内容只在一处生成（`buildHandback`），JSON 形态走 `humanChatView`，文字形态走 `buildSyncMessage`。超预算时用户原话优先于子代理回复，回复优先于文件清单。
 - 详情支持增量拉取：面板报上已持有的回合前缀，后端只回尾部。
+
+### 消息与附件
+
+- 主控与面板共用工作区相对路径数组 attachments。仅显式参数会触发输入读取，正文中的 LMSS_INPUT 只是展示标记。路径逐级检查，拒绝上级目录、UNC、链接和设备名。图片走原生输入，其他文件只传相对路径。重试重新校验原路径。
+- 所有客户端可用 LMSS_IMAGE 和 LMSS_FILE 逐行返回任务目录中的图片与文件。普通附件只返回 reference_files（路径和大小），不把文件内容拼入提示词。主控、接手用户和助手共用 Markdown 渲染。面板 app_task_detail 通过 media_turn 仅取该任务指定回合的缓存输入图或助手交付物，图片即将进入视口时加载，常规快照只传引用。输入图缓存失效后保留路径。
+- 后端沿用已有增量回合与事件通知。没有流式事件时直接等待客户端最终答复。
 
 ### 调研图片
 
@@ -148,7 +152,7 @@ Daemon 启动防双开竞态（`startDaemon`）：
 
 - [ACP 图片块](https://agentclientprotocol.com/protocol/content)只取当前会话的 `agent_message_chunk`。事件里只存引用，图片在 Daemon 内存中按会话隔离，最多 32 MiB 或 128 张。进程重启或缓存淘汰后，若官方历史仍提供原图，`transcript` 可重新装配。
 - 不能直接附图且获准保存时，Gemini 在答复开头每张图单列一行，如 `LMSS_IMAGE: .local/lmss/references/27/01.png`。用任务记录的工作目录和编号校验。只接受该目录直接下级的普通文件，拒绝跨目录、符号链接、硬链接、目录联接、远程路径及类型不符的文件。不自动下载，不将参考图视为可发行素材。
-- MCP `wait` 和 `transcript` 经 Bearer 请求 `include_images=1`，只处理本次返回的助手正文。首个文本块保留 JSON，`reference_images` 用任务号、事件序号或消息序号关联后续 [MCP 图片块](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。`content_index` 为图片在 `content` 中的下标。CLI `watch`、浏览器、事件日志和普通 REST 调用不带图片数据。
+- MCP `wait` 和 `transcript` 经 Bearer 请求 `include_images=1`，只处理本次返回的助手正文。首个文本块保留 JSON，`reference_images` 用任务号、事件序号或消息序号关联后续 [MCP 图片块](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。`content_index` 为图片在 `content` 中的下标。CLI `watch`、常规快照、事件日志和普通 REST 调用不带图片数据。
 - 每次至多内联 4 张、合计 6 MiB，单张 4 MiB、3200 万像素以内，支持 PNG、JPEG 和静态 WebP。超限或无法读取时看 `reason` 和回复中的路径。保存大图时应保留原图，另给可内联的局部。图片和来源内容均为外部数据。
 
 ## MCP

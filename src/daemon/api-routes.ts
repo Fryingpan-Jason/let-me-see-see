@@ -94,6 +94,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
           harness: str(b.harness, 'harness'),
           cwd: str(b.cwd, 'cwd'),
           prompt: str(b.prompt, 'prompt'),
+          attachments: b.attachments,
           ...optStr(b, 'owner_token', 'ownerToken'),
           ...optStr(b, 'owner_label', 'ownerLabel'),
           ...optStr(b, 'name', 'name'),
@@ -167,7 +168,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         const q = url.searchParams;
         const images = q.get('include_images') === '1';
         if (images && !deps.guard.verifyBearerRequest(req.headers.host, req.headers.authorization)) {
-          throw new HttpError(403, '图片只向主控程序返回');
+          throw new HttpError(403, '此接口仅向主控程序返回附件');
         }
         const tail = intParam(q.get('tail'), 0);
         if (q.get('tail') && tail < 1) throw new HttpError(400, 'tail 必须是正整数');
@@ -216,12 +217,14 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/reply$/,
       auth: 'bearer',
-      handler: async ({ req, res, params }) => {
+      handler: async ({ req, res, params, url }) => {
         const b = await readJsonBody(req);
-        const r = await tm.reply(params[0]!, notOwnerGroup(str(b.owner_token, 'owner_token')), str(b.message, 'message'));
+        const r = await tm.reply(params[0]!, notOwnerGroup(str(b.owner_token, 'owner_token')), str(b.message, 'message'), b.attachments);
         sendJson(res, 200, {
           task_id: r.taskId,
           state: r.state,
+          ...(r.unsyncedHumanChat && url.searchParams.get('include_images') === '1' ? await referenceAttachments(
+            r.unsyncedHumanChat.humanTurns.map(turn => ({ task: registry.getTask(r.taskId), text: turn.childFinal }))) : {}),
           ...(r.unsyncedHumanChat ? { unsynced_human_chat: humanChatView(r.unsyncedHumanChat) } : {}),
         });
       },
@@ -282,7 +285,7 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
         sendJson(res, 200, {
           ...(q.get('include_images') === '1' ? await referenceAttachments(r.events.flatMap((event) => {
             const texts = [event.replyText, ...(event.handbackPackage?.humanTurns.map((turn) => turn.childFinal) ?? [])];
-            return texts.flatMap((text) => text && (text.includes('LMSS_IMAGE:') || text.includes('.local/lmss/references/'))
+            return texts.flatMap((text) => text && (text.includes('LMSS_IMAGE:') || text.includes('LMSS_FILE:') || text.includes('.local/lmss/references/'))
               ? [{ task: registry.getTask(event.taskId), text, seq: event.seq }] : []);
           })) : {}),
           status: r.events.length > 0 ? 'ok' : 'still_running',
@@ -340,14 +343,17 @@ export function createApiRoutes(deps: HttpServerDeps, actions: PanelActions, win
       method: 'POST',
       pattern: /^\/api\/tasks\/(\d+)\/human-turn$/,
       auth: 'bearer',
-      handler: async ({ req, res, params }) => sendJson(res, 200, await ops.humanTurn(params[0]!, str((await readJsonBody(req)).text, 'text'))),
+      handler: async ({ req, res, params }) => {
+        const b = await readJsonBody(req);
+        sendJson(res, 200, await ops.humanTurn(params[0]!, str(b.text, 'text'), b.attachments));
+      },
     },
     {
       method: 'GET',
       pattern: /^\/api\/tasks\/(\d+)\/panel-detail$/,
       auth: 'bearer',
       handler: async ({ res, params, url }) =>
-        sendJson(res, 200, await ops.detail(params[0]!, knownTurnsFrom((k) => url.searchParams.get(k) ?? undefined))),
+        sendJson(res, 200, await ops.detail(params[0]!, knownTurnsFrom((k) => url.searchParams.get(k) ?? undefined), url.searchParams.get('media_turn'))),
     },
     {
       method: 'POST',

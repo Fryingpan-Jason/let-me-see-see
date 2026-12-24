@@ -1,12 +1,13 @@
 // Layer 5：面板动作——REST 路由与 POST /api/panel/call 共用的同一份实现（返回对外 snake_case JSON）。
 // 允许导入：../shared/paths.js、../shared/panel-snapshot.js、../shared/onboarding.js、./http-types.js、./http-util.js、
-//           ./http-views.js、./panel-windows.js、../infra/security.js、../core/task-manager.js（仅类型）。
+//           ./http-views.js、./panel-windows.js、../infra/security.js、../infra/reference-images.js、../core/task-manager.js（仅类型）。
 //
 // - ops：对 TaskManager 的薄封装（详情、接手、交还、归档、删除、换模型……）；任何状态变更一律经 TaskManager。
 // - panelSnapshot：独立网页面板的快照，可按宿主展示对话树，或按 owner_group 展示单个对话。
 // - panelCalls：app_* 工具名 → 实现，与 MCP Server 的 app_* 工具一一对应。
 // - patchConfig：PATCH /api/config 与 app_set_config 共用；先落盘再改开机自启项，失败回退开关，串行执行。
 
+import { referenceAttachments } from '../infra/reference-images.js';
 import { normalizeTaskId } from '../shared/paths.js';
 import { isOwnerGroupId, ownerGroupOf } from '../infra/security.js';
 import { belongsToHost, buildConversations, defaultSelectedTaskId, formatHostName } from '../shared/panel-snapshot.js';
@@ -50,8 +51,17 @@ export function knownTurnsFrom(get: (k: string) => unknown): KnownTurns | undefi
 
 function createOps(deps: HttpServerDeps, tm: TaskManager) {
   return {
-    detail: async (id: string, known?: KnownTurns) => {
-      const d = await tm.getPanelTaskDetail(id, known);
+    detail: async (id: string, known?: KnownTurns, mediaTurn?: unknown) => {
+      const d = await tm.getPanelTaskDetail(id, mediaTurn ? undefined : known);
+      if (mediaTurn) {
+        const input = typeof mediaTurn === 'string' && mediaTurn.startsWith('input:');
+        const turn = d.turns.find(t => (input ? 'input:' + t.id : t.id) === mediaTurn);
+        if (input && turn?.inputImages) {
+          return referenceAttachments([{ task: { ...d.task, sessionId: 'input:' + id }, text: turn.inputImages }]);
+        }
+        if (input || !turn?.completedAt) throw new HttpError(404, '未找到已完成的回合');
+        return referenceAttachments([{ task: d.task, text: turn.finalText }]);
+      }
       return {
         task: taskView(d.task, deps.config.get().enabledHarnesses),
         initial_prompt: d.initialPrompt,
@@ -69,8 +79,8 @@ function createOps(deps: HttpServerDeps, tm: TaskManager) {
       const r = await tm.panelTakeover(id);
       return { task_id: r.taskId, state: r.state, interrupted_mid_turn: r.interruptedMidTurn };
     },
-    humanTurn: async (id: string, text: string) => {
-      const r = await tm.sendHumanTurn(id, text);
+    humanTurn: async (id: string, text: string, attachments?: unknown) => {
+      const r = await tm.sendHumanTurn(id, text, attachments);
       return { task_id: r.taskId, state: r.state };
     },
     handback: async (id: string, b: Body) => {
@@ -251,9 +261,9 @@ export function createPanelActions(deps: HttpServerDeps, windows: PanelWindows):
         return { task_id: id, queued: true };
       },
     ],
-    ['app_task_detail', (a) => ops.detail(tid(a), knownTurnsFrom((k) => a[k]))],
+    ['app_task_detail', (a) => ops.detail(tid(a), knownTurnsFrom((k) => a[k]), a.media_turn)],
     ['app_panel_takeover', (a) => ops.takeover(tid(a))],
-    ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'))],
+    ['app_human_turn', (a) => ops.humanTurn(tid(a), str(a.message, 'message'), a.attachments)],
     ['app_sync_to_master', (a) => ops.handback(tid(a), a)],
     ['app_resume_limit', (a) => ops.resumeLimit(tid(a))],
     ['app_retry', (a) => ops.retry(tid(a))],

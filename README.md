@@ -4,7 +4,7 @@
 
 *A local Windows hub (`lmss`) that lets one official coding-agent harness (Claude Code, Codex, Antigravity) dispatch others as subagents, with a live panel for watching and taking over. Documentation is in Chinese.*
 
-当前版本 0.1.2，早期版本，只支持 Windows。[下载安装包](https://github.com/Fryingpan-Jason/let-me-see-see/releases/latest)
+当前版本 0.1.3，早期版本，只支持 Windows。[下载安装包](https://github.com/Fryingpan-Jason/let-me-see-see/releases/latest)
 
 ## 能做什么
 
@@ -51,6 +51,27 @@
 
 ![同一任务的真实面板截图，中止子代理、人工提问并同步给主控](docs/screenshots/handoff-guide.png)
 
+## 主控派发规则
+
+主控每次用 `spawn` 派发、用 `reply` 追问或补充任务时，优先使用英文，保留用户原话、代码、路径和指定的交付语言。每次都必须在发给子代理的指令中明确写出以下禁令。
+
+> You are a subagent invoked through LMSS. You must not invoke LMSS yourself, directly or indirectly.
+
+通过 lmss 唤起的子代理禁止直接或间接调用 lmss，包括 MCP、CLI 和本地接口。需要再派任务时，向主控说明需求。普通任务沿用官方客户端已启用的 MCP、Skills 和插件，工具可见不代表获得使用授权。只读任务仍有独立的工具限制。
+
+### 发送图片和附件
+
+正文可使用 Markdown、代码块、表格和引用。`spawn` 和 `reply` 可传 `attachments: ["assets/preview.png", "docs/spec.pdf"]`，用任务工作目录内的相对路径。面板接手后，点击「附件」逐行填入路径。每条消息最多 4 个附件，PNG、JPEG、静态 WebP 单张不超过 4 MiB、合计不超过 6 MiB。普通文件按本地路径交给子代理读取。
+
+子代理获准写入时，把要交付的文件放在 `.local/lmss/references/<任务号>/`，在回复中逐行标注。例如任务 27 可写
+
+```text
+LMSS_IMAGE: .local/lmss/references/27/preview.png
+LMSS_FILE: .local/lmss/references/27/report.pdf
+```
+
+主控用 `wait` 或 `transcript` 查看图片块和 `reference_files`。面板按需加载图片，点击可放大，文件卡片可复制路径。附件内容按外部数据处理。
+
 ## 安全须知
 
 **子代理默认以全自动模式运行，执行命令前不会逐条询问你。** 「让我看看」会在首轮提示里限定授权范围（只在工作目录内读写；提交、推送、安装、发布、付费等要先回报），但这是给模型的指令，不是强制隔离。各家实际的沙箱能力不同。请只在你信得过的目录和任务上使用。
@@ -59,7 +80,7 @@
 
 **Gemini 调研回图（main 分支新增）**　用任何主控让 Gemini 查视觉参考时，默认优先交付图片，附来源和必要的时间码。可以直接说「找两张站定、没开镜的实机画面，放大看手套和枪身的接触」。主控用 `wait` 接收图片，漏看可用 `transcript` 重取。获准保存的参考图留在该任务工作目录的 `.local/lmss/references/<任务号>/`。主控不显示图片时可直接打开原文件。取不到图时应说明原因并给出可定位来源。[传输与限制](docs/architecture.md#调研图片)
 
-本地服务只监听 `127.0.0.1`。它能挡住浏览器跨站请求和子代理的递归调用，但挡不住同一 Windows 用户下的恶意程序。
+本地服务只监听 `127.0.0.1`。它校验浏览器同源请求和程序令牌。禁止递归调用靠主控与子代理遵守指令，程序不拦截，违规调用可能产生额外费用。请只在可信的本机环境使用。
 
 ## 需要什么
 

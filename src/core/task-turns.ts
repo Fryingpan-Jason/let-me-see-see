@@ -1,9 +1,11 @@
 // Layer 4：回合与时间线——开 / 收回合、人类回合收尾、分层交还包、回合后的工作区差量扫描。
-// 允许导入：../shared/types.js、../shared/protocol-utils.js、./panel-timeline.js、./task-context.js。
+// 允许导入：../infra/reference-images.js、../adapters/adapter.js（仅类型）、../shared/types.js、../shared/protocol-utils.js、./panel-timeline.js、./task-context.js。
 //
 // 锁内方法（beginTurn / endTurn / endHumanTurn / stopHumanTurn 等）只能在 withTaskLock 里调用；
 // finishHumanTurn / afterTurnScan 自己在锁外抓差量，再逐个进锁并重新读取卡片。
 
+import { nativeReference } from '../infra/reference-images.js';
+import type { InputImage } from '../adapters/adapter.js';
 import type { HandbackPackage, HubEvent, PanelTurnItem, TakeoverChannel, TaskRecord, TaskState, TurnActor, TurnOutcome } from '../shared/types.js';
 import { truncateText } from '../shared/protocol-utils.js';
 import { addTurnFiles, closeTurn, fitHandbackBudget, newTurn, rebuildTimeline, sliceHumanTurns, turnEventFields } from './panel-timeline.js';
@@ -22,8 +24,9 @@ export class TaskTurns {
     return (rt.timeline ??= rebuildTimeline(task, this.ctx.taskEvents(task.id, 0)));
   }
 
-  beginTurn(task: TaskRecord, rt: TaskRuntime, actor: TurnActor, prompt: string): PanelTurnItem {
+  beginTurn(task: TaskRecord, rt: TaskRuntime, actor: TurnActor, prompt: string, images?: InputImage[]): PanelTurnItem {
     rt.turn = newTurn(this.timeline(task, rt), actor, prompt, this.ctx.iso());
+    if (images?.length) rt.turn.inputImages = images.map(i => nativeReference('input:' + task.id, i.data, i.mimeType)).join('');
     rt.finishingTurn = null;
     return rt.turn;
   }

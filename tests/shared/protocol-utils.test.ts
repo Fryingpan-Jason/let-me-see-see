@@ -5,7 +5,6 @@ import {
   buildCleanChildEnv,
   createLineSplitter,
   escapeWinMsvcArg,
-  isChildProcess,
   safeParseJsonLine,
   truncateText,
 } from '../../src/shared/protocol-utils.js';
@@ -39,13 +38,6 @@ test('truncateText：不超限原样、超限截断、不劈代理对', () => {
   assert.deepEqual(truncateText('abcdef', 3), { text: 'abc', truncated: true });
   assert.deepEqual(truncateText('a😀b', 2), { text: 'a', truncated: true });
   assert.deepEqual(truncateText('abc', -1), { text: '', truncated: true });
-});
-
-test('isChildProcess：优先认 LMSS_CHILD=1，过渡期兼容旧 AGENTHUB_CHILD=1', () => {
-  assert.equal(isChildProcess({}), false);
-  assert.equal(isChildProcess({ LMSS_CHILD: '1' }), true);
-  assert.equal(isChildProcess({ AGENTHUB_CHILD: '1' }), true);
-  assert.equal(isChildProcess({ LMSS_CHILD: '0' }), false);
 });
 
 test('buildCleanChildEnv：不改入参、删 Key（不分大小写）、强制 LMSS_CHILD=1', () => {

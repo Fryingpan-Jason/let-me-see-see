@@ -94,11 +94,11 @@ test('Codex：从线程响应取真实模型 ID 与显示名、档位与 fast', 
 });
 
 test('Codex：归档 / 取消归档 / 删除命令；删除带 --force；会话号不是 UUID 一律拒绝', () => {
-  assert.deepEqual(buildCodexSessionArgs('archive', ID, []), ['archive', ID]);
-  assert.deepEqual(buildCodexSessionArgs('unarchive', ID, []), ['unarchive', ID]);
-  assert.deepEqual(buildCodexSessionArgs('delete', ID, ['lmss']), ['-c', 'mcp_servers.lmss.enabled=false', 'delete', '--force', ID]);
+  assert.deepEqual(buildCodexSessionArgs('archive', ID), ['archive', ID]);
+  assert.deepEqual(buildCodexSessionArgs('unarchive', ID), ['unarchive', ID]);
+  assert.deepEqual(buildCodexSessionArgs('delete', ID), ['delete', '--force', ID]);
   for (const bad of ['', '--all', 'my-session', `${ID} x`]) {
-    assert.throws(() => buildCodexSessionArgs('delete', bad, []), /拒绝执行/);
+    assert.throws(() => buildCodexSessionArgs('delete', bad), /拒绝执行/);
     assert.throws(() => buildAgyDeleteArgs(bad), /拒绝执行/);
   }
   assert.deepEqual(buildAgyDeleteArgs(ID), ['conversations', 'clean', '--yes', ID]);

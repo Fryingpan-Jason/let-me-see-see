@@ -29,6 +29,7 @@ export interface Turn {
   id: string;
   actor: 'orchestrator' | 'human';
   prompt: string;
+  has_input_images?: boolean;
   steps: Step[];
   thinking?: string | null;
   streaming_text: string;
@@ -137,6 +138,7 @@ export const INLINE_HEIGHT_PX = 560;
 export const LONG_PROMPT_CHARS = 400;
 export const ACTIVE = ['starting', 'working', 'handing_off'];
 export const LOCK_TEXT = '正在执行主控的任务。点「中止并接手」可直接和子代理聊。';
+export const draftFiles = new Map<string, string[]>();
 export const drafts = new Map<string, string>();
 export const openState = new Map<string, boolean>();
 export const convOpenState = new Map<string, boolean>();

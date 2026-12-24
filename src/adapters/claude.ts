@@ -3,7 +3,6 @@
 //           @anthropic-ai/claude-agent-sdk、node:crypto、node:child_process。
 //
 // 关键约束：
-// - 参数数组直接传 --mcp-config '{"mcpServers":{}}'（纯 JSON 字符串，不包 POSIX 单引号）；prompt 只走 stdin NDJSON。
 // - 绝不修改 process.env；子进程环境一律 buildCleanChildEnv 构造副本。
 // - 主动 interrupt 后关进程退出码为 1，属正常（由 markExpectedExit 区分）。
 
@@ -14,7 +13,7 @@ import { normalizeWinPath } from '../shared/paths.js';
 import { buildCleanChildEnv, createLineSplitter, safeParseJsonLine, truncateText } from '../shared/protocol-utils.js';
 import { spawnInJob } from '../infra/job-object.js';
 import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from './adapter.js';
+import { deliveryPrompt, type AdapterCallbacks, type InputImage, type HarnessAdapter, type RunningSessionHandle, type StartSessionOpts } from './adapter.js';
 
 const STDERR_TAIL_CHARS = 4000;
 const GRACEFUL_CLOSE_WAIT_MS = 5000;
@@ -48,8 +47,7 @@ export function buildClaudeArgs(sessionId: string, resume: boolean, model?: stri
     ...(readOnly
       ? ['--restricted', '--tools', 'Read,Glob,Grep', '--disallowedTools', 'mcp__*', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none']
       : ['--dangerously-skip-permissions']),
-    '--strict-mcp-config',
-    '--mcp-config', '{"mcpServers":{}}',
+    ...(readOnly ? ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'] : []),
     '--forward-subagent-text',
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ...(model ? ['--model', model] : []),
@@ -58,8 +56,10 @@ export function buildClaudeArgs(sessionId: string, resume: boolean, model?: stri
   ];
 }
 
-export function userTurnLine(prompt: string): string {
-  return JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } });
+export function userTurnLine(prompt: string, images: InputImage[] = []): string {
+  const content = images.length ? [{ type: 'text', text: prompt }, ...images.map(({ mimeType, data }) =>
+    ({ type: 'image', source: { type: 'base64', media_type: mimeType, data } }))] : prompt;
+  return JSON.stringify({ type: 'user', message: { role: 'user', content } });
 }
 
 /**
@@ -222,7 +222,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       markExpectedExit() {
         expectedExit = true;
       },
-      sendTurn: (prompt) => writeLine(userTurnLine(prompt)),
+      sendTurn: (prompt, images) => writeLine(userTurnLine(deliveryPrompt(prompt, opts), images)),
       interrupt: () =>
         writeLine(JSON.stringify({ type: 'control_request', request_id: `ah_${++requestNum}`, request: { subtype: 'interrupt' } })),
       async closeGracefully() {
@@ -240,7 +240,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     };
 
     // 首轮 prompt 立即写进 stdin（Claude 就绪后读取）；写失败交给退出回调。
-    handle.sendTurn(opts.initialPrompt).catch(() => undefined);
+    handle.sendTurn(opts.initialPrompt, opts.images).catch(() => undefined);
     return handle;
   }
 

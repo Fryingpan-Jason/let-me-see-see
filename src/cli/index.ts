@@ -3,7 +3,6 @@
 //           ../shared/paths.js、../shared/protocol-utils.js、../infra/runtime-file.js、../infra/win-process.js、
 //           ../setup/setup-service.js、./launch.js（绝不导入 registry-store 或 adapters）。
 //
-// 第一件事先查 LMSS_CHILD=1（兼容旧 AGENTHUB_CHILD=1）：是子代理就拦下除 --version / --help 外的全部子命令。
 // S5：start / stop / ui；S6：attach / watch；安装与开关：setup / enable / disable / uninstall-cleanup。
 
 import { spawn } from 'node:child_process';
@@ -19,7 +18,7 @@ import {
   type HarnessId,
 } from '../shared/harnesses.js';
 import { normalizeTaskId, resolveDataDir, resolveDataFiles } from '../shared/paths.js';
-import { buildCleanChildEnv, isChildProcess } from '../shared/protocol-utils.js';
+import { buildCleanChildEnv } from '../shared/protocol-utils.js';
 import { readRuntimeInfo } from '../infra/runtime-file.js';
 import { openConsoleStdio, openPanelWindow, resolveInstallLayout, spawnDetachedDaemonViaGuard } from '../infra/win-process.js';
 import {
@@ -36,7 +35,7 @@ import {
 } from '../setup/setup-service.js';
 import { runLaunch } from './launch.js';
 
-export const CLI_VERSION = '0.1.2';
+export const CLI_VERSION = '0.1.3';
 const START_WAIT_MS = 15_000;
 const STOP_WAIT_MS = 10_000;
 const ATTACH_ACCEPT_TIMEOUT_MS = 10_000;
@@ -93,10 +92,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo, setupOpts?: 
   if (cmd === undefined || cmd === '--help' || cmd === '-h' || cmd === 'help') {
     io.out(HELP);
     return 0;
-  }
-  if (isChildProcess(process.env)) {
-    io.err('当前进程是「让我看看」子代理（LMSS_CHILD=1），禁止使用 lmss 子命令（只允许 --version / --help）。');
-    return 2;
   }
   try {
     switch (cmd) {

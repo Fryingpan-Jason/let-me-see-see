@@ -17,6 +17,7 @@ import { FALLBACK_WAIT_PROFILE, hostConversationId, type PanelMode, type WaitPro
 import { createSessionOwner, type Scopes } from './scopes.js';
 import { clip, idOf, run, runWithImages, taskIdSchema, type Json } from './tool-util.js';
 
+const attachments = z.array(z.string().min(1).max(300)).max(4).optional().describe('Files relative to cwd. PNG/JPEG/WebP as images, other files by local reference.');
 const PREVIEW_CHARS = 120;
 
 /** Claude 主控的 spawn 结果里就近提醒怎么给用户看面板（服务说明里也有，但主控常忽略）。 */
@@ -162,6 +163,7 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
         harness: z.enum(HARNESS_IDS as unknown as [string, ...string[]]),
         cwd: z.string().describe('Absolute working directory'),
         prompt: z.string(),
+        attachments,
         conversation_id: z.string().optional().describe('Usually omit: detected automatically'),
         conversation_title: z.string().optional().describe('Short title of this conversation'),
         owner_token: z.string().optional(),
@@ -263,9 +265,9 @@ export function registerStandardTools(server: McpServer, scopes: Scopes, state: 
     'reply',
     {
       description: TOOL_DESCRIPTIONS.reply,
-      inputSchema: { task_id: taskIdSchema, message: z.string(), owner_token: z.string() },
+      inputSchema: { task_id: taskIdSchema, message: z.string(), attachments, owner_token: z.string() },
     },
-    (a) => run(() => callDaemon('POST', `/api/tasks/${idOf(a.task_id)}/reply`, { message: a.message, owner_token: a.owner_token })),
+    (a) => runWithImages(() => callDaemon('POST', `/api/tasks/${idOf(a.task_id)}/reply?include_images=1`, { message: a.message, attachments: a.attachments, owner_token: a.owner_token })),
   );
 
   server.registerTool(

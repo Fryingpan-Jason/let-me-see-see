@@ -29,7 +29,13 @@ function renderEmpty(): void {
       mark.append(icon('alert'));
       return [mark, el('div', 'empty-title', '暂时连不上'), el('div', 'empty-sub', S.daemonError)];
     }
-    if (!S.receivedSnapshot || S.selected) return [el('div', 'shimmer', '读取中…')];
+    if (!S.receivedSnapshot || S.selected) {
+      const loading = el('div', 'chat-loading');
+      loading.setAttribute('role', 'status');
+      loading.setAttribute('aria-label', '正在加载对话');
+      loading.append(el('i'), el('i'), el('i'), el('i'));
+      return [loading];
+    }
     return renderEmptyGuide();
   });
 }

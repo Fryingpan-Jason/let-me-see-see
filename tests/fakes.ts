@@ -1,8 +1,9 @@
 // 测试用假适配器：手动驱动回调，记录发出的回合、打断、关闭与强杀。
-import type { AdapterCallbacks, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from '../src/adapters/adapter.js';
+import type { AdapterCallbacks, InputImage, HarnessAdapter, RunningSessionHandle, StartSessionOpts } from '../src/adapters/adapter.js';
 import type { AttachSpec, TranscriptMessage } from '../src/shared/types.js';
 
 export class FakeHandle implements RunningSessionHandle {
+  public images: InputImage[] = [];
   public sent: string[] = [];
   public interrupted = 0;
   public closed = 0;
@@ -20,9 +21,10 @@ export class FakeHandle implements RunningSessionHandle {
   markExpectedExit() {
     this.expected = true;
   }
-  async sendTurn(prompt: string) {
+  async sendTurn(prompt: string, images: InputImage[] = []) {
     if (this.failSend) throw new Error('EPIPE');
     this.sent.push(prompt);
+    this.images = images;
   }
   async interrupt() {
     this.interrupted += 1;
@@ -46,7 +48,7 @@ export class FakeAdapter implements HarnessAdapter {
   async startSession(opts: StartSessionOpts, generation: number, cb: AdapterCallbacks) {
     if (this.failStart) throw new Error(this.failStart);
     const h = new FakeHandle(generation, cb, opts);
-    h.sent.push(opts.initialPrompt);
+    await h.sendTurn(opts.initialPrompt, opts.images);
     this.handles.push(h);
     return h;
   }

@@ -49,8 +49,6 @@ export interface HttpServerDeps {
   /** stop 的响应发完之后调用：关服务、清 runtime.json、退出进程。 */
   onStopResponded: () => void;
   log: (message: string) => void;
-  /** 可选：入站连接守卫（main 注入 job-object.ProcessGroupGuard）。按客户端端口判定是否来自子代理进程组。 */
-  childGuard?: { isChildConnection(remotePort: number | undefined): Promise<boolean> };
   /** 可选：用系统浏览器打开本机地址（main 注入 win-process.openUrlInBrowser；测试不传或传假函数，绝不弹窗）。 */
   openUiUrl?: (url: string) => void;
   /** 可选：用资源管理器打开本机目录（main 注入；测试只传假函数）。 */

@@ -2,7 +2,7 @@
 // 允许导入：../shared/harnesses.js、../infra/setup-state-file.js、../setup/setup-service.js、
 //           ./http-types.js（仅类型）、./http-util.js、./panel-actions.js（仅类型）。
 //
-// - 全部路由走 router 的 request-guard：天然先过 childGuard 子代理 403 拦截与 Host/Origin/Bearer 校验。
+// - 全部路由走 router 的 request-guard：天然先过 Host/Origin/Bearer 校验。
 // - plan / apply 严格白名单校验入参键名与枚举 ID / 布尔值，绝不接收客户端传入的任意路径或命令字符串。
 // - apply 持有 Daemon 级单飞锁（并发请求立即 409），并通过注入 configWriter 走内存单写者队列。
 

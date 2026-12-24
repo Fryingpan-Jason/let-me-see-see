@@ -65,7 +65,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/core/panel-timeline.ts': ['src/shared/types.ts', 'src/shared/protocol-utils.ts'],
   // task-manager 拆分（2026-12-09）：task-manager.ts 只做薄门面与组装根，依赖自上而下
   // task-manager → task-orchestrator / task-panel → task-process → task-handoff → task-native / task-turns → task-context → task-input
-  'src/core/task-input.ts': ['src/shared/types.ts', 'src/shared/harnesses.ts', 'src/shared/paths.ts'],
+  'src/core/task-input.ts': ['src/infra/reference-images.ts', 'src/shared/types.ts', 'src/shared/harnesses.ts', 'src/shared/paths.ts'],
   'src/core/task-context.ts': [
     'src/shared/types.ts',
     'src/shared/paths.ts',
@@ -75,7 +75,7 @@ const WHITELIST: Record<string, string[]> = {
     'src/core/conflict-tracker.ts',
     'src/core/task-input.ts',
   ],
-  'src/core/task-turns.ts': ['src/shared/types.ts', 'src/shared/protocol-utils.ts', 'src/core/panel-timeline.ts', 'src/core/task-context.ts'],
+  'src/core/task-turns.ts': ['src/infra/reference-images.ts', 'src/adapters/adapter.ts', 'src/shared/types.ts', 'src/shared/protocol-utils.ts', 'src/core/panel-timeline.ts', 'src/core/task-context.ts'],
   'src/core/task-native.ts': [
     'src/shared/types.ts',
     'src/shared/model-catalog.ts',
@@ -211,6 +211,7 @@ const WHITELIST: Record<string, string[]> = {
   'src/daemon/request-guard.ts': ['node:http', 'src/daemon/http-util.ts', 'src/daemon/http-types.ts'],
   'src/daemon/panel-windows.ts': ['src/daemon/http-types.ts'],
   'src/daemon/panel-actions.ts': [
+    'src/infra/reference-images.ts',
     'src/infra/security.ts',
     'src/shared/paths.ts',
     'src/shared/panel-snapshot.ts',
@@ -238,7 +239,6 @@ const WHITELIST: Record<string, string[]> = {
     'ws',
     'src/daemon/http-types.ts',
     'src/daemon/http-views.ts',
-    'src/daemon/request-guard.ts',
   ],
   'src/daemon/api-routes.ts': [
     'src/infra/reference-images.ts',
@@ -283,7 +283,6 @@ const WHITELIST: Record<string, string[]> = {
   // src/infra/atomic-fs.ts 用于写 daemon.log
   'src/daemon/main.ts': [
     'src/infra/atomic-fs.ts',
-    'src/infra/job-object.ts',
     'src/shared/harnesses.ts',
     'src/shared/paths.ts',
     'src/infra/runtime-file.ts',
@@ -342,7 +341,6 @@ const WHITELIST: Record<string, string[]> = {
     'src/shared/types.ts',
     'src/shared/harnesses.ts',
     'src/shared/panel-snapshot.ts',
-    'src/shared/protocol-utils.ts',
     'src/mcp/daemon-client.ts',
     'src/mcp/descriptions.ts',
     'src/mcp/host-detect.ts',

@@ -3,6 +3,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { copyFile, writeFile } from 'node:fs/promises';
 import { NO_NEW_TURN_NOTE, TaskError, TaskManager } from '../../src/core/task-manager.js';
 import { ConflictTracker } from '../../src/core/conflict-tracker.js';
 import { ConfigStore } from '../../src/store/config-store.js';
@@ -349,6 +350,26 @@ test('交还：读回期间任务又被接手（epoch 变化）→ 拒绝，不�
   release();
   await assert.rejects(pending, /交还期间又被接手/);
   assert.equal(h.state(id), 'handing_off');
+});
+
+test('图片附件重试前重新校验本地文件，失效时不发送，恢复后不重复路径', async t => {
+  const h = await setup(t);
+  const cwd = await makeTempDir(t);
+  const file = path.join(cwd, 'preview.png');
+  await copyFile('assets/icon-64.png', file);
+  const { taskId } = await h.tm.spawn({ harness: 'claude', cwd, prompt: 'Inspect.', attachments: ['preview.png'] });
+  const hd = h.adapter.last;
+  hd.cb.onSessionReady(hd.generation, 'sess-1');
+  hd.cb.onQuotaExhausted(hd.generation, '限额');
+  await h.settle(taskId);
+  await writeFile(file, 'not an image');
+  await assert.rejects(h.tm.retryQuota(taskId), /附件不可用/);
+  assert.equal(hd.sent.length, 1);
+  await copyFile('assets/icon-64.png', file);
+  hd.images = [];
+  await h.tm.retryQuota(taskId);
+  assert.equal(hd.images.length, 1);
+  assert.equal(hd.sent[0], hd.sent[1]);
 });
 
 test('首轮限额重试：同进程和重启后都只带一次派发时的授权语，历史只显示原文', async (t) => {

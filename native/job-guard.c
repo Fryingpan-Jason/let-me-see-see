@@ -10,7 +10,7 @@
  *      CREATE_SUSPENDED | CREATE_NO_WINDOW -> AssignProcessToJobObject -> ResumeThread（零竞态窗口）；
  *   4. 主线程等目标退出，结束 Job 内残余子孙后以目标的精确退出码退出；
  *      监控线程等父 Daemon 退出，父进程一死立即结束整棵树并退出。
- *   传 --job-name 时 Job 带名字（供模式四按名打开查询）；限制标志不变，刻意不设 BREAKAWAY_OK。
+ *   传 --job-name 时 Job 带名字；限制标志不变，刻意不设 BREAKAWAY_OK。
  *
  * 模式二（独立脱离启动 Daemon）：
  *   job-guard.exe --detach-launch -- <node.exe> <daemon_entry.js>
@@ -26,18 +26,7 @@
  *      detached 又会让目标没有控制台。该 Job 允许子进程的子进程脱离，所以由本进程代为启动即可独立存活；
  *   3. 与模式二相同：父 Job 不允许脱离时去掉 BREAKAWAY 重试；--hidden 仅供测试（有控制台但不显示窗口）。
  *
- * 模式四（入站连接进程组守卫，常驻行协议）：
- *   job-guard.exe --conn-guard <listenPort>
- *   stdin 每行一条命令，stdout 每条回一行：
- *     ADD <jobName>      记进活动表（不长期持有 Job 句柄，原因见实现处注释） -> OK
- *     DEL <jobName>      移出活动表 -> OK
- *     CHECK <remotePort> 在 TCP 表里找“127.0.0.1:<remotePort> -> 127.0.0.1:<listenPort>”这条连接的客户端 PID，
- *                        属于任一活动 Job -> BLOCK <pid>；否则 ALLOW <pid>（查不到连接时 pid=0）
- *   CHECK 时对每个活动名字 OpenJobObjectW(JOB_OBJECT_QUERY) + IsProcessInJob，查完立即关闭。
- *   出错回 ERR <原因>。stdin EOF 时退出（父进程一死管道即断，不留僵尸）。
- *   已知死角：经 WMI / 计划任务等由系统服务代为启动的进程不在 Job 内，拦不住。
- *
- * 模式五（进程快照枚举，替代慢速 PowerShell/WMI 查询）：
+ * 模式四（进程快照枚举，替代慢速 PowerShell/WMI 查询）：
  *   job-guard.exe --list-processes
  *   经 CreateToolhelp32Snapshot 遍历当前系统进程表，每行向 stdout 输出 UTF-8：
  *     <pid>\t<ppid>\t<exeName>\n
@@ -53,9 +42,7 @@
 #define _UNICODE
 #endif
 
-#include <winsock2.h>
 #include <windows.h>
-#include <iphlpapi.h>
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,189 +355,7 @@ static int run_new_console(wchar_t **targetArgv, int targetArgc, int hidden)
     return 0;
 }
 
-/* ---------------- 模式四：入站连接进程组守卫 ---------------- */
-
-#define MAX_JOB_NAME 200
-#define MAX_ACTIVE_JOBS 1024
-#define MAX_LINE 512
-#define LOOPBACK_ADDR 0x0100007Fu /* 127.0.0.1 的网络字节序 */
-
-/*
- * 活动表只记名字，不长期持有句柄：KILL_ON_JOB_CLOSE 要等 Job 的最后一个句柄关闭才触发，
- * 守卫若常驻握着查询句柄，强杀 job-guard 后整棵子进程树就不会被销毁。CHECK 时临时打开、查完即关。
- * 顺带消除竞态：ADD 可以早于 Job 创建（那时目标进程还不存在，也就不可能发起连接）。
- */
-static wchar_t g_jobs[MAX_ACTIVE_JOBS][MAX_JOB_NAME + 1];
-static size_t g_jobCount = 0;
-
-static size_t find_job(const wchar_t *name)
-{
-    for (size_t i = 0; i < g_jobCount; i++) {
-        if (wcscmp(g_jobs[i], name) == 0) return i;
-    }
-    return (size_t)-1;
-}
-
-static void reply_line(const char *text)
-{
-    fputs(text, stdout);
-    fputc('\n', stdout);
-    fflush(stdout);
-}
-
-static void reply_error(const char *what, DWORD win32Error)
-{
-    printf("ERR %s (Win32 error %lu)\n", what, (unsigned long)win32Error);
-    fflush(stdout);
-}
-
-static int parse_job_name(const char *arg, wchar_t *name)
-{
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, arg, -1, name, MAX_JOB_NAME + 1) > 1;
-}
-
-static void cmd_add(const char *arg)
-{
-    wchar_t name[MAX_JOB_NAME + 1];
-    if (!parse_job_name(arg, name)) {
-        reply_error("bad job name", GetLastError());
-        return;
-    }
-    if (find_job(name) == (size_t)-1) {
-        if (g_jobCount >= MAX_ACTIVE_JOBS) {
-            reply_error("too many jobs", 0);
-            return;
-        }
-        wcscpy_s(g_jobs[g_jobCount++], MAX_JOB_NAME + 1, name);
-    }
-    reply_line("OK");
-}
-
-static void cmd_del(const char *arg)
-{
-    wchar_t name[MAX_JOB_NAME + 1];
-    if (parse_job_name(arg, name)) {
-        size_t i = find_job(name);
-        if (i != (size_t)-1 && i != --g_jobCount) wcscpy_s(g_jobs[i], MAX_JOB_NAME + 1, g_jobs[g_jobCount]);
-    }
-    reply_line("OK");
-}
-
-/* 找发起这条回环连接的一端：localPort == 客户端端口且 remotePort == 我们的监听端口。返回 0 表示没找到。 */
-static DWORD find_client_pid(DWORD clientPort, DWORD listenPort, DWORD *error)
-{
-    *error = NO_ERROR;
-    DWORD size = 0;
-    MIB_TCPTABLE_OWNER_PID *table = NULL;
-    DWORD rc = ERROR_INSUFFICIENT_BUFFER;
-    /* 连接表在两次调用之间可能变大，重试几次。 */
-    for (int attempt = 0; attempt < 8 && rc == ERROR_INSUFFICIENT_BUFFER; attempt++) {
-        free(table);
-        table = NULL;
-        if (size > 0) {
-            size += 4096;
-            table = (MIB_TCPTABLE_OWNER_PID *)malloc(size);
-            if (table == NULL) die("out of memory", 0);
-        }
-        rc = GetExtendedTcpTable(table, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-    }
-    if (rc != NO_ERROR || table == NULL) {
-        *error = rc != NO_ERROR ? rc : ERROR_INVALID_DATA;
-        free(table);
-        return 0;
-    }
-    DWORD pid = 0;
-    for (DWORD i = 0; i < table->dwNumEntries; i++) {
-        const MIB_TCPROW_OWNER_PID *row = &table->table[i];
-        if (row->dwLocalAddr == LOOPBACK_ADDR && row->dwRemoteAddr == LOOPBACK_ADDR &&
-            (DWORD)ntohs((u_short)row->dwLocalPort) == clientPort &&
-            (DWORD)ntohs((u_short)row->dwRemotePort) == listenPort) {
-            pid = row->dwOwningPid;
-            break;
-        }
-    }
-    free(table);
-    return pid;
-}
-
-static DWORD parse_port(const char *s)
-{
-    DWORD v = 0;
-    if (*s == '\0') return 0;
-    for (; *s; s++) {
-        if (*s < '0' || *s > '9') return 0;
-        v = v * 10 + (DWORD)(*s - '0');
-        if (v > 65535) return 0;
-    }
-    return v;
-}
-
-static void cmd_check(const char *arg, DWORD listenPort)
-{
-    DWORD clientPort = parse_port(arg);
-    if (clientPort == 0) {
-        reply_error("bad port", 0);
-        return;
-    }
-    DWORD error = NO_ERROR;
-    DWORD pid = find_client_pid(clientPort, listenPort, &error);
-    if (error != NO_ERROR) {
-        reply_error("GetExtendedTcpTable failed", error);
-        return;
-    }
-    int blocked = 0;
-    if (pid != 0 && g_jobCount > 0) {
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        DWORD openError = process == NULL ? GetLastError() : NO_ERROR;
-        DWORD exitCode = STILL_ACTIVE;
-        /* 发完请求就退出的进程无从核实：按查不到连接处理（pid=0），由调用方拒绝。 */
-        if (openError == ERROR_INVALID_PARAMETER ||
-            (process != NULL && GetExitCodeProcess(process, &exitCode) && exitCode != STILL_ACTIVE)) {
-            pid = 0;
-        }
-        if (process != NULL) { /* 打不开的（拒绝访问）是别的用户 / 受保护进程，不可能是我们的子代理 */
-            for (size_t i = 0; i < g_jobCount && !blocked; i++) {
-                HANDLE job = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, g_jobs[i]);
-                if (job == NULL) {
-                    DWORD err = GetLastError();
-                    if (err == ERROR_FILE_NOT_FOUND) continue; /* 尚未创建或已销毁 */
-                    CloseHandle(process);
-                    reply_error("OpenJobObjectW failed", err);
-                    return;
-                }
-                BOOL inJob = FALSE;
-                if (IsProcessInJob(process, job, &inJob) && inJob) blocked = 1;
-                CloseHandle(job);
-            }
-            CloseHandle(process);
-        }
-    }
-    printf("%s %lu\n", blocked ? "BLOCK" : "ALLOW", (unsigned long)pid);
-    fflush(stdout);
-}
-
-static int run_conn_guard(const wchar_t *portArg)
-{
-    DWORD listenPort = 0;
-    for (const wchar_t *p = portArg; *p; p++) {
-        if (*p < L'0' || *p > L'9') die("--conn-guard needs a port number", 0);
-        listenPort = listenPort * 10 + (DWORD)(*p - L'0');
-        if (listenPort > 65535) die("--conn-guard port out of range", 0);
-    }
-    if (listenPort == 0) die("--conn-guard port must be > 0", 0);
-
-    char line[MAX_LINE];
-    while (fgets(line, sizeof(line), stdin) != NULL) {
-        line[strcspn(line, "\r\n")] = '\0';
-        if (strncmp(line, "ADD ", 4) == 0) cmd_add(line + 4);
-        else if (strncmp(line, "DEL ", 4) == 0) cmd_del(line + 4);
-        else if (strncmp(line, "CHECK ", 6) == 0) cmd_check(line + 6, listenPort);
-        else reply_error("unknown command", 0);
-    }
-    return 0;
-}
-
-/* ---------------- 模式五：进程快照枚举 ---------------- */
+/* ---------------- 模式四：进程快照枚举 ---------------- */
 
 static int run_list_processes(void)
 {
@@ -597,7 +402,7 @@ static int run_list_processes(void)
 
 static __declspec(noreturn) void usage(void)
 {
-    die("usage: job-guard.exe --parent-pid <pid> [--job-name <name>] -- <real.exe> [args...]  |  job-guard.exe --conn-guard <port>  |  job-guard.exe --detach-launch -- <real.exe> [args...]  |  job-guard.exe --new-console [--hidden] -- <real.exe> [args...]  |  job-guard.exe --list-processes", 0);
+    die("usage: job-guard.exe --parent-pid <pid> [--job-name <name>] -- <real.exe> [args...]  |  job-guard.exe --detach-launch -- <real.exe> [args...]  |  job-guard.exe --new-console [--hidden] -- <real.exe> [args...]  |  job-guard.exe --list-processes", 0);
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -614,9 +419,6 @@ int wmain(int argc, wchar_t **argv)
         if (argc >= sep + 2 && wcscmp(argv[sep], L"--") == 0) {
             return run_new_console(argv + sep + 1, argc - sep - 1, hidden);
         }
-    }
-    if (argc == 3 && wcscmp(argv[1], L"--conn-guard") == 0) {
-        return run_conn_guard(argv[2]);
     }
     if (argc >= 5 && wcscmp(argv[1], L"--parent-pid") == 0) {
         if (wcscmp(argv[3], L"--") == 0) return run_guarded(parse_pid(argv[2]), NULL, argv + 4, argc - 4);

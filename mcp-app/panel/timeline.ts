@@ -2,7 +2,8 @@
 
 import { el, icon } from '../common.js';
 import { ACTIVE, LONG_PROMPT_CHARS, openState, signatures, type Detail, type Turn } from './state.js';
-import { paint, timelineEl } from './dom.js';
+import { call } from './api.js';
+import { copyText, dialogEl, paint, timelineEl, toast } from './dom.js';
 
 const CODE_LANG = /^[\w#+.-]{1,24}$/;
 
@@ -15,24 +16,140 @@ function inline(host: HTMLElement, line: string): void {
   }
 }
 
-/** 极简 Markdown：代码块、行内代码、粗体、标题、列表。纯 DOM，绝不拼 HTML。 */
-function richText(text: string): HTMLElement {
+function copyAction(value: string, title: string): HTMLButtonElement {
+  const button = el('button', 'copy-action');
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.append(icon('copy'));
+  button.onclick = async () => {
+    if (!await copyText(value)) return toast('复制失败，请手动选择内容', 'error');
+    button.replaceChildren(icon('check'));
+    window.setTimeout(() => button.replaceChildren(icon('copy')), 1500);
+  };
+  return button;
+}
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+}
+
+function tableBlock(lines: string[], start: number, parent: HTMLElement): number {
+  const header = tableCells(lines[start]!);
+  const separator = tableCells(lines[start + 1] ?? '');
+  if (header.length < 2 || separator.length !== header.length || !separator.every(s => /^:?-{3,}:?$/.test(s))) return start;
+  const wrap = el('div', 'table-wrap');
+  const table = el('table');
+  let i = start;
+  while (i < lines.length && lines[i]!.includes('|')) {
+    if (i !== start + 1) {
+      const row = el('tr');
+      for (const value of tableCells(lines[i]!)) {
+        const cell = el(i === start ? 'th' : 'td');
+        inline(cell, value);
+        row.append(cell);
+      }
+      table.append(row);
+    }
+    i++;
+  }
+  wrap.append(table);
+  parent.append(wrap);
+  return i;
+}
+
+function attachmentCard(file: string, size?: number): HTMLElement {
+  const row = el('div', 'attachment-card');
+  row.title = file;
+  row.append(icon('file'), el('span', 'ellipsis', file.split(/[\\/]/).pop() || file));
+  if (size !== undefined) row.append(el('small', '', size < 1024 ? size + ' B' : Math.ceil(size / 1024) + ' KB'));
+  row.append(copyAction(file, '复制文件路径'));
+  return row;
+}
+
+type MediaItem = { file?: string; size?: number; data?: string; mimeType?: string; reason?: string };
+type TurnMedia = { image_attachments?: MediaItem[]; reference_files?: MediaItem[] };
+
+function mediaNode(taskId: string, turnId: string): HTMLElement {
+  const box = el('div', 'turn-media');
+  box.append(el('span', 'shimmer', '加载附件…'));
+  const load = async (): Promise<void> => {
+    const media = await call<TurnMedia>('app_task_detail', { task_id: taskId, media_turn: turnId });
+    if (!box.isConnected) return;
+    const pinned = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight < 48;
+    box.replaceChildren();
+    for (const item of [...(media.image_attachments ?? []), ...(media.reference_files ?? [])]) {
+      if (item.data && /^image\/(png|jpeg|webp)$/.test(item.mimeType ?? '')) {
+        const img = el('img');
+        img.alt = item.file?.split(/[\\/]/).pop() || '图片附件';
+        img.onload = () => { if (pinned && box.isConnected) timelineEl.scrollTop = timelineEl.scrollHeight; };
+        img.src = 'data:' + item.mimeType + ';base64,' + item.data;
+        const zoom = el('button', 'image-preview');
+        zoom.title = '放大图片';
+        zoom.append(img);
+        zoom.onclick = () => {
+          dialogEl.replaceChildren(img.cloneNode());
+          dialogEl.hidden = false;
+          dialogEl.onclick = () => { dialogEl.hidden = true; dialogEl.replaceChildren(); };
+        };
+        box.append(zoom);
+      }
+      if (item.file) box.append(attachmentCard(item.file, item.size));
+      if (item.reason) box.append(el('div', 'reply-note', item.reason === 'replay_transcript' ? '图片缓存已过期' : item.reason === 'response_limit' || item.reason === 'too_large' ? '图片超过预览限制' : '附件不可用'));
+    }
+    if (!box.childElementCount) box.append(el('div', 'reply-note', '没有可显示的附件'));
+  };
+  const observer = new IntersectionObserver(entries => {
+    if (!box.isConnected) return observer.disconnect();
+    if (!entries.some(e => e.isIntersecting)) return;
+    observer.disconnect();
+    void load().catch(() => box.replaceChildren(el('span', 'reply-note', '附件加载失败')));
+  }, { root: timelineEl, rootMargin: '240px' });
+  observer.observe(box);
+  return box;
+}
+
+function richText(text: string, media?: () => HTMLElement, sender = false): HTMLElement {
   const box = el('div', 'rich');
+  let hasMedia = false;
   text.replace(/\r\n?/g, '\n').split('```').forEach((part, i) => {
     if (i % 2 === 1) {
       const nl = part.indexOf('\n');
       const first = nl >= 0 ? part.slice(0, nl).trim() : '';
       const hasLang = nl >= 0 && CODE_LANG.test(first);
+      const code = (hasLang ? part.slice(nl + 1) : part.replace(/^\n/, '')).replace(/\n$/, '');
+      const block = el('div', 'code-panel');
+      const bar = el('div', 'code-bar');
+      bar.append(el('span', 'code-lang', hasLang ? first : '代码'), copyAction(code, '复制代码'));
       const pre = el('pre', 'code-block');
-      if (hasLang) pre.append(el('span', 'code-lang', first));
-      pre.append(el('code', '', (hasLang ? part.slice(nl + 1) : part.replace(/^\n/, '')).replace(/\n$/, '')));
-      box.append(pre);
+      pre.append(el('code', '', code));
+      block.append(bar, pre);
+      box.append(block);
       return;
     }
     for (const para of part.split(/\n{2,}/)) {
       if (!para.trim()) continue;
       const p = el('div', 'para');
-      for (const raw of para.replace(/^\n+|\n+$/g, '').split('\n')) {
+      const lines = para.trim().split('\n');
+      for (let index = 0; index < lines.length; index++) {
+        const raw = lines[index]!;
+        if (sender && raw.startsWith('LMSS_INPUT: ')) {
+          p.append(attachmentCard(raw.slice(12)));
+          continue;
+        }
+        if (media && (/^`?LMSS_(IMAGE|FILE):\s*[^\n]+`?$/.test(raw.trim()) || /^!\[[^\]]*\]\(\.local\/lmss\/references\/[^)]+\)$/.test(raw.trim()))) {
+          hasMedia = true;
+          continue;
+        }
+        if (raw.includes('|')) {
+          const end = tableBlock(lines, index, p);
+          if (end > index) { index = end - 1; continue; }
+        }
+        if (raw.startsWith('> ')) {
+          const quote = el('blockquote');
+          inline(quote, raw.slice(2));
+          p.append(quote);
+          continue;
+        }
         const heading = /^#{1,4}\s+(.*)$/.exec(raw);
         const bullet = /^\s*[-*•]\s+(.*)$/.exec(raw);
         const line = el('div', heading ? 'ln heading' : bullet ? 'ln bullet' : 'ln');
@@ -40,9 +157,10 @@ function richText(text: string): HTMLElement {
         if (!raw) line.append(document.createTextNode(' '));
         p.append(line);
       }
-      box.append(p);
+      if (p.childElementCount) box.append(p);
     }
   });
+  if (media && hasMedia) box.append(media());
   return box;
 }
 
@@ -72,7 +190,10 @@ function senderNode(taskId: string, t: Turn, prompt: string): HTMLElement {
   const wrap = el('div', t.actor === 'human' ? 'sender human' : 'sender');
   wrap.append(el('div', 'sender-label', t.actor === 'human' ? '你' : '主控'));
   const bubble = el('div', 'bubble');
-  bubble.append(el('div', 'bubble-text', prompt));
+  const content = richText(prompt, undefined, true);
+  content.classList.add('bubble-text');
+  bubble.append(content);
+  if (t.has_input_images && t.completed_at) bubble.append(mediaNode(taskId, 'input:' + t.id));
   if (prompt.length > LONG_PROMPT_CHARS) {
     bubble.classList.add('long');
     const more = el('button', 'bubble-more');
@@ -167,13 +288,14 @@ function turnNode(taskId: string, t: Turn, prompt: string, live: boolean): HTMLE
   const running = !t.completed_at && !t.interrupted && !t.error && live;
   if (t.thinking?.trim() || t.steps.length) reply.append(processNode(taskId, t, running));
   const text = (t.completed_at ? t.final_text || t.streaming_text : t.streaming_text || t.final_text).trim();
-  if (text) reply.append(richText(text));
+  if (text) reply.append(richText(text, t.completed_at ? () => mediaNode(taskId, t.id) : undefined));
   // 运行中一直挂着波浪点：整段返回的子代理也能看出“还在回”，不像卡住了
-  if (running) reply.append(replyingNode(text || t.steps.length || t.thinking ? '正在回复' : '思考中'));
+  if (running) reply.append(replyingNode(text || t.steps.length || t.thinking ? '正在回复' : '等待子代理回复'));
   if (t.files.length) reply.append(filesNode(t.files));
   if (t.error) reply.append(el('div', 'reply-error', t.error));
   if (t.interrupted) reply.append(el('div', 'reply-note', '本轮已中断'));
   else if (!t.error && t.outcome && OUTCOME_NOTES[t.outcome]) reply.append(el('div', 'reply-note', OUTCOME_NOTES[t.outcome]!));
+  if (text && t.completed_at) reply.append(copyAction(text, '复制回复'));
   if (reply.childElementCount) box.append(reply);
   return box;
 }
@@ -244,7 +366,7 @@ export function renderTimeline(d: Detail): void {
       if (firstUnsynced && t.id === firstUnsynced) out.push(unsyncedDivider());
       // 首轮主控指令只在气泡里出现一次；轮次里没带就用 initial_prompt 补
       const prompt = t.prompt || (i === 0 && t.actor === 'orchestrator' ? d.initial_prompt : '');
-      out.push(cachedTurnNode(id, t, prompt, live && i === d.turns.length - 1));
+      out.push(cachedTurnNode(id, t, prompt, live && !t.completed_at && i === d.turns.length - 1));
     });
     return out;
   });

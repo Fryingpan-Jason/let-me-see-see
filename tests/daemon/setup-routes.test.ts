@@ -199,7 +199,7 @@ test('startDaemon 老用户无感迁移：已有历史任务时自动回填 setu
   assert.equal(setupState.migratedFrom, 'legacy');
 });
 
-test('/api/setup/* 完整链路：鉴权、childGuard 拦截、严格入参白名单、blockers 400、指纹 409、单飞锁 409 与 apply 后摘要同步刷新', async (t) => {
+test('/api/setup/* 完整链路：鉴权、严格入参白名单、blockers 400、指纹 409、单飞锁 409 与 apply 后摘要同步刷新', async (t) => {
   const homeDir = await makeTempDir(t, 'lmss-setup-home-');
   const binDir = await makeTempDir(t, 'lmss-setup-bin-');
   // 构造假 codex 目录 + 假 claude.exe
@@ -207,12 +207,10 @@ test('/api/setup/* 完整链路：鉴权、childGuard 拦截、严格入参白�
   await fs.writeFile(path.join(homeDir, '.codex', 'config.toml'), 'model = "gpt-6.2-sol"\n', 'utf8');
   await fs.writeFile(path.join(binDir, 'claude.exe'), '');
 
-  let isChild = false;
   let blockCliResolve: (() => void) | null = null;
   let holdCli = false;
 
   const s = await startTestServer(t, {
-    childGuard: { isChildConnection: async () => isChild },
     setupOpts: {
       homeDir,
       env: { PATH: binDir, USERPROFILE: homeDir, LOCALAPPDATA: homeDir },
@@ -234,13 +232,6 @@ test('/api/setup/* 完整链路：鉴权、childGuard 拦截、严格入参白�
   assert.equal(sum0.status, 200);
   assert.equal(sum0.body.wizard_done, false);
   assert.equal(sum0.body.port, s.port);
-
-  // 2. childGuard 拦截：即便带了 Bearer 主令牌，来自子代理进程组也一律 403
-  isChild = true;
-  assert.equal((await s.req('GET', '/api/setup/state')).status, 403);
-  assert.equal((await s.req('POST', '/api/setup/plan', { body: {} })).status, 403);
-  assert.equal((await s.req('POST', '/api/setup/apply', { body: {} })).status, 403);
-  isChild = false;
 
   // 3. 浏览器同源无 Origin 的 POST 被拒（403），带同源 Origin 放行
   assert.equal((await s.req('POST', '/api/setup/plan', { token: null, body: {} })).status, 403);

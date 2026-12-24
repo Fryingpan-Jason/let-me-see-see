@@ -133,6 +133,7 @@ export function turnView(t: PanelTurnItem): Record<string, unknown> {
     id: t.id,
     actor: t.actor,
     prompt: t.prompt,
+    ...(t.inputImages ? { has_input_images: true } : {}),
     steps: t.steps.map((s) => ({ tool_name: s.toolName ?? null, summary: s.summary, status: s.status, at: s.at })),
     streaming_text: t.streamingText,
     final_text: t.finalText,

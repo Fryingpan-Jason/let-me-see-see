@@ -19,6 +19,8 @@ import { runInJob, spawnInJob, type GuardedProcess } from '../infra/job-object.j
 import { resolveRealExe, type ExeLookupEnv } from '../infra/win-process.js';
 import { nativeReference, researchPrompt } from '../infra/reference-images.js';
 import {
+  deliveryPrompt,
+  type InputImage,
   isSessionUuid,
   type AdapterCallbacks,
   type HarnessAdapter,
@@ -352,16 +354,16 @@ function spawnAgy(cwd: string, disableCustom: boolean, onNotification: (m: strin
   return { guarded, peer, closed, stderrTail: () => tail };
 }
 
-/** ACP 握手：先请求 v2（preview），服务端协商降级或报错时用 v1 重试。返回协商出的版本。 */
-export async function initializeAcp(peer: JsonRpcPeer): Promise<number> {
-  try {
-    const r = await peer.request<{ protocolVersion?: number }>('initialize', { protocolVersion: 2, clientCapabilities: CLIENT_CAPABILITIES }, HANDSHAKE_TIMEOUT_MS);
-    return r.protocolVersion ?? 1;
-  } catch (err) {
+/** ACP 握手：先请求 v2（preview），服务端协商降级或报错时用 v1 重试。返回协商出的版本和输入能力。 */
+export async function initializeAcp(peer: JsonRpcPeer) {
+  const init = (protocolVersion: number) => peer.request<{
+    protocolVersion?: number; agentCapabilities?: { promptCapabilities?: { image?: boolean } };
+  }>('initialize', { protocolVersion, clientCapabilities: CLIENT_CAPABILITIES }, HANDSHAKE_TIMEOUT_MS);
+  const result = await init(2).catch(err => {
     if (!(err instanceof RpcError)) throw err;
-    const r = await peer.request<{ protocolVersion?: number }>('initialize', { protocolVersion: 1, clientCapabilities: CLIENT_CAPABILITIES }, HANDSHAKE_TIMEOUT_MS);
-    return r.protocolVersion ?? 1;
-  }
+    return init(1);
+  });
+  return { version: result.protocolVersion ?? 1, image: result.agentCapabilities?.promptCapabilities?.image === true };
 }
 
 /** 严格模式拦下发送：进程带着这条原因退出（不冠「握手失败」）。 */
@@ -391,8 +393,9 @@ export class AgyAdapter implements HarnessAdapter {
     });
     const { peer, guarded } = proc;
 
+    let acceptsImages = false;
     const ready = (async () => {
-      await initializeAcp(peer);
+      acceptsImages = (await initializeAcp(peer)).image;
       let runtime: RuntimeModelInfo = {};
       if (opts.resumeSessionId) {
         runtime = agyRuntimeInfo(await peer.request('session/resume', { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }, HANDSHAKE_TIMEOUT_MS));
@@ -437,13 +440,14 @@ export class AgyAdapter implements HarnessAdapter {
     });
 
     // session/prompt 的响应就是回合结束；不 await 它，回合结束经 settleAgyTurn 上报
-    const sendTurn = async (prompt: string): Promise<void> => {
+    const sendTurn = async (prompt: string, images: InputImage[] = []): Promise<void> => {
       const model = await ready;
       state.turnText = '';
       state.imageRefs = undefined;
-      const text = researchPrompt(prompt, opts.taskId, model);
+      const text = researchPrompt(deliveryPrompt(prompt, opts), opts.taskId, model);
+      const blocks = acceptsImages ? images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType })) : [];
       peer
-        .request<{ stopReason?: string }>('session/prompt', { sessionId: state.sessionId, prompt: [{ type: 'text', text }] }, PROMPT_TIMEOUT_MS)
+        .request<{ stopReason?: string }>('session/prompt', { sessionId: state.sessionId, prompt: [{ type: 'text', text }, ...blocks] }, PROMPT_TIMEOUT_MS)
         .then(
           (r) => settleAgyTurn(generation, cb, state, r ?? {}),
           (err: Error) => {
@@ -476,7 +480,7 @@ export class AgyAdapter implements HarnessAdapter {
       forceKill: () => guarded.forceKillTree(),
     };
 
-    sendTurn(opts.initialPrompt).catch(() => void guarded.forceKillTree());
+    sendTurn(opts.initialPrompt, opts.images).catch(() => void guarded.forceKillTree());
     return handle;
   }
 

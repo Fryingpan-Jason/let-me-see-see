@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeAttachFixture } from '../helpers.js';
-import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, findDisabledMcpSections, hasMcpSection, type CodexTurnState } from '../../src/adapters/codex.js';
+import { buildCodexArgs, CodexAdapter, turnStartParams, codexThreadToTranscript, createCodexEventHandler, findDisabledMcpSections, type CodexTurnState } from '../../src/adapters/codex.js';
 import type { AdapterCallbacks } from '../../src/adapters/adapter.js';
 
 function recorder() {
@@ -22,32 +22,14 @@ function recorder() {
   return { cb, calls };
 }
 
-test('hasMcpSection / findDisabledMcpSections：只认 [mcp_servers.lmss] 与过渡期 [mcp_servers.agenthub] 小节，不误命中项目信任节或同名前缀', () => {
-  const yesLmss = ['[mcp_servers.lmss]', '  [ mcp_servers . "lmss" ]  # 注释', "[mcp_servers.'lmss']", '[mcp_servers.lmss.env]', 'x = 1\n[mcp_servers.lmss]\ncommand = "node"'];
-  const noLmss = [
-    "[projects.'d:\\code\\lmss']\ntrust_level = \"trusted\"",
-    '[mcp_servers.lmss2]',
-    '[mcp_servers.other]\nname = "lmss"',
-    '# [mcp_servers.lmss]',
-    'mcp_servers_lmss = true',
-    '',
-  ];
-  for (const t of yesLmss) {
-    assert.equal(hasMcpSection(t, 'lmss'), true, t);
-    assert.deepEqual(findDisabledMcpSections(t), ['lmss'], t);
-  }
-  for (const t of noLmss) {
-    assert.equal(hasMcpSection(t, 'lmss'), false, t);
-    assert.deepEqual(findDisabledMcpSections(t), [], t);
-  }
-  assert.deepEqual(findDisabledMcpSections('[mcp_servers.agenthub]\ncommand = "node"'), ['agenthub']);
-  assert.deepEqual(findDisabledMcpSections('[mcp_servers.lmss]\n[mcp_servers.agenthub]'), ['lmss', 'agenthub']);
+test('普通任务保留所有用户 MCP', () => {
+  const image = { file: 'test.png', data: 'AA==', mimeType: 'image/png' };
+  assert.deepEqual(turnStartParams('1', 'Look', undefined, false, [image]).input, [{ type: 'text', text: 'Look' }, { type: 'localImage', path: 'test.png' }]);
+  assert.deepEqual(findDisabledMcpSections('[mcp_servers.lmss]\n[mcp_servers.agenthub]\n[mcp_servers.tools]'), []);
 });
 
-test('buildCodexArgs：仅在小节存在时加 -c mcp_servers.<name>.enabled=false（C2：无小节时传会 exit 1）', () => {
-  assert.deepEqual(buildCodexArgs([]), ['app-server', '--stdio']);
-  assert.deepEqual(buildCodexArgs(['lmss']), ['-c', 'mcp_servers.lmss.enabled=false', 'app-server', '--stdio']);
-  assert.deepEqual(buildCodexArgs(['lmss', 'agenthub']), ['-c', 'mcp_servers.lmss.enabled=false', '-c', 'mcp_servers.agenthub.enabled=false', 'app-server', '--stdio']);
+test('buildCodexArgs：普通任务不附加任何工具开关', () => {
+  assert.deepEqual(buildCodexArgs(['lmss', 'agenthub']), ['app-server', '--stdio']);
 });
 
 function handler() {

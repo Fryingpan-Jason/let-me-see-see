@@ -31,12 +31,14 @@ const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content
 const allowed = { type: 'rate_limit_event', session_id: SID, rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', resetsAt: 1796596800 } };
 const success = (result: string) => ({ type: 'result', subtype: 'success', is_error: false, result, session_id: SID, terminal_reason: 'completed' });
 
-test('参数：全自动 + 空 MCP 配置（纯 JSON，无单引号）+ 新会话 / resume；prompt 绝不进参数', () => {
+test('参数：全自动 + 继承 MCP 配置+ 新会话 / resume；prompt 绝不进参数', () => {
   const fresh = buildClaudeArgs(SID, false, 'opus');
   assert.deepEqual(fresh.slice(0, 2), ['-p', '--input-format']);
   assert.ok(fresh.includes('--dangerously-skip-permissions'));
   assert.ok(fresh.includes('--forward-subagent-text'));
-  assert.equal(fresh[fresh.indexOf('--mcp-config') + 1], '{"mcpServers":{}}');
+  const image = { file: 'test.png', data: 'AA==', mimeType: 'image/png' };
+  assert.deepEqual(JSON.parse(userTurnLine('Look', [image])).message.content[1], { type: 'image', source: { type: 'base64', data: 'AA==', media_type: 'image/png' } });
+  assert.ok(!fresh.includes('--mcp-config') && !fresh.includes('--strict-mcp-config'));
   assert.deepEqual(fresh.slice(-4), ['--session-id', SID, '--model', 'opus']);
   assert.deepEqual(buildClaudeArgs(SID, false, 'opus', 'medium').slice(-4), ['--model', 'opus', '--effort', 'medium']);
   assert.ok(!buildClaudeArgs(SID, false).includes('--effort'), '未指定 effort 不传');

@@ -9,7 +9,6 @@
 // - 每个请求先校验 Host 白名单；Bearer 路由只检 Host + Bearer；浏览器路由免登录，对非 GET/HEAD 与 WS 强检同源 Origin，
 //   GET 带了 Origin 也检；绝不返回 CORS 放行头。接手类控制接口（handoff / handback / resume-limit / retry / abort）两种凭证任一即可。
 // - 对外 JSON 一律 snake_case；任务视图不含 owner_token（列表浏览器免登录可读，避免泄露归属令牌）。
-// - 注入了 childGuard 时，每个 HTTP 请求与 WS 升级先查来源：来自活动子代理进程组一律 403（持有主令牌也不例外）。
 // - WebSocket 实例只留在 ws-hub（核心层只认字符串 connId）；推给浏览器的消息一律经 taskView / eventView 脱敏。
 
 import http from 'node:http';
@@ -26,7 +25,6 @@ import { createRequestHandler } from './router.js';
 
 export { statusUrl, createSetupSummaryCache };
 export type { LmssHttpServer, HttpServerDeps, SetupSummary };
-export { CHILD_FORBIDDEN_MESSAGE } from './request-guard.js';
 export { WS_CLOSE_DAEMON_STOPPING } from './ws-hub.js';
 export { eventView, handbackView, taskView, uiView } from './http-views.js';
 
@@ -67,7 +65,7 @@ export function attachHttpServer(server: http.Server, deps: HttpServerDeps): Lms
   }
 
   const requests = createRequestGuard(effectiveDeps);
-  const hub = createWsHub(effectiveDeps, requests);
+  const hub = createWsHub(effectiveDeps);
   const windows = createPanelWindows(effectiveDeps, hub.uiClientCount, hub.broadcastUi);
   const actions = createPanelActions(effectiveDeps, windows);
   const pages = createPanelPages(effectiveDeps, windows, actions.panelSnapshot);

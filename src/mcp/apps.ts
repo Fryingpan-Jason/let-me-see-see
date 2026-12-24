@@ -188,9 +188,9 @@ export function registerAppSurface(
   const byId = { task_id: taskIdSchema, scope_id: z.string().optional() };
   /** 面板已持有的时间线前缀（增量拉取），原样转给 Daemon 的 panel-detail；缺任一项即拉完整时间线。 */
   const knownTurns = { known_timeline: z.string().optional(), known_turns: z.number().int().optional(), known_turn_id: z.string().optional() };
-  type KnownArgs = { known_timeline?: string | undefined; known_turns?: number | undefined; known_turn_id?: string | undefined };
+  type KnownArgs = { media_turn?: string | undefined; known_timeline?: string | undefined; known_turns?: number | undefined; known_turn_id?: string | undefined };
   const detailPath = (id: string, k: KnownArgs) =>
-    `/api/tasks/${id}/panel-detail${query({ known_timeline: k.known_timeline, known_turns: k.known_turns, known_turn_id: k.known_turn_id })}`;
+    `/api/tasks/${id}/panel-detail${query({ media_turn: k.media_turn, known_timeline: k.known_timeline, known_turns: k.known_turns, known_turn_id: k.known_turn_id })}`;
   type ById = { task_id: string | number; scope_id?: string | undefined };
 
   /**
@@ -367,12 +367,12 @@ export function registerAppSurface(
         return { task_id: id, queued: true };
       }),
     ),
-    server.registerTool('app_task_detail', { ...appOnly, inputSchema: { ...byId, ...knownTurns } }, (a) =>
+    server.registerTool('app_task_detail', { ...appOnly, inputSchema: { ...byId, ...knownTurns, media_turn: z.string().optional() } }, (a) =>
       appRun(async () => callDaemon('GET', detailPath(await authorize(a), a))),
     ),
     server.registerTool('app_panel_takeover', { ...appOnly, inputSchema: byId }, (a) => act(a, 'panel-takeover')),
-    server.registerTool('app_human_turn', { ...appOnly, inputSchema: { ...byId, message: z.string() } }, (a) =>
-      act(a, 'human-turn', { text: a.message }),
+    server.registerTool('app_human_turn', { ...appOnly, inputSchema: { ...byId, message: z.string(), attachments: z.array(z.string().max(300)).max(4).optional() } }, (a) =>
+      act(a, 'human-turn', { text: a.message, attachments: a.attachments }),
     ),
     server.registerTool('app_sync_to_master', { ...appOnly, inputSchema: { ...byId, human_note: z.string().optional() } }, (a) =>
       act(a, 'sync-to-master', a.human_note ? { human_note: a.human_note } : {}),

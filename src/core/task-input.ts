@@ -1,6 +1,7 @@
-// Layer 4：任务操作的错误类型与入参校验（纯函数，无状态）。
-// 允许导入：../shared/types.js、../shared/harnesses.js、../shared/paths.js。
+// Layer 4：任务操作的错误类型、入参校验与附件准备。
+// 允许导入：../shared/types.js、../shared/harnesses.js、../shared/paths.js、../infra/reference-images.js。
 
+import { prepareAttachments } from '../infra/reference-images.js';
 import { isHarnessId } from '../shared/harnesses.js';
 import { HARNESS_TYPES, type HarnessType } from '../shared/types.js';
 import { normalizeTaskId, normalizeWinPath, type ValidationError } from '../shared/paths.js';
@@ -58,6 +59,14 @@ export function parseCwd(raw: string): string {
   const cwd = typeof raw === 'string' ? normalizeWinPath(raw) : '';
   if (!/^([a-z]:\\|\\\\)/.test(cwd)) throw new TaskError('invalid_input', `cwd 必须是绝对路径：${JSON.stringify(raw)}`);
   return cwd;
+}
+
+export async function taskAttachments(cwd: string, raw: unknown) {
+  try {
+    return await prepareAttachments(cwd, raw);
+  } catch (err) {
+    throw new TaskError('invalid_input', (err as Error).message);
+  }
 }
 
 export function parseNonEmpty(raw: string, field: string): string {

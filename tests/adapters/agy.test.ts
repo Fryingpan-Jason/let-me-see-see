@@ -52,10 +52,12 @@ test('initializeAcp：先请求 v2，服务端协商回 1 就用 1；v2 报错�
       sent.push(msg);
       queueMicrotask(() => peer.handle({ jsonrpc: '2.0', id: msg.id, ...respond(msg) }));
     }, { jsonrpc: true, onNotification: () => undefined });
-    return { version: await initializeAcp(peer), sent };
+    return { ...await initializeAcp(peer), sent };
   };
   const negotiated = await run(() => ({ result: { protocolVersion: 1 } }));
   assert.equal(negotiated.version, 1);
+  assert.equal(negotiated.image, false);
+  assert.equal((await run(() => ({ result: { agentCapabilities: { promptCapabilities: { image: true } } } }))).image, true);
   assert.deepEqual(negotiated.sent.map((m) => m.params.protocolVersion), [2], '实测：服务端直接协商回 1，不必重试');
   const fallback = await run((m) => (m.params.protocolVersion === 2 ? { error: { code: -32602, message: 'unsupported protocol version' } } : { result: { protocolVersion: 1 } }));
   assert.equal(fallback.version, 1);
@@ -72,8 +74,7 @@ test('Gemini 调研优先回图，保留明确限制且不替用户改授权', (
   const request = '只读，不写文件。';
   const prompt = researchPrompt(request, '27');
   assert.ok(prompt.startsWith(request));
-  assert.match(prompt, /直接作为图片附件/);
-  assert.match(prompt, /LMSS_IMAGE: \.local\/lmss\/references\/27\/01.png/);
+  assert.match(prompt, /prefer images/);
   assert.equal(researchPrompt(request, '../27'), request);
   assert.equal(researchPrompt(request, '27', 'claude-sonnet-5-5'), request);
   assert.equal(researchPrompt(request, '27', 'gemini-helium-low'), prompt);

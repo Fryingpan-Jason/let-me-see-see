@@ -53,7 +53,7 @@
 #define IDI_APP 1
 #define IDR_PAYLOAD 101
 
-#define APP_VERSION_STR L"0.1.2"
+#define APP_VERSION_STR L"0.1.3"
 #define SETUP_WIN_CLASS L"LmssSetupWindow"
 #define SETUP_WIN_TITLE L"安装 让我看看 (let-me-see-see)"
 #define UNINSTALL_REG_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\let-me-see-see"
